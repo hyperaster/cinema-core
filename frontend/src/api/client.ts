@@ -107,7 +107,6 @@ export const cinemaApi = {
 
   // Indexers
   listIndexers: () => request<{ items: IndexerItem[] }>('/api/indexers'),
-  getYamlSpec: () => request<{ spec: string }>('/api/indexers/yaml-spec'),
   createIndexer: (payload: IndexerPayload) =>
     request<{ item: IndexerItem }>('/api/indexers', {
       method: 'POST',
@@ -155,7 +154,10 @@ export const cinemaApi = {
     request<{ item: MediaItem }>(
       `/api/media/${mediaType}/detail/${encodeURIComponent(id)}${source ? `?source=${encodeURIComponent(source)}` : ''}`,
     ),
-  animeCalendar: () => request<{ groups: AnimeCalendarGroup[]; total: number }>('/api/media/anime/calendar'),
+  animeCalendar: (weekday?: number) =>
+    request<{ groups: AnimeCalendarGroup[]; total: number }>(
+      `/api/media/anime/calendar${weekday ? `?weekday=${weekday}` : ''}`,
+    ),
 
   // Tasks & Organize
   listTasks: (mediaType?: MediaType) =>
@@ -209,10 +211,5 @@ export const cinemaApi = {
     request<{ checked: number; dispatched: number; errors: Array<{ id: number; title: string; error: string }> }>(
       '/api/subscriptions/check-all',
       { method: 'POST', body: JSON.stringify({ media_type: mediaType || '' }) },
-    ),
-  importAnirss: (items: unknown[]) =>
-    request<{ imported: number; skipped: number; total: number }>(
-      '/api/subscriptions/import-anirss',
-      { method: 'POST', body: JSON.stringify({ items }) },
     ),
 };

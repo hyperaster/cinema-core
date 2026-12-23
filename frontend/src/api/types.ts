@@ -127,6 +127,7 @@ export interface DiscoverFiltersMeta {
   tags?: FilterChoice[];
   kinds?: FilterChoice[];
   charts: FilterChoice[];
+  periods?: FilterChoice[];
   sorts: FilterChoice[];
 }
 
@@ -219,16 +220,15 @@ export interface SettingsData {
   qb_save_root: string;
   qb_remote_root: string;
   qb_poll_interval_sec: number;
-  organize_mode: 'hardlink' | 'move' | 'copy';
-  organize_fallback_copy: boolean;
   organize_overwrite: boolean;
   organize_keep_subtitles: boolean;
   organize_min_video_mb: number;
+  dir_movie: string;
+  dir_tv: string;
+  dir_anime: string;
   tpl_movie: string;
-  tpl_tv: string;
-  tpl_anime_tv: string;
-  tpl_anime_movie: string;
-  tpl_anime_ova: string;
+  tpl_series: string;
+  tpl_ova: string;
   sub_poll_minutes: number;
   stalled_days: number;
   global_exclude_keywords: string[];

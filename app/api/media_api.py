@@ -44,7 +44,9 @@ def handle_media(
         return 200, {"item": detail}
 
     if path == "/api/media/anime/calendar" and method == "GET":
-        groups = discover.get_anime_calendar()
+        wd_raw = (query.get("weekday") or "").strip()
+        wd = int(wd_raw) if wd_raw.isdigit() and 1 <= int(wd_raw) <= 7 else None
+        groups = discover.get_anime_calendar(weekday=wd)
         total = sum(len(g.get("items") or []) for g in groups)
         return 200, {"groups": groups, "total": total}
 

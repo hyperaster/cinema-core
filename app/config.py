@@ -30,18 +30,17 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "qb_save_root": DOWNLOADS_DIR,
     "qb_remote_root": DOWNLOADS_DIR,
     "qb_poll_interval_sec": 30,
-    # Unified Organizer
-    "organize_mode": "hardlink",  # hardlink | move | copy
-    "organize_fallback_copy": True,
+    # Unified Organizer (download to dedicated dir -> verify -> rename & move to library)
     "organize_overwrite": False,
     "organize_keep_subtitles": True,
     "organize_min_video_mb": 40,
-    # 5 unified path & rename templates
-    "tpl_movie": f"{LIBRARY_DIR}/Movies/{{year}}-{{original_title}}.{{ext}}",
-    "tpl_tv": f"{LIBRARY_DIR}/TV/{{year}}-{{original_title}}/S{{season:02d}}E{{episode:02d}}.{{ext}}",
-    "tpl_anime_tv": f"{LIBRARY_DIR}/Anime/{{year}}-{{original_title}}/S{{season:02d}}E{{episode:02d}}.{{ext}}",
-    "tpl_anime_movie": f"{LIBRARY_DIR}/Movies/{{year}}-{{original_title}}.{{ext}}",
-    "tpl_anime_ova": f"{LIBRARY_DIR}/Anime/{{year}}-{{original_title}}/S00E{{episode:02d}}.{{ext}}",
+    # 3 library roots + 3 unified naming templates (Movie/Anime Film, TV/Anime TV, Anime OVA)
+    "dir_movie": f"{LIBRARY_DIR}/Movies",
+    "dir_tv": f"{LIBRARY_DIR}/TV",
+    "dir_anime": f"{LIBRARY_DIR}/Anime",
+    "tpl_movie": "{year}-{original_title}.{ext}",
+    "tpl_series": "{year}-{original_title}/S{season:02d}E{episode:02d}.{ext}",
+    "tpl_ova": "{year}-{original_title}/S00E{episode:02d}.{ext}",
     # Subscription & stalled detection (Phase 2 ready)
     "sub_poll_minutes": 30,
     "stalled_days": 14,

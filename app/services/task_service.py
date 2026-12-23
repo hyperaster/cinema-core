@@ -104,7 +104,7 @@ class TaskService:
                 "indexer_name": str(payload.get("indexer_name") or ""),
                 "download_url": source_link,
                 "save_path": local_save_path,
-                "organize_mode": str(payload.get("organize_mode") or st.get("organize_mode") or "hardlink"),
+                "organize_mode": "move",
                 "status": "downloading",
                 "size_bytes": int(payload.get("size_bytes") or 0),
             }

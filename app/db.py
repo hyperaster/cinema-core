@@ -320,7 +320,25 @@ class DataStore:
             rows = con.execute(
                 "SELECT * FROM indexers ORDER BY priority ASC, id ASC"
             ).fetchall()
-            return [self._row_to_indexer(r, include_secrets) for r in rows]
+            items = [self._row_to_indexer(r, include_secrets) for r in rows]
+
+        def _cat_rank(it: dict[str, Any]) -> tuple[int, int, int]:
+            cats = set(it.get("categories") or [])
+            # Order strictly top-to-bottom: 电影 -> 电影+电视剧 -> 电视剧 -> 综合 -> 动画片
+            if cats == {"movie"}:
+                grp = 0
+            elif "movie" in cats and "tv" in cats and "anime" not in cats:
+                grp = 1
+            elif cats == {"tv"}:
+                grp = 2
+            elif "movie" in cats or "tv" in cats:
+                grp = 3
+            else:
+                grp = 4
+            return (grp, int(it.get("priority") or 50), int(it.get("id") or 0))
+
+        items.sort(key=_cat_rank)
+        return items
 
     def get_indexer(self, indexer_id: int, include_secrets: bool = False) -> Optional[dict[str, Any]]:
         with self._conn() as con:
@@ -489,7 +507,7 @@ class DataStore:
                     str(payload.get("download_url") or ""),
                     str(payload.get("save_path") or ""),
                     str(payload.get("target_path") or ""),
-                    str(payload.get("organize_mode") or "hardlink"),
+                    str(payload.get("organize_mode") or "move"),
                     str(payload.get("status") or "queued"),
                     float(payload.get("progress") or 0.0),
                     int(payload.get("size_bytes") or 0),

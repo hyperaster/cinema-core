@@ -1,45 +1,50 @@
 # -*- coding: utf-8 -*-
-"""Unified 3-in-1 library organizer executing hardlink / move / copy for Movie, TV, and Anime."""
+"""Unified 3-in-1 library organizer: verify downloads then rename & move into library."""
 from __future__ import annotations
 
-import errno
 import os
 import shutil
 from typing import Any
 
 from app.db import DataStore
-from app.organizer.parser import ParsedMediaFile, extract_season_episode, scan_media_source
+from app.organizer.parser import extract_season_episode, scan_media_source
 from app.organizer.templates import render_target_path
 
 
-def _transfer_file(src: str, dst: str, mode: str, *, fallback_copy: bool = True, overwrite: bool = False) -> str:
-    """Execute file transfer and return actual effective mode used."""
+def _move_file(src: str, dst: str, *, overwrite: bool = False) -> str:
+    """Rename and migrate a verified downloaded file into the target media library."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.exists(dst):
         if os.path.samefile(src, dst):
-            return mode
+            return "move"
         if not overwrite:
             return "skipped_exists"
         os.remove(dst)
+    shutil.move(src, dst)
+    return "move"
 
-    if mode == "hardlink":
-        try:
-            os.link(src, dst)
-            return "hardlink"
-        except OSError as e:
-            if e.errno in (errno.EXDEV, errno.EPERM, errno.EACCES, errno.EMLINK) and fallback_copy:
-                shutil.copy2(src, dst)
-                return "copy_fallback"
-            raise
-    if mode == "move":
-        shutil.move(src, dst)
-        return "move"
-    shutil.copy2(src, dst)
-    return "copy"
+
+def _cleanup_empty_dirs(source_path: str, stop_root: str) -> None:
+    """Remove empty directories left inside a dedicated task download folder after migration."""
+    try:
+        root_abs = os.path.abspath(stop_root)
+        src_abs = os.path.abspath(source_path)
+        if os.path.commonpath([root_abs, src_abs]) != root_abs or src_abs == root_abs:
+            return
+        if not os.path.isdir(src_abs):
+            return
+        for cur, dirs, files in os.walk(src_abs, topdown=False):
+            if not dirs and not files:
+                try:
+                    os.rmdir(cur)
+                except OSError:
+                    pass
+    except Exception:
+        pass
 
 
 class OrganizerEngine:
-    """Single shared organizer for movie, tv, anime_tv, anime_movie, and anime_ova."""
+    """Single shared organizer for Movie/Anime Film, TV/Anime TV, and Anime OVA."""
 
     def __init__(self, store: DataStore):
         self.store = store
@@ -52,8 +57,6 @@ class OrganizerEngine:
         media_type = str(task.get("media_type") or "movie").lower()
         anime_kind = str(task.get("anime_kind") or ("tv" if media_type == "anime" else "")).lower()
         is_single_film = media_type == "movie" or (media_type == "anime" and anime_kind == "movie")
-        mode = str(task.get("organize_mode") or settings.get("organize_mode") or "hardlink").lower()
-        fallback_copy = bool(settings.get("organize_fallback_copy", True))
         overwrite = bool(settings.get("organize_overwrite", False))
         keep_subs = bool(settings.get("organize_keep_subtitles", True))
         min_mb = int(settings.get("organize_min_video_mb") or 40)
@@ -71,7 +74,6 @@ class OrganizerEngine:
         unmatched: list[str] = []
 
         if is_single_film:
-            # Pick the largest video file as the main feature
             main_video = max(videos, key=lambda v: v.size_bytes)
             dst = render_target_path(
                 settings,
@@ -84,11 +86,10 @@ class OrganizerEngine:
                 tmdb_id=task.get("tmdb_id") or "",
                 bgm_id=task.get("bgm_id") or "",
             )
-            eff = _transfer_file(main_video.abs_path, dst, mode, fallback_copy=fallback_copy, overwrite=overwrite)
-            self.store.add_organize_log(task["id"], media_type, anime_kind, main_video.abs_path, dst, eff, "ok", "单部影片入库")
+            eff = _move_file(main_video.abs_path, dst, overwrite=overwrite)
+            self.store.add_organize_log(task["id"], media_type, anime_kind, main_video.abs_path, dst, eff, "ok", "单部影片迁移入库")
             organized_files.append({"src": main_video.abs_path, "dst": dst, "mode": eff, "type": "video"})
 
-            # Transfer matching external subtitles alongside film
             used_sub_dsts: set[str] = set()
             for idx, sub in enumerate(subtitles):
                 lang = sub.lang_tag or ("" if idx == 0 else f"sub{idx}")
@@ -107,14 +108,13 @@ class OrganizerEngine:
                 if sub_dst in used_sub_dsts:
                     continue
                 used_sub_dsts.add(sub_dst)
-                seff = _transfer_file(sub.abs_path, sub_dst, mode, fallback_copy=fallback_copy, overwrite=overwrite)
+                seff = _move_file(sub.abs_path, sub_dst, overwrite=overwrite)
                 organized_files.append({"src": sub.abs_path, "dst": sub_dst, "mode": seff, "type": "subtitle"})
         else:
             default_season = int(task.get("season") or 1)
             default_ep = int(task.get("episode") or 0)
             ep_offset = int(task.get("episode_offset") or 0)
 
-            # Map video stem -> (season, ep, kind) for accurate subtitle pairing
             video_stem_map: dict[str, tuple[int, int, str]] = {}
 
             for vid in videos:
@@ -145,7 +145,7 @@ class OrganizerEngine:
                     tmdb_id=task.get("tmdb_id") or "",
                     bgm_id=task.get("bgm_id") or "",
                 )
-                eff = _transfer_file(vid.abs_path, dst, mode, fallback_copy=fallback_copy, overwrite=overwrite)
+                eff = _move_file(vid.abs_path, dst, overwrite=overwrite)
                 self.store.add_organize_log(
                     task["id"], media_type, eff_kind, vid.abs_path, dst, eff, "ok", f"S{s_num:02d}E{ep_num:02d}"
                 )
@@ -153,7 +153,6 @@ class OrganizerEngine:
                 vstem = os.path.splitext(os.path.basename(vid.abs_path))[0].lower()
                 video_stem_map[vstem] = (s_num, ep_num, eff_kind)
 
-            # Match external subtitles to episodes
             for sub in subtitles:
                 sub_base = os.path.splitext(os.path.basename(sub.abs_path))[0].lower()
                 matched_meta = None
@@ -187,8 +186,11 @@ class OrganizerEngine:
                     tmdb_id=task.get("tmdb_id") or "",
                     bgm_id=task.get("bgm_id") or "",
                 )
-                seff = _transfer_file(sub.abs_path, sub_dst, mode, fallback_copy=fallback_copy, overwrite=overwrite)
+                seff = _move_file(sub.abs_path, sub_dst, overwrite=overwrite)
                 organized_files.append({"src": sub.abs_path, "dst": sub_dst, "mode": seff, "type": "subtitle"})
+
+        if organized_files and not unmatched:
+            _cleanup_empty_dirs(source_path, str(settings.get("qb_save_root") or "/DOWNLOADS"))
 
         target_summary = organized_files[0]["dst"] if organized_files else ""
         if organized_files and len(organized_files) > 1:

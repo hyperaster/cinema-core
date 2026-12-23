@@ -1,16 +1,20 @@
 # -*- coding: utf-8 -*-
-"""On-demand WebP poster cache with SSRF host allowlist and atomic disk replacement."""
+"""On-demand WebP poster cache with SSRF host allowlist, Bangumi CDN sizing, and atomic disk replacement."""
 from __future__ import annotations
 
 import hashlib
 import io
 import os
+import re
 import threading
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageOps
 
 from app.core.http_client import http_request
+
+# Some official anime posters exceed Pillow's default 89MP decompression limit
+Image.MAX_IMAGE_PIXELS = None
 
 ALLOWED_POSTER_HOSTS = frozenset({
     "image.tmdb.org",
@@ -19,6 +23,8 @@ ALLOWED_POSTER_HOSTS = frozenset({
     "chii.in",
     "media.themoviedb.org",
 })
+
+_BGM_COVER_RE = re.compile(r"^https?://lain\.bgm\.tv/pic/cover/(?:l|c|m|s)/(.+)$", re.I)
 
 
 class PosterThumbCache:
@@ -44,6 +50,15 @@ class PosterThumbCache:
         except Exception:
             return False
 
+    @staticmethod
+    def _candidate_fetch_urls(url: str, thumb: bool) -> list[str]:
+        norm = url.replace("http://lain.bgm.tv/", "https://lain.bgm.tv/")
+        m = _BGM_COVER_RE.match(norm)
+        if m and thumb:
+            # Prefer Bangumi's official 400px-wide CDN resize to avoid 10-20MB cover timeouts
+            return [f"https://lain.bgm.tv/r/400/pic/cover/l/{m.group(1)}", norm]
+        return [norm]
+
     def get_or_fetch(self, url: str, *, thumb: bool = True, proxy_url: str = "") -> tuple[bytes, str]:
         if not self.validate_url(url):
             raise ValueError("不支持的海报来源域名")
@@ -61,8 +76,24 @@ class PosterThumbCache:
             if os.path.isfile(dst_path):
                 with open(dst_path, "rb") as f:
                     return f.read(), "image/webp"
-            resp = http_request(url, proxy_url=proxy_url, timeout=15)
-            img = Image.open(io.BytesIO(resp.body))
+
+            last_err: Exception | None = None
+            raw_body: bytes | None = None
+            for cand in self._candidate_fetch_urls(url, thumb):
+                for _attempt in range(2):
+                    try:
+                        resp = http_request(cand, proxy_url=proxy_url, timeout=18)
+                        if resp.body:
+                            raw_body = resp.body
+                            break
+                    except Exception as e:
+                        last_err = e
+                if raw_body:
+                    break
+            if not raw_body:
+                raise last_err or RuntimeError("海报拉取失败")
+
+            img = Image.open(io.BytesIO(raw_body))
             img = ImageOps.exif_transpose(img)
             if img.mode not in ("RGB", "RGBA"):
                 img = img.convert("RGB")

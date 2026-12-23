@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { cinemaApi, posterProxyUrl } from '../../api/client';
 import type { MediaItem, SubscriptionItem } from '../../api/types';
 import { Button, OptionGroup, Panel, Switch, useDialog, useToast } from '../endfield';
@@ -14,9 +14,9 @@ interface SubscriptionsPanelProps {
 const STATUS_FILTERS = [
   { value: '', label: '全部' },
   { value: 'ongoing', label: '连载中' },
-  { value: 'stalled', label: '疑似停更' },
   { value: 'completed', label: '已完结' },
   { value: 'paused', label: '已暂停' },
+  { value: 'stalled', label: '疑似停更' },
 ];
 
 const KIND_FILTERS = [
@@ -46,7 +46,6 @@ export function SubscriptionsPanel({
 }: SubscriptionsPanelProps) {
   const { toast } = useToast();
   const { confirm } = useDialog();
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [allItems, setAllItems] = useState<SubscriptionItem[]>([]);
   const [stalledDays, setStalledDays] = useState(14);
@@ -143,26 +142,6 @@ export function SubscriptionsPanel({
     }
   };
 
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      if (!Array.isArray(parsed)) {
-        toast('所选文件不是有效的 ANI-RSS 订阅 JSON 数组');
-        return;
-      }
-      const res = await cinemaApi.importAnirss(parsed);
-      toast(`导入完成：新增 ${res.imported} 部，跳过重复 ${res.skipped} 部`);
-      await load();
-      onChanged();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : '导入 JSON 解析失败');
-    }
-  };
-
   const openPack = (sub: SubscriptionItem) => {
     onOpenPackDownload({
       source: sub.bgm_id ? 'bangumi' : 'tmdb',
@@ -197,20 +176,6 @@ export function SubscriptionsPanel({
         tagTone={stalledCount > 0 ? 'warn' : ''}
         headRight={
           <div className="flex items-center gap-1.5 flex-wrap">
-            {mediaType === 'anime' && (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  className="hidden"
-                  onChange={e => void handleImportFile(e)}
-                />
-                <Button size="sm" variant="topbar" onClick={() => fileInputRef.current?.click()}>
-                  + 导入 ANI-RSS (.JSON)
-                </Button>
-              </>
-            )}
             <Button size="sm" variant="topbar" disabled={checkingAll} onClick={() => void handleCheckAll()}>
               {checkingAll ? '巡检中...' : '↻ 立即巡检'}
             </Button>
@@ -249,7 +214,7 @@ export function SubscriptionsPanel({
             <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--border)]">
               <div className="text-[14px] font-extrabold text-[var(--text)]">尚无订阅记录</div>
               <p className="m-0 max-w-[500px] text-[12.5px] text-[var(--text-2)]">
-                可前往「分类发现」点击任意作品一键订阅，或点击右上角手动新建订阅{mediaType === 'anime' ? '及导入 ANI-RSS 配置' : ''}。
+                可前往「分类发现」点击任意作品一键订阅，或点击右上角手动新建订阅。
               </p>
               <Button
                 size="sm"

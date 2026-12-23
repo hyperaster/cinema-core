@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cinemaApi } from '../api/client';
 import type {
   IndexerAdapter,
@@ -37,7 +37,7 @@ const EMPTY_DRAFT: IndexerPayload = {
   name: '',
   adapter_type: 'rss',
   enabled: true,
-  categories: ['movie', 'tv', 'anime'],
+  categories: ['movie'],
   base_url: '',
   api_key: '',
   rss_url: '',
@@ -52,6 +52,17 @@ function fmtSize(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   return `${(bytes / 1024).toFixed(0)} KB`;
+}
+
+function catOrderRank(cats: MediaType[]): number {
+  const hasM = cats.includes('movie');
+  const hasT = cats.includes('tv');
+  const hasA = cats.includes('anime');
+  if (hasM && !hasT && !hasA) return 0;
+  if (hasM && hasT && !hasA) return 1;
+  if (!hasM && hasT && !hasA) return 2;
+  if (hasM || hasT) return 3;
+  return 4;
 }
 
 export function IndexersPage({ onChanged }: { onChanged: () => void }) {
@@ -69,10 +80,6 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
   const [saving, setSaving] = useState(false);
   const [testingDraft, setTestingDraft] = useState(false);
   const [draftTestMsg, setDraftTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
-
-  // YAML spec modal
-  const [specOpen, setSpecOpen] = useState(false);
-  const [yamlSpec, setYamlSpec] = useState('');
 
   // Quick search test
   const [searchQ, setSearchQ] = useState('');
@@ -96,9 +103,22 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
     void load();
   }, [load]);
 
+  // Sort strictly top-to-bottom: 电影 -> 电视剧 -> 动画片
+  const sortedItems = useMemo(
+    () =>
+      [...items].sort((a, b) => {
+        const ra = catOrderRank(a.categories);
+        const rb = catOrderRank(b.categories);
+        if (ra !== rb) return ra - rb;
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        return a.id - b.id;
+      }),
+    [items],
+  );
+
   const openCreate = () => {
     setEditingId(null);
-    setDraft({ ...EMPTY_DRAFT, categories: ['movie', 'tv', 'anime'] });
+    setDraft({ ...EMPTY_DRAFT, categories: ['movie'] });
     setDraftTestMsg(null);
     setModalOpen(true);
   };
@@ -120,18 +140,6 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
     });
     setDraftTestMsg(null);
     setModalOpen(true);
-  };
-
-  const openYamlSpec = async () => {
-    setSpecOpen(true);
-    if (!yamlSpec) {
-      try {
-        const res = await cinemaApi.getYamlSpec();
-        setYamlSpec(res.spec);
-      } catch (e) {
-        toast(e instanceof Error ? e.message : String(e));
-      }
-    }
   };
 
   const toggleDraftCategory = (cat: MediaType) => {
@@ -256,108 +264,90 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
       <HeroBanner
         kicker="CHANNEL 04 // INDEXERS"
         title="INDEXERS // 索引管理"
-        desc="以声明式 YAML 规则、通用 RSS 与 TORZNAB 适配器灵活增删任意资源站，并按电影、电视剧与动画片分类精确路由。"
+        desc="以声明式 YAML 规则、通用 RSS 与 TORZNAB 适配器灵活增删资源站，按电影、电视剧与动画片分类路由检索。"
         actions={
-          <div className="flex items-center gap-2 flex-wrap">
-            <Button size="sm" variant="outline" onClick={() => void openYamlSpec()}>
-              YAML 语法参考
-            </Button>
-            <Button size="sm" variant="accent" onClick={openCreate}>
-              + 添加索引器
-            </Button>
-          </div>
+          <Button size="sm" variant="accent" onClick={openCreate}>
+            + 添加索引器
+          </Button>
         }
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <KpiCard label="ENABLED // 已启用站点" value={`${enabledList.length} / ${items.length}`} sub="参与检索与订阅轮询的索引源" />
-        <KpiCard
-          label="COVERAGE // 分类覆盖"
-          value={`${movieCnt} / ${tvCnt} / ${animeCnt}`}
-          sub="电影 / 电视剧 / 动画片启用数"
-          accentGreen
-        />
-        <KpiCard label="HEALTHY // 健康站点" value={okList.length} sub="最近一次连通测速通过" />
-        <KpiCard label="ENGINE // 适配器类型" value="RSS · TORZNAB · YAML" sub="零内置硬编码，支持自由扩展" accentGreen />
+        <KpiCard label="ENABLED // 已启用站点" value={`${enabledList.length} / ${items.length}`} sub={`健康连通 ${okList.length} 个`} />
+        <KpiCard label="MOVIES // 电影索引" value={movieCnt} sub="参与电影频道检索" accentGreen />
+        <KpiCard label="SERIES // 电视剧索引" value={tvCnt} sub="参与剧集频道检索与订阅" />
+        <KpiCard label="ANIME // 动画片索引" value={animeCnt} sub="参与动画频道检索与追番" accentGreen />
       </div>
 
-      {/* Indexers List */}
+      {/* Indexers List: strictly ordered top-to-bottom by Movie -> TV -> Anime */}
       <Panel idx="01" title="SOURCES // 已配置索引器列表" tag={`${items.length} SOURCES`}>
         {loading ? (
           <div className="py-10 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载索引器列表...</div>
-        ) : items.length === 0 ? (
+        ) : sortedItems.length === 0 ? (
           <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--border)]">
             <div className="text-[14px] font-extrabold text-[var(--text)]">尚未添加任何索引器</div>
             <p className="m-0 max-w-[520px] text-[12.5px] text-[var(--text-2)]">
-              本终端不包含硬编码内置站点。请点击下方按钮按需添加 RSS 订阅源、TORZNAB 接口或自定义 YAML 站点规则，并勾选其所属媒体分类。
+              请点击下方按钮按需添加 RSS 订阅源、TORZNAB 接口或自定义 YAML 站点规则，并勾选其所属媒体分类。
             </p>
             <Button size="sm" variant="accent" onClick={openCreate}>
               + 添加索引器
             </Button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-            {items.map(it => {
+          <div className="flex flex-col gap-2.5">
+            {sortedItems.map(it => {
               const stColor =
                 it.last_status === 'ok'
                   ? 'text-[var(--ok)] border-[var(--ok)]'
                   : it.last_status === 'error'
                     ? 'text-[var(--danger)] border-[var(--danger)]'
                     : 'text-[var(--text-3)] border-[var(--border)]';
+              const activeCats = CAT_META.filter(c => it.categories.includes(c.id));
               return (
                 <div
                   key={it.id}
-                  className="ef-chamfer-card p-3.5 bg-[var(--surface-2)] border border-[var(--border)] flex flex-col gap-2.5"
+                  className="ef-chamfer-card px-3.5 py-3 bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent-ui)] transition-colors flex flex-col gap-2"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                    {/* Left: Category Tags + Site Name + Adapter + URL */}
+                    <div className="min-w-0 flex-1 flex flex-col gap-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[14.5px] font-extrabold text-[var(--text)] truncate">
+                        <div className="flex items-center gap-1 shrink-0">
+                          {activeCats.map(c => (
+                            <span
+                              key={c.id}
+                              className="text-[11px] font-extrabold px-2 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-ink)]"
+                            >
+                              {c.label}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="text-[14px] font-extrabold text-[var(--text)] truncate">
                           {it.name}
                         </span>
-                        <span className="ef-mono text-[10.5px] font-extrabold px-1.5 py-0.5 bg-[var(--surface-3)] text-[var(--accent-ui)] uppercase">
+                        <span className="ef-mono text-[10px] font-bold px-1.5 py-0.5 bg-[var(--surface-3)] text-[var(--text-2)] uppercase">
                           {it.adapter_type}
                         </span>
                         {it.use_proxy && (
-                          <span className="ef-mono text-[10px] font-bold px-1.5 py-0.5 bg-[var(--surface)] text-[var(--text-2)] border border-[var(--border)]">
+                          <span className="ef-mono text-[10px] font-bold px-1.5 py-0.5 bg-[var(--surface)] text-[var(--text-3)] border border-[var(--border)]">
                             PROXY
                           </span>
                         )}
+                        <span className={`ef-mono text-[10px] font-bold px-1.5 py-0.5 border ${stColor}`}>
+                          {it.last_status === 'ok'
+                            ? `OK · ${it.last_latency_ms} MS`
+                            : it.last_status === 'error'
+                              ? 'ERROR'
+                              : 'IDLE'}
+                        </span>
                       </div>
-                      <div className="mt-1 ef-mono text-[11px] text-[var(--text-3)] truncate">
+                      <div className="ef-mono text-[11px] text-[var(--text-3)] truncate">
                         {it.adapter_type === 'rss' ? it.rss_url : it.base_url || 'YAML 规则内定义地址'}
                       </div>
                     </div>
-                    <Switch checked={it.enabled} onCheckedChange={v => void handleToggleEnabled(it, v)} />
-                  </div>
 
-                  <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-[var(--border)]">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {CAT_META.map(c => {
-                        const has = it.categories.includes(c.id);
-                        return (
-                          <span
-                            key={c.id}
-                            className={`text-[11px] font-bold px-2 py-0.5 border ${
-                              has
-                                ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
-                                : 'bg-transparent text-[var(--text-3)] border-[var(--border)] opacity-50'
-                            }`}
-                          >
-                            {c.label}
-                          </span>
-                        );
-                      })}
-                      <span className={`ef-mono text-[10.5px] font-bold px-1.5 py-0.5 border ${stColor}`}>
-                        {it.last_status === 'ok'
-                          ? `OK · ${it.last_latency_ms} MS`
-                          : it.last_status === 'error'
-                            ? 'ERROR'
-                            : 'IDLE'}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
+                    {/* Right: Actions + Switch */}
+                    <div className="flex items-center gap-2 flex-wrap shrink-0">
                       <Button
                         size="sm"
                         variant="outline"
@@ -372,11 +362,12 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                       <Button size="sm" variant="danger" onClick={() => void handleDelete(it)}>
                         删除
                       </Button>
+                      <Switch checked={it.enabled} onCheckedChange={v => void handleToggleEnabled(it, v)} />
                     </div>
                   </div>
 
                   {it.last_status === 'error' && it.last_error && (
-                    <div className="ef-mono text-[11px] text-[var(--danger)] break-all">
+                    <div className="ef-mono text-[11px] text-[var(--danger)] break-all pt-1 border-t border-[var(--border)]">
                       {it.last_error}
                     </div>
                   )}
@@ -550,12 +541,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                 hint="若留空则读取下方 YAML 规则中的 base_url 字段。"
               />
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-bold text-[var(--text)]">YAML DEFINITION // 站点解析规则</span>
-                  <Button size="sm" variant="outline" onClick={() => void openYamlSpec()}>
-                    查看语法参考
-                  </Button>
-                </div>
+                <span className="text-[12.5px] font-bold text-[var(--text)]">YAML DEFINITION // 站点解析规则</span>
                 <textarea
                   rows={12}
                   value={draft.yaml_content}
@@ -564,7 +550,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                   className="ef-mono w-full p-3 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[12px] leading-relaxed outline-none focus:border-[var(--accent-ui)]"
                 />
                 <div className="text-[11.5px] text-[var(--text-2)]">
-                  支持 HTML、JSON 与 XML 三种响应模式，选择器支持常见 CSS 语法或以 xpath: 开头的原生 XPATH。
+                  支持 HTML、JSON 与 XML 响应模式及 CSS / XPATH 选择器，完整语法请参阅项目仓库 README 文档。
                 </div>
               </div>
             </div>
@@ -587,7 +573,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                 type="number"
                 value={draft.priority}
                 onChange={e => setDraft(p => ({ ...p, priority: Number(e.target.value) || 50 }))}
-                hint="数值越小越靠前。"
+                hint="同分类内数值越小越靠前。"
               />
               <Field
                 label="超时 (S)"
@@ -605,19 +591,6 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
             <div className={`ef-telemetry ${draftTestMsg.ok ? 'ok' : 'err'}`}>{draftTestMsg.text}</div>
           )}
         </div>
-      </Modal>
-
-      {/* YAML Syntax Reference Modal */}
-      <Modal
-        open={specOpen}
-        onClose={() => setSpecOpen(false)}
-        title="YAML SPEC // 声明式索引规则语法说明"
-        kicker="INDEXER ENGINE REFERENCE"
-        size="lg"
-      >
-        <pre className="ef-mono text-[12px] leading-relaxed p-3.5 bg-[var(--surface-2)] border border-[var(--border)] overflow-x-auto text-[var(--text)] m-0">
-          {yamlSpec || '正在加载语法说明...'}
-        </pre>
       </Modal>
     </section>
   );

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Unified 5-template path and filename renderer for Movie, TV, Anime TV, Anime Movie, and Anime OVA."""
+"""Unified 3-template path and filename renderer for Movie/Anime Film, TV/Anime TV, and Anime OVA."""
 from __future__ import annotations
 
 import os
@@ -17,20 +17,21 @@ def sanitize_segment(text: str) -> str:
     return s or "UNTITLED"
 
 
-def select_template_key(media_type: str, anime_kind: str = "") -> str:
+def select_root_and_template(media_type: str, anime_kind: str = "") -> tuple[str, str]:
+    """Return (root_dir_setting_key, template_setting_key)."""
     mt = (media_type or "movie").lower()
     if mt == "movie":
-        return "tpl_movie"
+        return "dir_movie", "tpl_movie"
     if mt == "tv":
-        return "tpl_tv"
+        return "dir_tv", "tpl_series"
     if mt == "anime":
         ak = (anime_kind or "tv").lower()
         if ak == "movie":
-            return "tpl_anime_movie"
+            return "dir_movie", "tpl_movie"
         if ak == "ova":
-            return "tpl_anime_ova"
-        return "tpl_anime_tv"
-    return "tpl_movie"
+            return "dir_anime", "tpl_ova"
+        return "dir_anime", "tpl_series"
+    return "dir_movie", "tpl_movie"
 
 
 class _SafeDict(dict):
@@ -53,8 +54,20 @@ def render_target_path(
     tmdb_id: str = "",
     bgm_id: str = "",
 ) -> str:
-    tpl_key = select_template_key(media_type, anime_kind)
+    root_key, tpl_key = select_root_and_template(media_type, anime_kind)
+    root_dir = str(settings.get(root_key) or "").strip().rstrip("/")
     tpl = str(settings.get(tpl_key) or "").strip()
+
+    # Graceful backward compatibility if legacy template keys exist in older DBs
+    if not tpl:
+        legacy_map = {
+            "tpl_series": "tpl_tv" if media_type == "tv" else "tpl_anime_tv",
+            "tpl_ova": "tpl_anime_ova",
+        }
+        legacy_key = legacy_map.get(tpl_key, "")
+        if legacy_key:
+            tpl = str(settings.get(legacy_key) or "").strip()
+
     if not tpl:
         raise ValueError(f"未配置整理命名模板: {tpl_key}")
 
@@ -79,22 +92,25 @@ def render_target_path(
     )
 
     try:
-        rendered = tpl.format_map(ctx)
+        rendered = tpl.format_map(ctx).strip()
     except Exception as e:
         raise ValueError(f"模板渲染失败 ({tpl_key}): {e}")
 
-    # Normalize path while preserving leading slash
-    return os.path.normpath(rendered)
+    if rendered.startswith("/"):
+        return os.path.normpath(rendered)
+    if not root_dir:
+        raise ValueError(f"未配置目标媒体库目录: {root_key}")
+    return os.path.normpath(os.path.join(root_dir, rendered.lstrip("/")))
 
 
 def build_template_previews(settings: dict[str, Any]) -> dict[str, str]:
-    """Generate live preview paths for all 5 media templates."""
+    """Generate live preview paths for Movie/Anime Film, TV/Anime TV, and Anime OVA."""
     samples = [
-        ("tpl_movie", dict(media_type="movie", title="星际穿越", original_title="Interstellar", year="2014", ext="mkv")),
-        ("tpl_tv", dict(media_type="tv", title="绝命毒师", original_title="Breaking Bad", year="2008", season=1, episode=3, ext="mkv")),
-        ("tpl_anime_tv", dict(media_type="anime", anime_kind="tv", title="葬送的芙莉莲", original_title="葬送のフリーレン", year="2023", season=1, episode=12, ext="mkv")),
-        ("tpl_anime_movie", dict(media_type="anime", anime_kind="movie", title="你的名字。", original_title="君の名は。", year="2016", ext="mkv")),
-        ("tpl_anime_ova", dict(media_type="anime", anime_kind="ova", title="紫罗兰永恒花园", original_title="ヴァイオレット・エヴァーガーデン", year="2018", season=0, episode=1, ext="mkv")),
+        ("movie", dict(media_type="movie", title="星际穿越", original_title="Interstellar", year="2014", ext="mkv")),
+        ("anime_movie", dict(media_type="anime", anime_kind="movie", title="你的名字。", original_title="君の名は。", year="2016", ext="mkv")),
+        ("tv", dict(media_type="tv", title="绝命毒师", original_title="Breaking Bad", year="2008", season=1, episode=3, ext="mkv")),
+        ("anime_tv", dict(media_type="anime", anime_kind="tv", title="葬送的芙莉莲", original_title="葬送のフリーレン", year="2023", season=1, episode=12, ext="mkv")),
+        ("anime_ova", dict(media_type="anime", anime_kind="ova", title="紫罗兰永恒花园", original_title="ヴァイオレット・エヴァーガーデン", year="2018", season=0, episode=1, ext="mkv")),
     ]
     out: dict[str, str] = {}
     for key, kw in samples:

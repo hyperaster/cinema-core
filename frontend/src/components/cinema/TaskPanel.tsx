@@ -142,9 +142,6 @@ export function TaskPanel({ mediaType, refreshSignal, onChanged }: TaskPanelProp
                         <span className="text-[14px] font-extrabold text-[var(--text)] break-words">
                           {t.title} {t.year ? `(${t.year})` : ''}
                         </span>
-                        <span className="ef-mono text-[11px] text-[var(--text-3)]">
-                          {t.organize_mode.toUpperCase()}
-                        </span>
                       </div>
                       <div className="mt-1 ef-mono text-[11px] text-[var(--text-3)] break-all">
                         {t.torrent_name}

@@ -106,5 +106,19 @@ class BaseIndexer(ABC):
         raise NotImplementedError
 
     def test(self) -> dict[str, Any]:
-        items = self.search("", media_type="", limit=10)
+        cats = self.config.get("categories") or []
+        probe_q = "frieren" if ("anime" in cats and "movie" not in cats and "tv" not in cats) else "1080p"
+        items: list[TorrentResult] = []
+        first_err: Exception | None = None
+        try:
+            items = self.search("", media_type="", limit=10)
+        except Exception as e:
+            first_err = e
+        if not items:
+            try:
+                items = self.search(probe_q, media_type="", limit=10)
+            except Exception as e:
+                if first_err is not None:
+                    raise e
+                raise
         return {"ok": True, "sample_count": len(items), "message": f"连通正常，返回 {len(items)} 条样本"}

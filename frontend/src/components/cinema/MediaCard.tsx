@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { posterProxyUrl } from '../../api/client';
 import type { MediaItem } from '../../api/types';
 
@@ -16,6 +16,9 @@ const KIND_LABEL: Record<string, string> = {
 
 export function MediaCard({ item, subscribed = false, onSelect }: MediaCardProps) {
   const [imgErr, setImgErr] = useState(false);
+  useEffect(() => {
+    setImgErr(false);
+  }, [item.poster_url]);
   const src = !imgErr && item.poster_url ? posterProxyUrl(item.poster_url, true) : '';
 
   return (

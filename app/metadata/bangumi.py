@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Bangumi API v0 client for Anime discovery, charts, seasonal calendar, and TV/Movie/OVA typing."""
+"""Bangumi API v0 client for Anime discovery, period rankings, seasonal calendar, and TV/Movie/OVA typing."""
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 from typing import Any
@@ -118,6 +119,8 @@ class BangumiClient:
         year = date_str[:4] if len(date_str) >= 4 else ""
         imgs = raw.get("images") if isinstance(raw.get("images"), dict) else {}
         poster_url = str(imgs.get("large") or imgs.get("common") or imgs.get("medium") or "")
+        if poster_url.startswith("http://lain.bgm.tv/"):
+            poster_url = "https://" + poster_url[7:]
         rating_obj = raw.get("rating") if isinstance(raw.get("rating"), dict) else {}
         score = round(float(rating_obj.get("score") or raw.get("score") or 0.0), 1)
         platform = str(raw.get("platform") or "")
@@ -150,6 +153,7 @@ class BangumiClient:
         self,
         *,
         chart: str = "discover",
+        period: str = "week",
         query: str = "",
         tag: str = "",
         anime_kind: str = "",
@@ -160,28 +164,46 @@ class BangumiClient:
         page = max(1, min(50, int(page or 1)))
         limit = 20
         offset = (page - 1) * limit
-
-        sort = sort_by or "heat"
-        if chart == "rank":
-            sort = "rank"
-        elif chart == "score":
-            sort = "score"
-        elif chart == "heat":
-            sort = "heat"
-        elif query.strip() and sort_by == "heat":
-            sort = "match"
+        today = datetime.date.today()
+        today_str = today.isoformat()
 
         flt: dict[str, Any] = {"type": [2]}
-        tags: list[str] = []
-        if tag.strip():
-            tags.append(tag.strip())
-        if anime_kind in _KIND_TO_TAG:
-            tags.append(_KIND_TO_TAG[anime_kind])
-        if tags:
-            flt["tag"] = tags
-        if year.strip() and year.strip().isdigit():
-            y = int(year.strip())
-            flt["air_date"] = [f">={y}-01-01", f"<{y + 1}-01-01"]
+        sort = sort_by or "heat"
+
+        if query.strip():
+            if sort_by == "heat":
+                sort = "match"
+        elif chart == "ranking":
+            p = (period or "week").lower()
+            if p == "week":
+                since = (today - datetime.timedelta(days=100)).isoformat()
+                flt["air_date"] = [f">={since}", f"<={today_str}"]
+                sort = "heat"
+            elif p == "month":
+                since = (today - datetime.timedelta(days=100)).isoformat()
+                flt["air_date"] = [f">={since}", f"<={today_str}"]
+                flt["rank"] = [">0"]
+                sort = "rank"
+            elif p == "year":
+                flt["air_date"] = [f">={today.year}-01-01", f"<={today_str}"]
+                flt["rank"] = [">0"]
+                sort = "rank"
+            else:
+                flt["rank"] = [">0"]
+                sort = "rank"
+        else:
+            tags: list[str] = []
+            if tag.strip():
+                tags.append(tag.strip())
+            if anime_kind in _KIND_TO_TAG:
+                tags.append(_KIND_TO_TAG[anime_kind])
+            if tags:
+                flt["tag"] = tags
+            if year.strip() and year.strip().isdigit():
+                y = int(year.strip())
+                flt["air_date"] = [f">={y}-01-01", f"<{y + 1}-01-01"]
+            if sort == "rank":
+                flt["rank"] = [">0"]
 
         body: dict[str, Any] = {
             "keyword": query.strip(),
@@ -240,6 +262,6 @@ class BangumiClient:
                 "air_date": item.get("release_date") or "",
             }
         ]
-        item["status"] = "已完结" if (eps > 0 and item.get("year") and int(item["year"]) < 2026) else "连载/待定"
+        item["status"] = "已完结" if (eps > 0 and item.get("year") and int(item["year"]) < datetime.date.today().year) else "连载/待定"
         item["is_completed"] = bool(item["anime_kind"] in ("movie", "ova"))
         return item

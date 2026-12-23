@@ -229,18 +229,35 @@ class YamlIndexer(BaseIndexer):
         headers = search_cfg.get("headers") if isinstance(search_cfg.get("headers"), dict) else {}
 
         data_bytes = None
+        json_body = None
         req_params = params
         if method == "POST":
-            data_bytes = urllib.parse.urlencode(params).encode("utf-8")
-            req_params = None
-            headers = dict(headers)
-            headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+            ctype = str(search_cfg.get("content_type") or "form").lower()
+            raw_body = search_cfg.get("body")
+            if ctype == "json" or isinstance(raw_body, dict):
+                def _subst_obj(obj: Any) -> Any:
+                    if isinstance(obj, str):
+                        return _subst(obj)
+                    if isinstance(obj, list):
+                        return [_subst_obj(x) for x in obj]
+                    if isinstance(obj, dict):
+                        return {k: _subst_obj(v) for k, v in obj.items()}
+                    return obj
+
+                json_body = _subst_obj(raw_body if isinstance(raw_body, dict) else params)
+                req_params = None
+            else:
+                data_bytes = urllib.parse.urlencode(params).encode("utf-8")
+                req_params = None
+                headers = dict(headers)
+                headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
 
         resp = http_request(
             url,
             method=method,
             params=req_params,
             data=data_bytes,
+            json_body=json_body,
             headers=headers,
             proxy_url=self.proxy_url,
             timeout=self.timeout,
@@ -368,6 +385,8 @@ class YamlIndexer(BaseIndexer):
         leechers = parse_int(self._extract_field_json(row, fields.get("leechers")))
         pub = parse_pub_timestamp(self._extract_field_json(row, fields.get("date")))
         info_hash = self._extract_field_json(row, fields.get("infohash")).strip().lower()
+        if not magnet and not download and re.fullmatch(r"[0-9a-f]{40}", info_hash):
+            magnet = f"magnet:?xt=urn:btih:{info_hash}"
         return TorrentResult(
             title=title,
             download_url=download,
