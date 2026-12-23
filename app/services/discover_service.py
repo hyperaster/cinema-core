@@ -9,7 +9,7 @@ from typing import Any
 from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient
 from app.metadata.bangumi import ANIME_KINDS, ANIME_REGIONS, ANIME_TAGS, BangumiClient
-from app.metadata.tmdb import MOVIE_GENRES, REGIONS, TV_GENRES, TmdbClient
+from app.metadata.tmdb import ANIME_TMDB_GENRES, MOVIE_GENRES, REGIONS, TV_GENRES, TmdbClient
 
 RANKING_PERIODS = [
     {"id": "all", "name": "历史"},
@@ -84,6 +84,24 @@ class DiscoverService:
                     {"id": "popularity.desc", "name": "热度优先"},
                     {"id": "vote_average.desc", "name": "评分优先"},
                     {"id": "recent", "name": "近期上映"},
+                ],
+            }
+        if self.tmdb.is_configured():
+            return {
+                "genres": ANIME_TMDB_GENRES,
+                "kinds": ANIME_KINDS,
+                "regions": REGIONS,
+                "charts": [
+                    {"id": "discover", "name": "分类筛选"},
+                    {"id": "seasonal", "name": "当季新番"},
+                    {"id": "ranking", "name": "排行榜"},
+                ],
+                "periods": RANKING_PERIODS,
+                "sorts": [
+                    {"id": "heat", "name": "热度优先"},
+                    {"id": "date_desc", "name": "最新播出"},
+                    {"id": "date_asc", "name": "最早播出"},
+                    {"id": "score", "name": "评分优先"},
                 ],
             }
         return {
@@ -165,13 +183,35 @@ class DiscoverService:
             res["filters"] = self.get_filter_options(mt)
             return res
 
+        anime_kind = params.get("anime_kind") or ""
+        # Use fast TMDB anime engine (~0.5-1.2s) whenever TMDB is configured (except OVA which uses Bangumi)
+        if self.tmdb.is_configured() and anime_kind != "ova":
+            res = self.tmdb.discover_anime(
+                chart=params.get("chart") or "discover",
+                period=params.get("period") or "all",
+                query=params.get("q") or "",
+                genre=params.get("genre") or "",
+                region=params.get("region") or "",
+                anime_kind=anime_kind,
+                year=params.get("year") or "",
+                min_rating=params.get("min_rating") or "",
+                sort_by=params.get("sort_by") or "heat",
+                page=page,
+            )
+            self._enrich_cards_metadata(res.get("items") or [], "anime")
+            res["filters"] = self.get_filter_options("anime")
+            return res
+
+        # Bangumi fallback (OVA or when TMDB API key is unset)
+        bgm_region_map = {"JP": "日本", "CN": "中国", "US": "美国", "KR": "韩国", "GB": "欧美", "FR": "欧美", "DE": "欧美"}
+        raw_reg = params.get("region") or ""
         res = self.bgm.discover_or_chart(
             chart=params.get("chart") or "discover",
             period=params.get("period") or "all",
             query=params.get("q") or "",
             tag=params.get("tag") or "",
-            region=params.get("region") or "",
-            anime_kind=params.get("anime_kind") or "",
+            region=bgm_region_map.get(raw_reg, raw_reg),
+            anime_kind=anime_kind,
             year=params.get("year") or "",
             sort_by=params.get("sort_by") or "heat",
             page=page,
@@ -180,14 +220,18 @@ class DiscoverService:
         res["filters"] = self.get_filter_options("anime")
         return res
 
-    def get_detail(self, media_type: str, item_id: str, source: str = "") -> dict[str, Any]:
+    def get_detail(self, media_type: str, item_id: str, source: str = "", anime_kind: str = "") -> dict[str, Any]:
         mt = media_type.lower()
-        # Anime consistently uses native Bangumi season covers everywhere (no TMDB poster overwrite)
+        # Strictly follow the card's origin source so posters NEVER change when opening detail/sub
         if source == "bangumi" or (mt == "anime" and source != "tmdb"):
             item = self.bgm.get_detail(item_id)
             item["release_status"] = compute_release_status(item, "anime")
             return item
-        item = self.tmdb.get_detail("movie" if mt == "movie" else "tv", item_id)
+        tmdb_kind = "movie" if (mt == "movie" or anime_kind == "movie") else "tv"
+        item = self.tmdb.get_detail(tmdb_kind, item_id)
+        if mt == "anime":
+            item["media_type"] = "anime"
+            item["anime_kind"] = anime_kind or ("movie" if tmdb_kind == "movie" else "tv")
         item["release_status"] = compute_release_status(item, mt)
         return item
 

@@ -54,6 +54,7 @@ export function MediaDetailModal({
   const itemId = item ? (item.source === 'bangumi' ? item.bgm_id : item.tmdb_id) : '';
   const itemMediaType = item?.media_type ?? 'movie';
   const itemSource = item?.source ?? 'tmdb';
+  const itemAnimeKind = item?.anime_kind ?? '';
 
   useEffect(() => {
     if (!open || !item) return;
@@ -70,7 +71,7 @@ export function MediaDetailModal({
     let cancelled = false;
     setLoadingDetail(true);
     cinemaApi
-      .mediaDetail(itemMediaType, itemId, itemSource)
+      .mediaDetail(itemMediaType, itemId, itemSource, itemAnimeKind)
       .then(res => {
         if (cancelled) return;
         setDetail(res.item);
@@ -82,10 +83,26 @@ export function MediaDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [open, itemId, itemMediaType, itemSource, initialSeason]);
+  }, [open, itemId, itemMediaType, itemSource, itemAnimeKind, initialSeason]);
 
   const activeItem = detail || item;
   const autoAnimeKind = activeItem?.media_type === 'anime' ? (activeItem.anime_kind || 'tv') : '';
+
+  // Keep ALL hooks strictly before any early return (fixes React #310 crash when clicking a poster!)
+  const seasonOptions = useMemo(() => {
+    const seasons = activeItem?.seasons;
+    const base =
+      seasons && seasons.length > 0
+        ? seasons.map(s => ({
+            value: String(s.season_number),
+            label: `${s.name}${s.episode_count > 0 ? ` (${s.episode_count} 集)` : ''}`,
+          }))
+        : [{ value: '1', label: '第 1 季' }];
+    if (season > 0 && !base.some(o => o.value === String(season))) {
+      base.push({ value: String(season), label: `第 ${season} 季` });
+    }
+    return base;
+  }, [activeItem?.seasons, season]);
 
   const isMovieSubscribed = useMemo(() => {
     if (localMovieSubbed) return true;
@@ -268,20 +285,6 @@ export function MediaDetailModal({
 
   const isSingleFilm =
     activeItem.media_type === 'movie' || (activeItem.media_type === 'anime' && autoAnimeKind === 'movie');
-
-  const seasonOptions = useMemo(() => {
-    const base =
-      activeItem.seasons && activeItem.seasons.length > 0
-        ? activeItem.seasons.map(s => ({
-            value: String(s.season_number),
-            label: `${s.name}${s.episode_count > 0 ? ` (${s.episode_count} 集)` : ''}`,
-          }))
-        : [{ value: '1', label: '第 1 季' }];
-    if (season > 0 && !base.some(o => o.value === String(season))) {
-      base.push({ value: String(season), label: `第 ${season} 季` });
-    }
-    return base;
-  }, [activeItem.seasons, season]);
 
   const autoKindTag =
     activeItem.media_type === 'anime'

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Component, type ReactNode, useCallback, useEffect, useState } from 'react';
 import { cinemaApi, setOnAuthRequired } from './api/client';
 import type { AuthMeResponse, SystemStatus, UserInfo } from './api/types';
 import { MediaChannelPage } from './components/cinema/MediaChannelPage';
@@ -75,7 +75,7 @@ function CinemaHubWorkspace({
   useEffect(() => {
     const fav = document.getElementById('ef-favicon') as HTMLLinkElement | null;
     if (fav) {
-      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.3.2' : '/icons/icon-dark-256.png?v=0.3.2';
+      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.3.3' : '/icons/icon-dark-256.png?v=0.3.3';
     }
   }, [theme]);
 
@@ -119,10 +119,10 @@ function CinemaHubWorkspace({
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.3.2'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.3.3'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
-      brandIconLight="/icons/icon-light-256.png?v=0.3.2"
-      brandIconDark="/icons/icon-dark-256.png?v=0.3.2"
+      brandIconLight="/icons/icon-light-256.png?v=0.3.3"
+      brandIconDark="/icons/icon-dark-256.png?v=0.3.3"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
       onSelectTab={id => {
@@ -245,12 +245,62 @@ function CinemaHubInner() {
   );
 }
 
+class CinemaErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || '界面渲染异常' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="fixed inset-0 bg-[var(--bg)] grid place-items-center p-6">
+          <div className="max-w-[460px] w-full bg-[var(--surface)] border border-[var(--danger)] p-5 flex flex-col gap-3">
+            <div className="ef-mono text-[11px] font-extrabold text-[var(--danger)]">
+              RENDER GUARD // 界面异常恢复
+            </div>
+            <div className="text-[13px] text-[var(--text-2)] break-words">
+              {this.state.message}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="ef-btn-accent px-3.5 py-1.5 text-[12px] font-extrabold cursor-pointer"
+              >
+                重试恢复
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-3.5 py-1.5 text-[12px] font-bold border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] cursor-pointer"
+              >
+                刷新页面
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <ToastProvider position="top-center">
-      <DialogProvider>
-        <CinemaHubInner />
-      </DialogProvider>
-    </ToastProvider>
+    <CinemaErrorBoundary>
+      <ToastProvider position="top-center">
+        <DialogProvider>
+          <CinemaHubInner />
+        </DialogProvider>
+      </ToastProvider>
+    </CinemaErrorBoundary>
   );
 }

@@ -165,10 +165,15 @@ export const cinemaApi = {
     }
     return request<DiscoverResponse>(`/api/media/${mediaType}/discover?${qs.toString()}`, { signal });
   },
-  mediaDetail: (mediaType: MediaType, id: string, source = '') =>
-    request<{ item: MediaItem }>(
-      `/api/media/${mediaType}/detail/${encodeURIComponent(id)}${source ? `?source=${encodeURIComponent(source)}` : ''}`,
-    ),
+  mediaDetail: (mediaType: MediaType, id: string, source = '', animeKind = '') => {
+    const qs = new URLSearchParams();
+    if (source) qs.set('source', source);
+    if (animeKind) qs.set('anime_kind', animeKind);
+    const q = qs.toString();
+    return request<{ item: MediaItem }>(
+      `/api/media/${mediaType}/detail/${encodeURIComponent(id)}${q ? `?${q}` : ''}`,
+    );
+  },
   animeCalendar: (weekday?: number, signal?: AbortSignal) =>
     request<{ groups: AnimeCalendarGroup[]; total: number }>(
       `/api/media/anime/calendar${weekday ? `?weekday=${weekday}` : ''}`,

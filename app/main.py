@@ -36,6 +36,23 @@ def main() -> None:
     )
     scheduler.start()
 
+    # Background cache pre-warmer so initial page loads across Movie/TV/Anime feel instantaneous
+    def _prewarm_caches() -> None:
+        import time
+        time.sleep(2.0)
+        for fn in (
+            lambda: ctx.discover.discover("movie", {"chart": "discover", "page": "1"}),
+            lambda: ctx.discover.discover("tv", {"chart": "discover", "page": "1"}),
+            lambda: ctx.discover.discover("anime", {"chart": "discover", "page": "1"}),
+            lambda: ctx.discover.get_seasonal_total(),
+        ):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    threading.Thread(target=_prewarm_caches, name="cinema-prewarm", daemon=True).start()
+
     httpd = CinemaHTTPServer((HOST, PORT), make_handler(ctx))
 
     def _shutdown(signum: int, _frame: object) -> None:

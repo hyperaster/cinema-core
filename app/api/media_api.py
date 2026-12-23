@@ -42,7 +42,8 @@ def handle_media(
         mt = parts[2].lower()
         item_id = parts[4]
         src = query.get("source") or ""
-        detail = discover.get_detail(mt, item_id, source=src)
+        ak = query.get("anime_kind") or ""
+        detail = discover.get_detail(mt, item_id, source=src, anime_kind=ak)
         return 200, {"item": detail}
 
     if path == "/api/media/anime/calendar" and method == "GET":

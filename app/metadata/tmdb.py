@@ -52,6 +52,22 @@ TV_GENRES = [
     {"id": "99", "name": "纪录片"},
 ]
 
+ANIME_TMDB_GENRES = [
+    {"id": "", "name": "全部标签"},
+    {"id": "10759", "name": "动作冒险"},
+    {"id": "10765", "name": "科幻奇幻"},
+    {"id": "35", "name": "喜剧"},
+    {"id": "18", "name": "剧情"},
+    {"id": "9648", "name": "悬疑"},
+    {"id": "80", "name": "犯罪"},
+    {"id": "10751", "name": "家庭"},
+]
+
+_ANIME_TV_TO_MOVIE_GENRE = {
+    "10759": "28",   # Action & Adventure -> Action
+    "10765": "878",  # Sci-Fi & Fantasy -> Science Fiction
+}
+
 REGIONS = [
     {"id": "", "name": "全部地区"},
     {"id": "CN", "name": "中国大陆"},
@@ -302,6 +318,144 @@ class TmdbClient:
             ]
 
         items = [self._normalize_item(r, media_type) for r in raw_rows]
+        return {
+            "items": items,
+            "page": int(data.get("page") or page),
+            "total_pages": min(50, int(data.get("total_pages") or 1)),
+            "total_results": int(data.get("total_results") or len(items)),
+        }
+
+    def discover_anime(
+        self,
+        *,
+        chart: str = "discover",
+        period: str = "all",
+        query: str = "",
+        genre: str = "",
+        region: str = "",
+        anime_kind: str = "",
+        year: str = "",
+        min_rating: str = "",
+        sort_by: str = "popularity.desc",
+        page: int = 1,
+    ) -> dict[str, Any]:
+        """Fast TMDB-backed anime discovery & ranking (with_genres=16) responding in ~0.5-1.2s."""
+        page = max(1, min(50, int(page or 1)))
+        is_film = anime_kind == "movie"
+        ep_discover = "/discover/movie" if is_film else "/discover/tv"
+        date_field = "primary_release_date" if is_film else "first_air_date"
+        today = datetime.date.today()
+        today_str = today.isoformat()
+
+        eff_genre = _ANIME_TV_TO_MOVIE_GENRE.get(genre, genre) if (is_film and genre) else genre
+        with_genres = f"16,{eff_genre}" if eff_genre else "16"
+
+        def _apply(p: dict[str, Any]) -> None:
+            p["with_genres"] = with_genres
+            if region:
+                p["with_origin_country"] = region
+            if min_rating:
+                p["vote_average.gte"] = min_rating
+                p.setdefault("vote_count.gte", 10)
+
+        def _fetch(params: dict[str, Any]) -> dict[str, Any]:
+            data = self._get(ep_discover, params)
+            rows = data.get("results") or []
+            if not rows and int(params.get("vote_count.gte") or 0) > 5 and page == 1:
+                relaxed = dict(params)
+                relaxed["vote_count.gte"] = 3
+                data = self._get(ep_discover, relaxed)
+            return data
+
+        if query.strip():
+            ep = "/search/movie" if is_film else "/search/tv"
+            params: dict[str, Any] = {"query": query.strip(), "page": page}
+            if year.strip():
+                params["year" if is_film else "first_air_date_year"] = year.strip()
+            data = self._get(ep, params, ttl_sec=600)
+            raw_rows = [
+                r for r in (data.get("results") or [])
+                if isinstance(r, dict) and (16 in (r.get("genre_ids") or []) or not r.get("genre_ids"))
+            ]
+        elif chart == "ranking":
+            p = (period or "all").lower()
+            narrow = bool(eff_genre or region or min_rating or year)
+            if p == "week":
+                since = (today - datetime.timedelta(days=21)).isoformat()
+                params = {
+                    "page": page,
+                    "sort_by": "popularity.desc",
+                    f"{date_field}.gte": since,
+                    f"{date_field}.lte": today_str,
+                }
+                _apply(params)
+                data = _fetch(params)
+            elif p == "month":
+                since = (today - datetime.timedelta(days=60)).isoformat()
+                params = {
+                    "page": page,
+                    "sort_by": "popularity.desc",
+                    f"{date_field}.gte": since,
+                    f"{date_field}.lte": today_str,
+                }
+                _apply(params)
+                data = _fetch(params)
+            elif p == "year":
+                target_year = year.strip() if year.strip().isdigit() else str(today.year)
+                if int(target_year) > today.year:
+                    target_year = str(today.year)
+                params = {
+                    "page": page,
+                    "sort_by": "vote_average.desc",
+                    "vote_count.gte": 15 if (eff_genre or region or min_rating) else 40,
+                    f"{date_field}.gte": f"{target_year}-01-01",
+                    f"{date_field}.lte": f"{target_year}-12-31" if target_year != str(today.year) else today_str,
+                }
+                _apply(params)
+                data = _fetch(params)
+            else:
+                params = {
+                    "page": page,
+                    "sort_by": "vote_average.desc",
+                    "vote_count.gte": 25 if narrow else 200,
+                }
+                _apply(params)
+                if year.strip().isdigit() and int(year.strip()) <= today.year:
+                    params["primary_release_year" if is_film else "first_air_date_year"] = year.strip()
+                data = _fetch(params)
+            raw_rows = [r for r in (data.get("results") or []) if isinstance(r, dict)]
+        else:
+            sort_map = {
+                "heat": "popularity.desc",
+                "popularity.desc": "popularity.desc",
+                "date_desc": f"{date_field}.desc",
+                "date_asc": f"{date_field}.asc",
+                "score": "vote_average.desc",
+                "vote_average.desc": "vote_average.desc",
+                "rank": "vote_average.desc",
+            }
+            tmdb_sort = sort_map.get(sort_by or "popularity.desc", "popularity.desc")
+            params = {"page": page, "sort_by": tmdb_sort}
+            if tmdb_sort == "vote_average.desc":
+                params["vote_count.gte"] = 30
+            elif tmdb_sort == f"{date_field}.desc":
+                params[f"{date_field}.lte"] = (today + datetime.timedelta(days=30)).isoformat()
+                params["vote_count.gte"] = 3
+            elif tmdb_sort == f"{date_field}.asc":
+                params[f"{date_field}.gte"] = "1960-01-01"
+                params["vote_count.gte"] = 20
+            _apply(params)
+            if year.strip().isdigit():
+                params["primary_release_year" if is_film else "first_air_date_year"] = year.strip()
+            data = _fetch(params)
+            raw_rows = [r for r in (data.get("results") or []) if isinstance(r, dict)]
+
+        items: list[dict[str, Any]] = []
+        for r in raw_rows:
+            norm = self._normalize_item(r, "movie" if is_film else "tv")
+            norm["media_type"] = "anime"
+            norm["anime_kind"] = "movie" if is_film else "tv"
+            items.append(norm)
         return {
             "items": items,
             "page": int(data.get("page") or page),

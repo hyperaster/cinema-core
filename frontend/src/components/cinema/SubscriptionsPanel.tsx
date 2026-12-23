@@ -198,18 +198,8 @@ export function SubscriptionsPanel({
               </p>
             </div>
           ) : filtered.length === 0 ? (
-            <div className="py-10 text-center flex flex-col items-center gap-2.5 bg-[var(--surface-2)] border border-[var(--border)]">
-              <div className="text-[13px] text-[var(--text-2)]">当前筛选条件下暂无匹配订阅。</div>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  setStatusFilter('');
-                  setKindFilter('');
-                }}
-              >
-                重置筛选
-              </Button>
+            <div className="py-10 text-center bg-[var(--surface-2)] border border-[var(--border)]">
+              <div className="text-[13px] text-[var(--text-3)]">当前状态下暂无订阅记录。</div>
             </div>
           ) : (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">

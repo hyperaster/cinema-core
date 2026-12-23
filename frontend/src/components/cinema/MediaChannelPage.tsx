@@ -336,44 +336,33 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
     setPage(1);
   };
 
-  // Mutual exclusion handlers (方案 A): eliminate empty filter conflicts
+  // Mutual exclusion by HIDING conflicting options instead of silently unchecking them (#4)
+  const hideYearControl =
+    (chart === 'ranking' && (period === 'week' || period === 'month')) ||
+    (chart === 'discover' && sortBy === 'recent');
+
   const handleSelectChart = (nextChart: string) => {
     setChart(nextChart);
     setCommittedQuery('');
     setQuery('');
-    if (nextChart === 'ranking') {
-      if (year && Number(year) > currentYear) setYear('');
-      if ((period === 'week' || period === 'month') && year) setYear('');
+    if (nextChart === 'ranking' && year && Number(year) > currentYear) {
+      setYear('');
     }
     setPage(1);
   };
 
   const handleSelectYear = (nextYear: string) => {
     setYear(nextYear);
-    if (nextYear) {
-      if (chart === 'ranking' && (period === 'week' || period === 'month')) {
-        setPeriod('year');
-      }
-      if (chart === 'discover' && sortBy === 'recent') {
-        setSortBy('popularity.desc');
-      }
-    }
     setPage(1);
   };
 
   const handleSelectPeriod = (nextPeriod: string) => {
     setPeriod(nextPeriod);
-    if (nextPeriod === 'week' || nextPeriod === 'month') {
-      setYear('');
-    }
     setPage(1);
   };
 
   const handleSelectSort = (nextSort: string) => {
     setSortBy(nextSort);
-    if (nextSort === 'recent') {
-      setYear('');
-    }
     setPage(1);
   };
 
@@ -400,11 +389,22 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
       ...raw.filter(p => p.id === 'all'),
       ...raw.filter(p => p.id !== 'all'),
     ];
-    return ordered.map(p => ({
+    // When a specific year is chosen, hide incompatible rolling week/month options
+    const compatible = year
+      ? ordered.filter(p => p.id !== 'week' && p.id !== 'month')
+      : ordered;
+    return compatible.map(p => ({
       value: p.id,
-      label: p.name.endsWith('榜') ? p.name : `${p.name}榜`,
+      label: p.id === 'year' && year ? `${year} 年度榜` : (p.name.endsWith('榜') ? p.name : `${p.name}榜`),
     }));
-  }, [filtersMeta]);
+  }, [filtersMeta, year]);
+
+  const sortOptions = useMemo(() => {
+    const raw = filtersMeta?.sorts || [];
+    // When a specific year is chosen, hide incompatible 'recent' (近期上映) sort option
+    const compatible = year ? raw.filter(s => s.id !== 'recent') : raw;
+    return compatible.map(s => ({ value: s.id, label: s.name }));
+  }, [filtersMeta, year]);
 
   const pageOptions = useMemo(
     () =>
@@ -675,19 +675,35 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                             setPage(1);
                           }}
                         />
-                        <Dropdown
-                          size="sm"
-                          active={Boolean(tag)}
-                          options={(filtersMeta?.tags || [{ id: '', name: '全部标签' }]).map(t => ({
-                            value: t.id,
-                            label: t.name,
-                          }))}
-                          value={tag}
-                          onChange={v => {
-                            setTag(v);
-                            setPage(1);
-                          }}
-                        />
+                        {filtersMeta?.genres && filtersMeta.genres.length > 0 ? (
+                          <Dropdown
+                            size="sm"
+                            active={Boolean(genre)}
+                            options={filtersMeta.genres.map(g => ({
+                              value: g.id,
+                              label: g.name,
+                            }))}
+                            value={genre}
+                            onChange={v => {
+                              setGenre(v);
+                              setPage(1);
+                            }}
+                          />
+                        ) : (
+                          <Dropdown
+                            size="sm"
+                            active={Boolean(tag)}
+                            options={(filtersMeta?.tags || [{ id: '', name: '全部标签' }]).map(t => ({
+                              value: t.id,
+                              label: t.name,
+                            }))}
+                            value={tag}
+                            onChange={v => {
+                              setTag(v);
+                              setPage(1);
+                            }}
+                          />
+                        )}
                       </>
                     ) : (
                       <>
@@ -730,15 +746,17 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                       </>
                     )}
 
-                    <Dropdown
-                      size="sm"
-                      active={Boolean(year)}
-                      options={activeYearOptions}
-                      value={year}
-                      onChange={handleSelectYear}
-                    />
+                    {!hideYearControl && (
+                      <Dropdown
+                        size="sm"
+                        active={Boolean(year)}
+                        options={activeYearOptions}
+                        value={year}
+                        onChange={handleSelectYear}
+                      />
+                    )}
 
-                    {/* Ranking: Period dropdown (default 历史榜 unhighlighted; other periods highlight yellow) */}
+                    {/* Ranking: Period dropdown (default 历史榜 unhighlighted; incompatible rolling options hidden when year chosen) */}
                     {chart === 'ranking' ? (
                       <Dropdown
                         size="sm"
@@ -750,7 +768,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                     ) : (
                       <Dropdown
                         size="sm"
-                        options={(filtersMeta?.sorts || []).map(s => ({ value: s.id, label: s.name }))}
+                        options={sortOptions}
                         value={sortBy}
                         onChange={handleSelectSort}
                       />
@@ -844,11 +862,8 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                   </div>
                 </div>
               ) : items.length === 0 ? (
-                <div className="min-h-[260px] py-12 px-4 text-center flex flex-col items-center justify-center gap-3 border border-[var(--border)] bg-[var(--surface-2)]">
-                  <div className="text-[13px] text-[var(--text-2)]">{meta.emptyHint}</div>
-                  <Button size="sm" variant="outline" onClick={resetFilters}>
-                    重置筛选
-                  </Button>
+                <div className="min-h-[240px] py-12 px-4 text-center flex items-center justify-center border border-[var(--border)] bg-[var(--surface-2)]">
+                  <div className="text-[13px] text-[var(--text-3)]">{meta.emptyHint}</div>
                 </div>
               ) : (
                 <>
