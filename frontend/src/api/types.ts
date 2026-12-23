@@ -133,7 +133,7 @@ export interface MediaItem {
   tags?: string[];
   genres?: string[];
   status?: string;
-  release_status?: 'unreleased' | 'theatrical' | 'available';
+  release_status?: 'upcoming' | 'theatrical' | 'released' | 'airing' | 'ended';
   in_library?: boolean;
   is_completed?: boolean;
   runtime?: number;

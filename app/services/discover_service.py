@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Unified discovery, conflict-free rankings, seasonal calendar (100% Bangumi posters), and release status enrichment."""
+"""Unified discovery, conflict-free rankings, seasonal calendar, and accurate AIRING/ENDED/UPCOMING status enrichment."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import re
+import threading
+import time
 from typing import Any
 
 from app.db import DataStore
@@ -23,29 +26,59 @@ def _norm_title(s: str) -> str:
     return re.sub(r"[\s\-_·:：!！?？.,，。'\"「」『』【】\[\]()（）]+", "", (s or "").lower())
 
 
-def compute_release_status(item: dict[str, Any], media_type: str) -> str:
-    """Classify item release availability from release_date: unreleased | theatrical | available."""
-    date_str = str(item.get("release_date") or "").strip()
-    if len(date_str) < 4:
-        return "unreleased"
-    today = datetime.date.today()
+def _parse_date(date_str: str) -> datetime.date | None:
+    s = (date_str or "").strip()
+    if len(s) < 4:
+        return None
     try:
-        if len(date_str) >= 10:
-            rel_d = datetime.date.fromisoformat(date_str[:10])
-        elif len(date_str) >= 7:
-            rel_d = datetime.date(int(date_str[:4]), int(date_str[5:7]), 1)
-        else:
-            rel_d = datetime.date(int(date_str[:4]), 1, 1)
+        if len(s) >= 10:
+            return datetime.date.fromisoformat(s[:10])
+        if len(s) >= 7:
+            return datetime.date(int(s[:4]), int(s[5:7]), 1)
+        return datetime.date(int(s[:4]), 1, 1)
     except Exception:
-        return "available"
+        return None
 
-    if rel_d > today:
-        return "unreleased"
-    if media_type == "movie" or item.get("anime_kind") == "movie":
-        # Movies released within the last 45 days are typically still in theatrical window (no HD web/BD rip yet)
+
+def compute_release_status(item: dict[str, Any], media_type: str, *, is_seasonal: bool = False) -> str:
+    """Classify release/broadcast status:
+    - Movies / Anime Films: upcoming | theatrical | released
+    - TV / Anime Series:    upcoming | airing | ended
+    """
+    is_film = media_type == "movie" or item.get("anime_kind") == "movie"
+    raw_status = str(item.get("status") or "").strip().lower()
+    rel_d = _parse_date(str(item.get("release_date") or ""))
+    today = datetime.date.today()
+
+    if raw_status in ("planned", "in production", "rumored", "post production"):
+        return "upcoming"
+    if rel_d is None or rel_d > today:
+        return "upcoming"
+
+    if is_film:
         if (today - rel_d).days <= 45:
             return "theatrical"
-    return "available"
+        return "released"
+
+    # TV & Anime Series: distinguish AIRING vs ENDED accurately
+    if raw_status in ("ended", "canceled", "已完结"):
+        return "ended"
+    if raw_status in ("returning series", "pilot", "连载中"):
+        return "airing"
+    if is_seasonal:
+        return "airing"
+
+    # Bangumi episode-count cadence fallback
+    eps = int(item.get("eps") or item.get("number_of_episodes") or 0)
+    if eps > 0:
+        if (today - rel_d).days >= eps * 7 + 30:
+            return "ended"
+        return "airing"
+
+    # Conservative date fallback only when TMDB status lookup timed out
+    if (today - rel_d).days > 400:
+        return "ended"
+    return "airing"
 
 
 class DiscoverService:
@@ -54,6 +87,8 @@ class DiscoverService:
         self.tmdb = TmdbClient(store)
         self.bgm = BangumiClient(store)
         self.media_server = media_server or MediaServerClient(store)
+        self._status_inflight_lock = threading.Lock()
+        self._status_inflight: set[str] = set()
 
     def get_filter_options(self, media_type: str) -> dict[str, Any]:
         if media_type == "movie":
@@ -123,10 +158,84 @@ class DiscoverService:
             ],
         }
 
-    def _enrich_cards_metadata(self, items: list[dict[str, Any]], media_type: str) -> None:
-        """Attach release_status and cached Emby/Jellyfin in_library flags to cards in <2ms."""
+    def _enrich_tmdb_series_status(self, items: list[dict[str, Any]], *, time_budget_sec: float = 2.5) -> None:
+        """Populate real TMDB series status (Returning Series / Ended / Canceled) with 7-day SQLite cache & thread-safe budget."""
+        if not items or not self.tmdb.is_configured():
+            return
+
+        by_tid: dict[str, list[dict[str, Any]]] = {}
+        to_fetch: list[str] = []
+        for it in items:
+            if it.get("source") != "tmdb" or it.get("media_type") == "movie" or it.get("anime_kind") == "movie":
+                continue
+            tid = str(it.get("tmdb_id") or "").strip()
+            if not tid:
+                continue
+            cached = self.store.cache_get(f"tmdb_tv_st_v1_{tid}")
+            if isinstance(cached, dict):
+                if cached.get("status"):
+                    it["status"] = cached["status"]
+                if cached.get("eps") and not it.get("eps"):
+                    it["eps"] = int(cached["eps"])
+                continue
+            by_tid.setdefault(tid, []).append(it)
+
+        if not by_tid:
+            return
+
+        with self._status_inflight_lock:
+            for tid in by_tid:
+                if tid not in self._status_inflight:
+                    self._status_inflight.add(tid)
+                    to_fetch.append(tid)
+
+        if not to_fetch:
+            return
+
+        def _fetch_one(tid: str) -> tuple[str, str, int]:
+            try:
+                raw = self.tmdb._get(f"/tv/{tid}", ttl_sec=7 * 86400, timeout=5)
+                if isinstance(raw, dict):
+                    st = str(raw.get("status") or "")
+                    eps = int(raw.get("number_of_episodes") or 0)
+                    # Cache both valid status and empty status briefly to avoid repeated stalls
+                    ttl = 7 * 86400 if st else 300
+                    self.store.cache_set(f"tmdb_tv_st_v1_{tid}", {"status": st, "eps": eps}, ttl_sec=ttl)
+                    return tid, st, eps
+            except Exception:
+                # Short negative cache (3 min) so flaky upstream IDs never stall every page hit
+                self.store.cache_set(f"tmdb_tv_st_v1_{tid}", {"status": "", "eps": 0}, ttl_sec=180)
+            finally:
+                with self._status_inflight_lock:
+                    self._status_inflight.discard(tid)
+            return tid, "", 0
+
+        deadline = time.monotonic() + time_budget_sec
+        pool = ThreadPoolExecutor(max_workers=min(12, len(to_fetch)))
+        futs = [pool.submit(_fetch_one, tid) for tid in to_fetch]
+        try:
+            for fut in as_completed(futs, timeout=max(0.4, deadline - time.monotonic())):
+                try:
+                    tid, st, eps = fut.result()
+                    for it in by_tid.get(tid, ()):
+                        if st:
+                            it["status"] = st
+                        if eps and not it.get("eps"):
+                            it["eps"] = eps
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        finally:
+            pool.shutdown(wait=False)
+
+    def _enrich_cards_metadata(self, items: list[dict[str, Any]], media_type: str, *, is_seasonal: bool = False) -> None:
+        """Attach real AIRING/ENDED/UPCOMING/RELEASED status and cached Emby/Jellyfin in_library flags."""
         if not items:
             return
+        if media_type in ("tv", "anime") and not is_seasonal:
+            self._enrich_tmdb_series_status(items, time_budget_sec=2.5)
+
         lib_idx = None
         if self.media_server.is_configured():
             try:
@@ -135,7 +244,7 @@ class DiscoverService:
                 lib_idx = None
 
         for it in items:
-            it["release_status"] = compute_release_status(it, media_type)
+            it["release_status"] = compute_release_status(it, media_type, is_seasonal=is_seasonal)
             in_lib = False
             if lib_idx:
                 tid = str(it.get("tmdb_id") or "").strip()
@@ -184,7 +293,6 @@ class DiscoverService:
             return res
 
         anime_kind = params.get("anime_kind") or ""
-        # Use fast TMDB anime engine (~0.5-1.2s) whenever TMDB is configured (except OVA which uses Bangumi)
         if self.tmdb.is_configured() and anime_kind != "ova":
             res = self.tmdb.discover_anime(
                 chart=params.get("chart") or "discover",
@@ -202,7 +310,6 @@ class DiscoverService:
             res["filters"] = self.get_filter_options("anime")
             return res
 
-        # Bangumi fallback (OVA or when TMDB API key is unset)
         bgm_region_map = {"JP": "日本", "CN": "中国", "US": "美国", "KR": "韩国", "GB": "欧美", "FR": "欧美", "DE": "欧美"}
         raw_reg = params.get("region") or ""
         res = self.bgm.discover_or_chart(
@@ -222,7 +329,6 @@ class DiscoverService:
 
     def get_detail(self, media_type: str, item_id: str, source: str = "", anime_kind: str = "") -> dict[str, Any]:
         mt = media_type.lower()
-        # Strictly follow the card's origin source so posters NEVER change when opening detail/sub
         if source == "bangumi" or (mt == "anime" and source != "tmdb"):
             item = self.bgm.get_detail(item_id)
             item["release_status"] = compute_release_status(item, "anime")
@@ -236,7 +342,6 @@ class DiscoverService:
         return item
 
     def get_seasonal_total(self) -> int:
-        """Fast cached count of current seasonal anime for instant KPI display."""
         try:
             groups = self.bgm.get_calendar()
             return sum(len(g.get("items") or []) for g in groups)
@@ -250,5 +355,5 @@ class DiscoverService:
         for g in groups:
             if weekday and g.get("weekday_id") != weekday:
                 continue
-            self._enrich_cards_metadata(g.get("items") or [], "anime")
+            self._enrich_cards_metadata(g.get("items") or [], "anime", is_seasonal=True)
         return groups

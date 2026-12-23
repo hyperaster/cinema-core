@@ -16,29 +16,40 @@ const KIND_LABEL: Record<string, string> = {
 
 function getTopRightBadge(item: MediaItem, subscribed: boolean): { text: string; cls: string } | null {
   if (subscribed) {
-    return { text: '已订阅', cls: 'bg-[#00ffa2] text-[#181a1f]' };
+    return { text: 'SUBBED', cls: 'bg-[#00ffa2] text-[#181a1f]' };
   }
   if (item.in_library) {
-    return { text: '已入库', cls: 'bg-[#00ffa2] text-[#181a1f]' };
+    return { text: 'IN LIB', cls: 'bg-[#00ffa2] text-[#181a1f]' };
   }
   const st = item.release_status;
-  const isFilm = item.media_type === 'movie' || item.anime_kind === 'movie';
-  if (st === 'unreleased') {
+  if (st === 'upcoming') {
     return {
-      text: isFilm ? '未上映' : '未开播',
-      cls: 'bg-[rgba(30,36,48,0.88)] text-[#cbd5e1] border border-white/25',
+      text: 'UPCOMING',
+      cls: 'bg-[rgba(24,26,31,0.88)] text-[#cbd5e1] border border-white/25',
     };
   }
   if (st === 'theatrical') {
     return {
-      text: '院线中',
+      text: 'THEATRICAL',
       cls: 'bg-[rgba(245,158,11,0.92)] text-[#181a1f]',
     };
   }
-  if (st === 'available') {
+  if (st === 'released') {
     return {
-      text: isFilm ? '已上映' : '已开播',
-      cls: 'bg-[rgba(16,185,129,0.88)] text-[#0f172a]',
+      text: 'RELEASED',
+      cls: 'bg-[rgba(16,185,129,0.9)] text-[#0f172a]',
+    };
+  }
+  if (st === 'airing') {
+    return {
+      text: 'AIRING',
+      cls: 'bg-[rgba(56,189,248,0.92)] text-[#0f172a]',
+    };
+  }
+  if (st === 'ended') {
+    return {
+      text: 'ENDED',
+      cls: 'bg-[rgba(24,26,31,0.86)] text-[#94a3b8] border border-white/20',
     };
   }
   return null;

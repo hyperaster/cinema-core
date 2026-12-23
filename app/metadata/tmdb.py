@@ -119,7 +119,13 @@ class TmdbClient:
         )
         return api_key, lang, proxy_url
 
-    def _get(self, path: str, params: dict[str, Any] | None = None, ttl_sec: int = 3600) -> dict[str, Any]:
+    def _get(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        ttl_sec: int = 3600,
+        timeout: int = 18,
+    ) -> dict[str, Any]:
         api_key, lang, proxy_url = self._ctx()
         q = dict(params or {})
         q.setdefault("language", lang)
@@ -146,7 +152,7 @@ class TmdbClient:
                     params=q,
                     headers=headers,
                     proxy_url=proxy_url,
-                    timeout=18,
+                    timeout=timeout,
                 )
                 data = resp.json()
                 if isinstance(data, dict):
