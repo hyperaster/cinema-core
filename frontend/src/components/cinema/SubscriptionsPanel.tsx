@@ -51,6 +51,7 @@ export function SubscriptionsPanel({
   const [stalledDays, setStalledDays] = useState(14);
   const [statusFilter, setStatusFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [checkingAll, setCheckingAll] = useState(false);
   const [syncingLib, setSyncingLib] = useState(false);
@@ -74,10 +75,15 @@ export function SubscriptionsPanel({
     void load();
   }, [load, refreshSignal]);
 
+  const qLower = searchQuery.trim().toLowerCase();
   const filtered = allItems.filter(it => {
     if (kindFilter && it.anime_kind !== kindFilter) return false;
-    if (statusFilter === 'stalled') return it.is_stalled;
-    if (statusFilter && it.status !== statusFilter) return false;
+    if (statusFilter === 'stalled' && !it.is_stalled) return false;
+    if (statusFilter && statusFilter !== 'stalled' && it.status !== statusFilter) return false;
+    if (qLower) {
+      const hay = `${it.title || ''} ${it.original_title || ''} ${it.subgroup || ''}`.toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
     return true;
   });
 
@@ -171,19 +177,41 @@ export function SubscriptionsPanel({
         }
       >
         <div className="flex flex-col gap-3.5">
-          {/* Filters */}
+          {/* Filters + Search */}
           <div className="flex items-center justify-between gap-2.5 flex-wrap">
-            <OptionGroup
-              options={activeFilters.map(f => ({
-                value: f.value,
-                label: f.value === 'stalled' && stalledCount > 0 ? `${f.label} (${stalledCount})` : f.label,
-              }))}
-              value={statusFilter}
-              onChange={setStatusFilter}
-            />
-            {mediaType === 'anime' && (
-              <OptionGroup options={KIND_FILTERS} value={kindFilter} onChange={setKindFilter} />
-            )}
+            <div className="flex items-center gap-2 flex-wrap">
+              <OptionGroup
+                options={activeFilters.map(f => ({
+                  value: f.value,
+                  label: f.value === 'stalled' && stalledCount > 0 ? `${f.label} (${stalledCount})` : f.label,
+                }))}
+                value={statusFilter}
+                onChange={setStatusFilter}
+              />
+              {mediaType === 'anime' && (
+                <OptionGroup options={KIND_FILTERS} value={kindFilter} onChange={setKindFilter} />
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 px-2.5 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)] min-w-[200px] sm:w-[240px]">
+              <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)] shrink-0">FIND &gt;</span>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="搜索片名或字幕组"
+                className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-1 text-[12px] outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="清空订阅搜索"
+                  onClick={() => setSearchQuery('')}
+                  className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[11px] font-bold px-0.5 cursor-pointer shrink-0"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
 
           {loading ? (

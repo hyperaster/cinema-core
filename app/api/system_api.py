@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 from app import APP_NAME, APP_VERSION
-from app.config import sanitize_settings_for_client
+from app.config import DEFAULT_SETTINGS, sanitize_settings_for_client
 from app.core.notify import send_ntfy
 from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient
-from app.organizer.templates import build_template_previews
+from app.organizer.templates import build_template_previews, render_target_path
 from app.services.discover_service import DiscoverService
 from app.services.task_service import TaskService
 
@@ -42,6 +42,26 @@ def handle_system(
         merged.update(body)
         return 200, {"previews": build_template_previews(merged)}
 
+    if method == "POST" and path == "/api/settings/preview-item-path":
+        st = store.get_settings()
+        path_preview = render_target_path(
+            st,
+            media_type=str(body.get("media_type") or "movie"),
+            anime_kind=str(body.get("anime_kind") or ""),
+            title=str(body.get("title") or ""),
+            original_title=str(body.get("original_title") or ""),
+            year=str(body.get("year") or ""),
+            season=int(body.get("season") or 1),
+            episode=int(body.get("episode") or 1),
+            ext=str(body.get("ext") or "mkv"),
+            resolution=str(body.get("resolution") or "1080P"),
+            codec=str(body.get("codec") or "HEVC"),
+            subgroup=str(body.get("subgroup") or ""),
+            tmdb_id=str(body.get("tmdb_id") or ""),
+            bgm_id=str(body.get("bgm_id") or ""),
+        )
+        return 200, {"path": path_preview}
+
     if method == "POST" and path == "/api/settings/test-qb":
         return 200, tasks.test_qb()
 
@@ -64,15 +84,24 @@ def handle_system(
         st = store.get_settings()
         indexers = store.list_indexers()
         enabled_idx = [i for i in indexers if i["enabled"]]
+        dl_health = tasks.get_downloader_health()
         return 200, {
             "app": APP_NAME,
             "version": APP_VERSION,
             "qb_configured": bool(str(st.get("qb_url") or "").strip()),
+            "downloader_healthy": dl_health["healthy"],
+            "downloader_error": dl_health["error"],
+            "downloader_checked_at": dl_health["checked_at"],
             "tmdb_configured": bool(str(st.get("tmdb_api_key") or "").strip()),
             "proxy_enabled": bool(st.get("proxy_enabled") and str(st.get("proxy_url") or "").strip()),
             "ntfy_enabled": bool(st.get("ntfy_enabled") and str(st.get("ntfy_url") or "").strip()),
             "indexers_total": len(indexers),
             "indexers_enabled": len(enabled_idx),
+            "default_templates": {
+                "tpl_movie": DEFAULT_SETTINGS["tpl_movie"],
+                "tpl_series": DEFAULT_SETTINGS["tpl_series"],
+                "tpl_ova": DEFAULT_SETTINGS["tpl_ova"],
+            },
         }
 
     return 404, {"error": "接口不存在"}

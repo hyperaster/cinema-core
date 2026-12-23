@@ -693,6 +693,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
                 {
                   key: 'tpl_movie' as TemplateKey,
                   title: '电影命名模板',
+                  defaultTpl: '{year}-{original_title}',
                   hint: '电影与动画剧场版共用此命名模板。',
                   previewRows: [
                     previews.movie ? `电影: ${previews.movie}` : '',
@@ -702,6 +703,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
                 {
                   key: 'tpl_series' as TemplateKey,
                   title: '剧集命名模板',
+                  defaultTpl: '{year}-{original_title}/S{season:02d}E{episode:02d}',
                   hint: '电视剧与动画 TV 番剧共用此命名模板。',
                   previewRows: [
                     previews.tv ? `剧集: ${previews.tv}` : '',
@@ -711,6 +713,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
                 {
                   key: 'tpl_ova' as TemplateKey,
                   title: 'OVA 命名模板',
+                  defaultTpl: '{year}-{original_title}/S00E{episode:02d}',
                   hint: '单独控制动画 OVA / OAD / 特别篇输出命名规则。',
                   previewRows: previews.anime_ova ? [`动画 OVA: ${previews.anime_ova}`] : [],
                 },
@@ -735,6 +738,18 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
                     className="shrink-0"
                   >
                     选择变量
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={String(form[item.key] || '').trim() === item.defaultTpl}
+                    onClick={() => {
+                      patch(item.key, item.defaultTpl as never);
+                      toast(`${item.title}已恢复默认`);
+                    }}
+                    className="shrink-0"
+                  >
+                    恢复默认
                   </Button>
                 </div>
                 <div className="text-[11.5px] text-[var(--text-3)]">{item.hint}</div>

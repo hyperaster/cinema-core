@@ -25,6 +25,39 @@ function fmtSize(bytes: number): string {
   return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
 }
 
+type ResFilter = '' | '2160P' | '1080P';
+type FeatFilter = '' | 'zh' | 'remux' | 'chs' | 'cht' | 'pack';
+
+function matchesTorrentFilters(tor: TorrentResult, resFilter: ResFilter, featFilter: FeatFilter): boolean {
+  const titleUp = (tor.title || '').toUpperCase();
+  if (resFilter === '2160P') {
+    if ((tor.resolution || '').toUpperCase() !== '2160P' && !/\b(2160P|4K|UHD)\b/.test(titleUp)) return false;
+  } else if (resFilter === '1080P') {
+    if ((tor.resolution || '').toUpperCase() !== '1080P' && !/\b1080P\b/.test(titleUp)) return false;
+  }
+  if (featFilter === 'zh') {
+    if (!/(中字|中英|双语|雙語|简中|繁中|简体|繁体|簡體|繁體|CHS|CHT|ZH|CHINESE|国语|國語|粤语)/i.test(tor.title || '')) {
+      return false;
+    }
+  } else if (featFilter === 'remux') {
+    if (!/\bREMUX\b/i.test(tor.title || '')) return false;
+  } else if (featFilter === 'chs') {
+    if (!/(简|簡|CHS|GB|SC\b|简日|简繁|双语)/i.test(tor.title || '')) return false;
+  } else if (featFilter === 'cht') {
+    if (!/(繁|CHT|BIG5|TC\b|繁日|简繁|雙語)/i.test(tor.title || '')) return false;
+  } else if (featFilter === 'pack') {
+    if (!tor.is_pack) return false;
+  }
+  return true;
+}
+
+const filterChipCls = (active: boolean) =>
+  `ef-pressable ef-mono px-2 py-0.5 text-[11px] font-bold border cursor-pointer transition-colors ${
+    active
+      ? 'ef-active-accent bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)]'
+      : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)] hover:border-[var(--text-2)]'
+  }`;
+
 export function MediaDetailModal({
   open,
   item,
@@ -50,6 +83,9 @@ export function MediaDetailModal({
   const [subbingMovie, setSubbingMovie] = useState(false);
   const [localSubbedGroups, setLocalSubbedGroups] = useState<Set<string>>(new Set());
   const [localMovieSubbed, setLocalMovieSubbed] = useState(false);
+  const [resFilter, setResFilter] = useState<ResFilter>('');
+  const [featFilter, setFeatFilter] = useState<FeatFilter>('');
+  const [targetPreview, setTargetPreview] = useState('');
 
   const itemId = item ? (item.source === 'bangumi' ? item.bgm_id : item.tmdb_id) : '';
   const itemMediaType = item?.media_type ?? 'movie';
@@ -66,6 +102,9 @@ export function MediaDetailModal({
     setPushedKeys(new Set());
     setLocalSubbedGroups(new Set());
     setLocalMovieSubbed(false);
+    setResFilter('');
+    setFeatFilter('');
+    setTargetPreview('');
 
     if (!itemId) return;
     let cancelled = false;
@@ -88,7 +127,56 @@ export function MediaDetailModal({
   const activeItem = detail || item;
   const autoAnimeKind = activeItem?.media_type === 'anime' ? (activeItem.anime_kind || 'tv') : '';
 
+  // Live server-rendered target library path preview
+  const previewTitle = activeItem?.title || '';
+  const previewOrig = activeItem?.original_title || previewTitle;
+  const previewYear = activeItem?.year || '';
+  const previewTmdb = activeItem?.tmdb_id || '';
+  const previewBgm = activeItem?.bgm_id || '';
+  const previewMediaType = activeItem?.media_type || 'movie';
+
+  useEffect(() => {
+    if (!open || !previewTitle) return;
+    let cancelled = false;
+    cinemaApi
+      .previewItemPath({
+        media_type: previewMediaType,
+        anime_kind: autoAnimeKind,
+        title: previewTitle,
+        original_title: previewOrig,
+        year: previewYear,
+        season,
+        episode: 1,
+        tmdb_id: previewTmdb,
+        bgm_id: previewBgm,
+      })
+      .then(res => {
+        if (!cancelled) setTargetPreview(res.path || '');
+      })
+      .catch(() => {
+        if (!cancelled) setTargetPreview('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, previewMediaType, autoAnimeKind, previewTitle, previewOrig, previewYear, season, previewTmdb, previewBgm]);
+
   // Keep ALL hooks strictly before any early return (fixes React #310 crash when clicking a poster!)
+  const filteredTorrents = useMemo(() => {
+    if (!resFilter && !featFilter) return torrents;
+    return torrents.filter(t => matchesTorrentFilters(t, resFilter, featFilter));
+  }, [torrents, resFilter, featFilter]);
+
+  const filteredGroups = useMemo(() => {
+    if (!resFilter && !featFilter) return groups;
+    return groups
+      .map(g => {
+        const matched = g.items.filter(t => matchesTorrentFilters(t, resFilter, featFilter));
+        return { ...g, items: matched, count: matched.length };
+      })
+      .filter(g => g.items.length > 0);
+  }, [groups, resFilter, featFilter]);
+
   const seasonOptions = useMemo(() => {
     const seasons = activeItem?.seasons;
     const base =
@@ -399,8 +487,72 @@ export function MediaDetailModal({
           </div>
         </div>
 
+        {targetPreview && (
+          <div className="px-3 py-1.5 bg-[var(--surface-2)] border border-[var(--border)] flex items-center gap-2 min-w-0">
+            <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)] shrink-0">
+              TARGET // 预计入库
+            </span>
+            <span className="ef-mono text-[11px] text-[var(--ok)] truncate" title={targetPreview}>
+              {targetPreview}
+            </span>
+          </div>
+        )}
+
         {searchNote && (
           <div className="ef-mono text-[11.5px] text-[var(--text-2)] px-1">{searchNote}</div>
+        )}
+
+        {/* Quick Resolution & Subtitle/Format Filter Chips */}
+        {!searching && torrents.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setResFilter('');
+                  setFeatFilter('');
+                }}
+                className={filterChipCls(!resFilter && !featFilter)}
+              >
+                全部
+              </button>
+              {(['2160P', '1080P'] as const).map(r => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setResFilter(prev => (prev === r ? '' : r))}
+                  className={filterChipCls(resFilter === r)}
+                >
+                  {r}
+                </button>
+              ))}
+              {(isSingleFilm
+                ? ([
+                    { id: 'zh' as const, label: '中字' },
+                    { id: 'remux' as const, label: 'REMUX' },
+                  ] as const)
+                : ([
+                    { id: 'chs' as const, label: '简中' },
+                    { id: 'cht' as const, label: '繁中' },
+                    { id: 'pack' as const, label: '仅合集' },
+                  ] as const)
+              ).map(f => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFeatFilter(prev => (prev === f.id ? '' : f.id))}
+                  className={filterChipCls(featFilter === f.id)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            {(resFilter || featFilter) && (
+              <span className="ef-mono text-[11px] font-bold text-[var(--text-3)]">
+                筛选命中 {filteredTorrents.length} / {torrents.length}
+              </span>
+            )}
+          </div>
         )}
 
         {/* Results Area */}
@@ -416,8 +568,13 @@ export function MediaDetailModal({
                 : '选择季号后点击「▶ 检索资源」，结果将按字幕组自动分组，可锁定字幕组订阅更新或点按单集直接下载。'}
             </div>
           ) : isSingleFilm ? (
+            filteredTorrents.length === 0 ? (
+              <div className="p-8 text-center text-[12.5px] text-[var(--text-3)]">
+                当前快捷筛选条件下暂无匹配种子，可切换或点「全部」查看。
+              </div>
+            ) : (
             <div className="divide-y divide-[var(--border)]">
-              {torrents.map((tor, i) => {
+              {filteredTorrents.map((tor, i) => {
                 const key = tor.info_hash || tor.download_url || tor.magnet_url || `${tor.title}-${i}`;
                 const busy = pushingKey === key;
                 const done = pushedKeys.has(key);
@@ -468,9 +625,14 @@ export function MediaDetailModal({
                 );
               })}
             </div>
+            )
+          ) : filteredGroups.length === 0 ? (
+            <div className="p-8 text-center text-[12.5px] text-[var(--text-3)]">
+              当前快捷筛选条件下暂无匹配分组，可切换或点「全部」查看。
+            </div>
           ) : (
             <div className="divide-y divide-[var(--border-strong)]">
-              {groups.map(grp => {
+              {filteredGroups.map(grp => {
                 const grpKey = grp.subgroup.toLowerCase() || '__other__';
                 const alreadySub = Boolean(grp.subgroup && subscribedSubgroups.has(grp.subgroup.toLowerCase()));
                 const isSubbing = subbingGroup === grpKey;

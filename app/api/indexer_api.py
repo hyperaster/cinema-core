@@ -33,6 +33,10 @@ def handle_indexers(
         res = registry.test_indexer_config(body, persist_id=0)
         return 200, res
 
+    if method == "POST" and path == "/api/indexers/test-all":
+        res = registry.test_all_enabled()
+        return 200, res
+
     if method == "POST" and path == "/api/indexers/smart-search":
         res = registry.smart_search_media(
             media_type=str(body.get("media_type") or "movie"),

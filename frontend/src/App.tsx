@@ -65,6 +65,10 @@ function CinemaHubWorkspace({
 
   useEffect(() => {
     void loadStatus();
+    const timer = window.setInterval(() => {
+      void loadStatus();
+    }, 60_000);
+    return () => window.clearInterval(timer);
   }, [loadStatus]);
 
   useEffect(() => {
@@ -75,7 +79,7 @@ function CinemaHubWorkspace({
   useEffect(() => {
     const fav = document.getElementById('ef-favicon') as HTMLLinkElement | null;
     if (fav) {
-      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.3.4' : '/icons/icon-dark-256.png?v=0.3.4';
+      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.3.5' : '/icons/icon-dark-256.png?v=0.3.5';
     }
   }, [theme]);
 
@@ -116,13 +120,15 @@ function CinemaHubWorkspace({
     { label: 'STREAM', value: status?.ntfy_enabled ? 'NTFY' : 'NONE' },
   ];
 
+  const dlOffline = Boolean(status?.qb_configured && status?.downloader_healthy === false);
+
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.3.4'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.3.5'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
-      brandIconLight="/icons/icon-light-256.png?v=0.3.4"
-      brandIconDark="/icons/icon-dark-256.png?v=0.3.4"
+      brandIconLight="/icons/icon-light-256.png?v=0.3.5"
+      brandIconDark="/icons/icon-dark-256.png?v=0.3.5"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
       onSelectTab={id => {
@@ -132,18 +138,30 @@ function CinemaHubWorkspace({
       themePref={themePref}
       onToggleTheme={onToggleTheme}
       topbarRight={
-        <AccountMenu
-          username={user.username}
-          statusTone={status?.qb_configured ? 'ok' : 'warn'}
-          onChangeUsername={async nextName => {
-            const res = await cinemaApi.changeUsername(nextName);
-            onUserUpdated(res.user);
-          }}
-          onChangePassword={async (curPw, newPw) => {
-            const res = await cinemaApi.changePassword(curPw, newPw);
-            onUserUpdated(res.user);
-          }}
-        />
+        <div className="flex items-center gap-2">
+          {dlOffline && (
+            <button
+              type="button"
+              title={status?.downloader_error || '下载器心跳检测异常，点击前往系统设置排查'}
+              onClick={() => void handleSelectTab('settings')}
+              className="ef-pressable ef-mono text-[10.5px] font-extrabold px-2 py-1 border border-[var(--danger)] bg-[var(--danger-bg)] text-[var(--danger)] cursor-pointer whitespace-nowrap"
+            >
+              DL OFFLINE
+            </button>
+          )}
+          <AccountMenu
+            username={user.username}
+            statusTone={status?.qb_configured && status?.downloader_healthy !== false ? 'ok' : 'warn'}
+            onChangeUsername={async nextName => {
+              const res = await cinemaApi.changeUsername(nextName);
+              onUserUpdated(res.user);
+            }}
+            onChangePassword={async (curPw, newPw) => {
+              const res = await cinemaApi.changePassword(curPw, newPw);
+              onUserUpdated(res.user);
+            }}
+          />
+        </div>
       }
       sysMeta={sysMeta}
     >

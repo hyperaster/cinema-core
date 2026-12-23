@@ -143,6 +143,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   const [year, setYear] = useState('');
   const [minRating, setMinRating] = useState('');
   const [sortBy, setSortBy] = useState(mediaType === 'anime' ? 'heat' : 'popularity.desc');
+  const [hideInLib, setHideInLib] = useState(false);
   const [page, setPage] = useState(1);
 
   const [items, setItems] = useState<MediaItem[]>([]);
@@ -156,6 +157,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   const [calendar, setCalendar] = useState<AnimeCalendarGroup[]>([]);
   const [calLoading, setCalLoading] = useState(false);
   const [selectedWeekday, setSelectedWeekday] = useState<number>(todayWeekday);
+  const [onlyUnsubbed, setOnlyUnsubbed] = useState(false);
 
   // Detail modal, task drawer & subscriptions cache
   const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
@@ -333,6 +335,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
     setYear('');
     setMinRating('');
     setSortBy(mediaType === 'anime' ? 'heat' : 'popularity.desc');
+    setHideInLib(false);
     setPage(1);
   };
 
@@ -774,6 +777,14 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                       />
                     )}
 
+                    <button
+                      type="button"
+                      onClick={() => setHideInLib(v => !v)}
+                      className={chipCls(hideInLib)}
+                    >
+                      隐藏已入库
+                    </button>
+
                     <Button size="sm" variant="outline" onClick={resetFilters}>
                       重置筛选
                     </Button>
@@ -815,6 +826,13 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                         </button>
                       );
                     })}
+                    <button
+                      type="button"
+                      onClick={() => setOnlyUnsubbed(v => !v)}
+                      className={`${chipCls(onlyUnsubbed)} ml-1`}
+                    >
+                      仅看未订阅
+                    </button>
                   </div>
 
                   <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-auto text-right">
@@ -824,18 +842,36 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
               )}
 
               {/* Content Area */}
-              {isSeasonalView ? (
-                calLoading && !activeCalendarGroup ? (
-                  <div className="min-h-[380px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
-                    正在拉取当季新番放送表...
-                  </div>
-                ) : !activeCalendarGroup || activeCalendarGroup.items.length === 0 ? (
-                  <div className="min-h-[260px] grid place-items-center text-[13px] text-[var(--text-3)]">
-                    当日暂无新番放送数据。
-                  </div>
-                ) : (
+              {isSeasonalView ? (() => {
+                const calItems = activeCalendarGroup
+                  ? onlyUnsubbed
+                    ? activeCalendarGroup.items.filter(it => !isItemSubscribed(it))
+                    : activeCalendarGroup.items
+                  : [];
+                if (calLoading && !activeCalendarGroup) {
+                  return (
+                    <div className="min-h-[380px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
+                      正在拉取当季新番放送表...
+                    </div>
+                  );
+                }
+                if (!activeCalendarGroup || activeCalendarGroup.items.length === 0) {
+                  return (
+                    <div className="min-h-[260px] grid place-items-center text-[13px] text-[var(--text-3)]">
+                      当日暂无新番放送数据。
+                    </div>
+                  );
+                }
+                if (calItems.length === 0) {
+                  return (
+                    <div className="min-h-[220px] grid place-items-center text-[13px] text-[var(--text-3)] border border-[var(--border)] bg-[var(--surface-2)]">
+                      当日新番已全部订阅。
+                    </div>
+                  );
+                }
+                return (
                   <div className={`cm-poster-grid transition-opacity duration-150 ${calLoading ? 'opacity-55 pointer-events-none' : ''}`}>
-                    {activeCalendarGroup.items.map(it => (
+                    {calItems.map(it => (
                       <MediaCard
                         key={`cal-${activeCalendarGroup.weekday_id}-${it.bgm_id}`}
                         item={it}
@@ -844,8 +880,8 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                       />
                     ))}
                   </div>
-                )
-              ) : loading && items.length === 0 ? (
+                );
+              })() : loading && items.length === 0 ? (
                 <div className="min-h-[420px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
                   正在加载影视目录...
                 </div>
@@ -865,18 +901,26 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                 <div className="min-h-[240px] py-12 px-4 text-center flex items-center justify-center border border-[var(--border)] bg-[var(--surface-2)]">
                   <div className="text-[13px] text-[var(--text-3)]">{meta.emptyHint}</div>
                 </div>
-              ) : (
+              ) : (() => {
+                const visibleItems = hideInLib ? items.filter(it => !it.in_library) : items;
+                return (
                 <>
-                  <div className={`cm-poster-grid transition-opacity duration-150 ${loading ? 'opacity-55 pointer-events-none' : ''}`}>
-                    {items.map(it => (
-                      <MediaCard
-                        key={`${it.source}-${it.tmdb_id || it.bgm_id}`}
-                        item={it}
-                        subscribed={isItemSubscribed(it)}
-                        onSelect={picked => setSelectedItem(picked)}
-                      />
-                    ))}
-                  </div>
+                  {visibleItems.length === 0 ? (
+                    <div className="min-h-[220px] py-10 px-4 text-center flex items-center justify-center border border-[var(--border)] bg-[var(--surface-2)]">
+                      <div className="text-[13px] text-[var(--text-3)]">本页影片均已在媒体库中，可翻看下一页。</div>
+                    </div>
+                  ) : (
+                    <div className={`cm-poster-grid transition-opacity duration-150 ${loading ? 'opacity-55 pointer-events-none' : ''}`}>
+                      {visibleItems.map(it => (
+                        <MediaCard
+                          key={`${it.source}-${it.tmdb_id || it.bgm_id}`}
+                          item={it}
+                          subscribed={isItemSubscribed(it)}
+                          onSelect={picked => setSelectedItem(picked)}
+                        />
+                      ))}
+                    </div>
+                  )}
 
                   {/* VOICE HUB Unified Centered Pagination with Direct Jump Dropdown */}
                   <div className="flex items-center justify-center gap-2 mt-2 pt-3 border-t border-[var(--border)]">
@@ -923,7 +967,8 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                     )}
                   </div>
                 </>
-              )}
+                );
+              })()}
             </div>
           </Panel>
         </div>

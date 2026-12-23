@@ -64,6 +64,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
   const [items, setItems] = useState<IndexerItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [testingId, setTestingId] = useState(0);
+  const [testingAll, setTestingAll] = useState(false);
 
   // Add / Edit modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -194,6 +195,24 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
     }
   };
 
+  const handleTestAll = async () => {
+    setTestingAll(true);
+    try {
+      const res = await cinemaApi.testAllIndexers();
+      if (res.total === 0) {
+        toast('暂无已启用的索引器可测速');
+      } else {
+        toast(`全部测速完成：${res.passed}/${res.total} 个站点连通正常${res.failed > 0 ? `，${res.failed} 个异常` : ''}`);
+      }
+      await load();
+      onChanged();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTestingAll(false);
+    }
+  };
+
   const handleDelete = async (it: IndexerItem) => {
     const ok = await confirm({
       title: '删除索引器',
@@ -225,9 +244,19 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
         title="INDEXERS // 索引管理"
         desc="以声明式 YAML 规则、通用 RSS 与 TORZNAB 适配器灵活增删资源站，按电影、电视剧与动画片分类路由检索。"
         actions={
-          <Button size="sm" variant="accent" onClick={openCreate}>
-            + 添加索引器
-          </Button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              size="sm"
+              variant="topbar"
+              disabled={testingAll || enabledList.length === 0}
+              onClick={() => void handleTestAll()}
+            >
+              {testingAll ? '测速中...' : '▶ 全部测速'}
+            </Button>
+            <Button size="sm" variant="accent" onClick={openCreate}>
+              + 添加索引器
+            </Button>
+          </div>
         }
       />
 

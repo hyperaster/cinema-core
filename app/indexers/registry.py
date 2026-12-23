@@ -73,6 +73,43 @@ class IndexerRegistry:
                 "message": msg,
             }
 
+    def test_all_enabled(self) -> dict[str, Any]:
+        """Concurrently test all enabled indexers and persist latest latency/status."""
+        all_indexers = self.store.list_indexers(include_secrets=True)
+        targets = [idx for idx in all_indexers if idx.get("enabled")]
+        if not targets:
+            return {"ok": True, "total": 0, "passed": 0, "failed": 0, "results": []}
+
+        results: list[dict[str, Any]] = []
+
+        def _test_one(cfg: dict[str, Any]) -> dict[str, Any]:
+            r = self.test_indexer_config(cfg, persist_id=int(cfg["id"]))
+            return {
+                "id": int(cfg["id"]),
+                "name": str(cfg.get("name") or ""),
+                "ok": bool(r.get("ok")),
+                "latency_ms": int(r.get("latency_ms") or 0),
+                "message": str(r.get("message") or ""),
+            }
+
+        with ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
+            futs = [pool.submit(_test_one, cfg) for cfg in targets]
+            for fut in as_completed(futs):
+                try:
+                    results.append(fut.result())
+                except Exception as e:
+                    results.append({"id": 0, "name": "", "ok": False, "latency_ms": 0, "message": str(e)})
+
+        passed = sum(1 for r in results if r["ok"])
+        failed = len(results) - passed
+        return {
+            "ok": failed == 0,
+            "total": len(results),
+            "passed": passed,
+            "failed": failed,
+            "results": sorted(results, key=lambda x: x["id"]),
+        }
+
     def search(
         self,
         query: str,

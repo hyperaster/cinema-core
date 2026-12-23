@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import os
 import re
+import threading
+import time
 import uuid
 from typing import Any
 
@@ -49,12 +51,95 @@ class TaskService:
     def __init__(self, store: DataStore):
         self.store = store
         self.organizer = OrganizerEngine(store)
+        self._dl_lock = threading.Lock()
+        self._dl_healthy: bool | None = None
+        self._dl_error: str = ""
+        self._dl_checked_at: int = 0
+        self._dl_fail_streak: int = 0
+        self._dl_alert_sent: bool = False
 
     def _qb(self) -> BaseDownloader:
         return create_downloader(self.store.get_settings())
 
+    def _record_downloader_health(self, ok: bool, error: str = "") -> None:
+        now = int(time.time())
+        should_alert = False
+        err_clean = (error or "").strip()[:240]
+        with self._dl_lock:
+            self._dl_healthy = ok
+            self._dl_checked_at = now
+            if ok:
+                self._dl_error = ""
+                self._dl_fail_streak = 0
+                self._dl_alert_sent = False
+            else:
+                self._dl_error = err_clean or "下载器连接失败"
+                self._dl_fail_streak += 1
+                if self._dl_fail_streak >= 3 and not self._dl_alert_sent:
+                    self._dl_alert_sent = True
+                    should_alert = True
+
+        if should_alert:
+            try:
+                st = self.store.get_settings()
+                if st.get("ntfy_enabled"):
+                    dl_type = str(st.get("downloader_type") or "qbittorrent").upper()
+                    send_ntfy(
+                        st,
+                        f"下载器失联告警 ({dl_type})",
+                        f"连续 3 次心跳检测失败，请检查下载器服务与网络。\n错误: {err_clean or '连接超时'}",
+                    )
+            except Exception:
+                pass
+
+    def get_downloader_health(self) -> dict[str, Any]:
+        st = self.store.get_settings()
+        configured = bool(str(st.get("qb_url") or "").strip())
+        if not configured:
+            return {"configured": False, "healthy": None, "error": "", "checked_at": 0}
+        with self._dl_lock:
+            return {
+                "configured": True,
+                "healthy": self._dl_healthy,
+                "error": self._dl_error,
+                "checked_at": self._dl_checked_at,
+            }
+
+    def probe_downloader_health(self, *, min_interval_sec: int = 120) -> dict[str, Any]:
+        st = self.store.get_settings()
+        if not str(st.get("qb_url") or "").strip():
+            with self._dl_lock:
+                self._dl_healthy = None
+                self._dl_error = ""
+                self._dl_fail_streak = 0
+                self._dl_alert_sent = False
+            return self.get_downloader_health()
+        now = int(time.time())
+        with self._dl_lock:
+            if self._dl_checked_at > 0 and (now - self._dl_checked_at) < min_interval_sec:
+                return {
+                    "configured": True,
+                    "healthy": self._dl_healthy,
+                    "error": self._dl_error,
+                    "checked_at": self._dl_checked_at,
+                }
+        try:
+            res = self._qb().test()
+            ok = bool(res.get("ok"))
+            self._record_downloader_health(ok, "" if ok else str(res.get("message") or "连接异常"))
+        except Exception as e:
+            self._record_downloader_health(False, str(e))
+        return self.get_downloader_health()
+
     def test_qb(self) -> dict[str, Any]:
-        return self._qb().test()
+        try:
+            res = self._qb().test()
+            ok = bool(res.get("ok"))
+            self._record_downloader_health(ok, "" if ok else str(res.get("message") or "连接异常"))
+            return res
+        except Exception as e:
+            self._record_downloader_health(False, str(e))
+            raise
 
     def create_download_task(self, payload: dict[str, Any]) -> dict[str, Any]:
         st = self.store.get_settings()
@@ -182,7 +267,9 @@ class TaskService:
                 if is_done:
                     self.run_organize_for_task(task["id"], override_source=local_path)
                     organized_count += 1
-            except DownloaderError:
+                self._record_downloader_health(True)
+            except DownloaderError as e:
+                self._record_downloader_health(False, str(e))
                 break
             except Exception as e:
                 self.store.update_task(task["id"], error_msg=str(e)[:400])
@@ -221,10 +308,26 @@ class TaskService:
                     f"整理入库: {task['title']}",
                     f"分类: {task['media_type'].upper()}\n文件数: {len(res['files'])}\n目标: {res['target_path']}",
                 )
+            elif new_status in ("failed", "manual") and st.get("ntfy_enabled"):
+                send_ntfy(
+                    st,
+                    f"整理异常: {task['title']}",
+                    f"状态: {new_status.upper()}\n来源: {src}\n原因: {err or '未找到可迁移视频文件，请前往后台任务弹窗排查。'}",
+                )
             return {"task": updated, "result": res}
         except Exception as e:
             self.store.add_organize_log(
                 task_id, task["media_type"], task["anime_kind"], src, "", task["organize_mode"], "error", str(e)
             )
             self.store.update_task(task_id, status="failed", error_msg=str(e)[:400])
+            try:
+                st = self.store.get_settings()
+                if st.get("ntfy_enabled"):
+                    send_ntfy(
+                        st,
+                        f"整理失败: {task['title']}",
+                        f"来源: {src}\n错误: {str(e)[:220]}",
+                    )
+            except Exception:
+                pass
             raise

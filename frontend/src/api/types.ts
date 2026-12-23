@@ -279,11 +279,19 @@ export interface SystemStatus {
   app: string;
   version: string;
   qb_configured: boolean;
+  downloader_healthy?: boolean | null;
+  downloader_error?: string;
+  downloader_checked_at?: number;
   tmdb_configured: boolean;
   proxy_enabled: boolean;
   ntfy_enabled: boolean;
   indexers_total: number;
   indexers_enabled: number;
+  default_templates?: {
+    tpl_movie: string;
+    tpl_series: string;
+    tpl_ova: string;
+  };
 }
 
 export type SubscriptionStatus = 'ongoing' | 'completed' | 'paused';

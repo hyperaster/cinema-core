@@ -101,6 +101,11 @@ export const cinemaApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  previewItemPath: (payload: Record<string, unknown>) =>
+    request<{ path: string }>('/api/settings/preview-item-path', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   testQb: () => request<{ ok: boolean; message: string }>('/api/settings/test-qb', { method: 'POST' }),
   testTmdb: () => request<{ ok: boolean; message: string }>('/api/settings/test-tmdb', { method: 'POST' }),
   testBgm: () => request<{ ok: boolean; message: string }>('/api/settings/test-bgm', { method: 'POST' }),
@@ -132,6 +137,14 @@ export const cinemaApi = {
       '/api/indexers/test-draft',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+  testAllIndexers: () =>
+    request<{
+      ok: boolean;
+      total: number;
+      passed: number;
+      failed: number;
+      results: Array<{ id: number; name: string; ok: boolean; latency_ms: number; message: string }>;
+    }>('/api/indexers/test-all', { method: 'POST' }),
   smartSearchMedia: (body: {
     media_type: MediaType;
     title: string;
