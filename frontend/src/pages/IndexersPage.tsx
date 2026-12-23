@@ -5,7 +5,6 @@ import type {
   IndexerItem,
   IndexerPayload,
   MediaType,
-  TorrentResult,
 } from '../api/types';
 import {
   Button,
@@ -47,13 +46,6 @@ const EMPTY_DRAFT: IndexerPayload = {
   timeout_sec: 20,
 };
 
-function fmtSize(bytes: number): string {
-  if (!bytes) return '-';
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  return `${(bytes / 1024).toFixed(0)} KB`;
-}
-
 function catOrderRank(cats: MediaType[]): number {
   const hasM = cats.includes('movie');
   const hasT = cats.includes('tv');
@@ -80,13 +72,6 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
   const [saving, setSaving] = useState(false);
   const [testingDraft, setTestingDraft] = useState(false);
   const [draftTestMsg, setDraftTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
-
-  // Quick search test
-  const [searchQ, setSearchQ] = useState('');
-  const [searchCat, setSearchCat] = useState<string>('');
-  const [searching, setSearching] = useState(false);
-  const [searchRes, setSearchRes] = useState<TorrentResult[]>([]);
-  const [searchNote, setSearchNote] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -227,32 +212,6 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
     }
   };
 
-  const handleQuickSearch = async () => {
-    if (!searchQ.trim()) {
-      toast('请输入检索关键词');
-      return;
-    }
-    setSearching(true);
-    setSearchNote('');
-    try {
-      const res = await cinemaApi.searchIndexers({
-        query: searchQ.trim(),
-        media_type: searchCat as MediaType | '',
-      });
-      setSearchRes(res.results);
-      if (res.message) {
-        setSearchNote(res.message);
-      } else {
-        const okCnt = res.stats.filter(s => s.ok).length;
-        setSearchNote(`查询 ${res.stats.length} 站（${okCnt} 成功），返回 ${res.results.length} 条结果`);
-      }
-    } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSearching(false);
-    }
-  };
-
   const enabledList = items.filter(i => i.enabled);
   const okList = enabledList.filter(i => i.last_status === 'ok');
   const movieCnt = enabledList.filter(i => i.categories.includes('movie')).length;
@@ -280,7 +239,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
       </div>
 
       {/* Indexers List: strictly ordered top-to-bottom by Movie -> TV -> Anime */}
-      <Panel idx="01" title="SOURCES // 已配置索引器列表" tag={`${items.length} SOURCES`}>
+      <Panel className="cm-panel" idx="01" title="SOURCES // 已配置索引器列表" tag={`${items.length} SOURCES`}>
         {loading ? (
           <div className="py-10 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载索引器列表...</div>
         ) : sortedItems.length === 0 ? (
@@ -309,7 +268,6 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                   className="ef-chamfer-card px-3.5 py-3 bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--accent-ui)] transition-colors flex flex-col gap-2"
                 >
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-                    {/* Left: Category Tags + Site Name + Adapter + URL */}
                     <div className="min-w-0 flex-1 flex flex-col gap-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <div className="flex items-center gap-1 shrink-0">
@@ -346,7 +304,6 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                       </div>
                     </div>
 
-                    {/* Right: Actions + Switch */}
                     <div className="flex items-center gap-2 flex-wrap shrink-0">
                       <Button
                         size="sm"
@@ -376,64 +333,6 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
             })}
           </div>
         )}
-      </Panel>
-
-      {/* Quick Verification Search */}
-      <Panel idx="02" title="PROBE // 索引器联合检索验证" tag={`${searchRes.length} HITS`}>
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <OptionGroup
-              options={[
-                { value: '', label: '全部分类' },
-                { value: 'movie', label: '电影' },
-                { value: 'tv', label: '电视剧' },
-                { value: 'anime', label: '动画片' },
-              ]}
-              value={searchCat}
-              onChange={setSearchCat}
-            />
-            <div className="relative flex-1 min-w-[200px]">
-              <input
-                type="text"
-                value={searchQ}
-                onChange={e => setSearchQ(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') void handleQuickSearch();
-                }}
-                placeholder="输入片名或关键词验证索引器返回"
-                className="w-full px-3 py-1.5 pr-7 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[13px] outline-none focus:border-[var(--accent-ui)]"
-              />
-              {searchQ && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQ('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[12px] text-[var(--text-3)] bg-transparent border-0 cursor-pointer"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-            <Button size="sm" variant="accent" disabled={searching} onClick={() => void handleQuickSearch()}>
-              {searching ? '检索中...' : '▶ 测试检索'}
-            </Button>
-          </div>
-          {searchNote && <div className="ef-mono text-[11.5px] text-[var(--text-2)]">{searchNote}</div>}
-
-          {searchRes.length > 0 && (
-            <div className="border border-[var(--border)] bg-[var(--surface-2)] max-h-[280px] overflow-y-auto divide-y divide-[var(--border)]">
-              {searchRes.slice(0, 30).map((r, i) => (
-                <div key={`${r.indexer_id}-${i}`} className="px-3 py-2 flex items-center justify-between gap-2 text-[12.5px]">
-                  <div className="min-w-0 flex-1 truncate font-semibold text-[var(--text)]">{r.title}</div>
-                  <div className="ef-mono text-[11px] text-[var(--text-2)] shrink-0 flex items-center gap-2">
-                    <span>{r.indexer_name}</span>
-                    <span>{fmtSize(r.size_bytes)}</span>
-                    <span className="text-[var(--ok)]">S:{r.seeders}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
       </Panel>
 
       {/* Add / Edit Modal */}

@@ -11,6 +11,7 @@ import type {
   MediaType,
   OrganizeLog,
   SettingsData,
+  SmartSearchResponse,
   SubscriptionItem,
   SubscriptionPayload,
   SystemStatus,
@@ -129,6 +130,18 @@ export const cinemaApi = {
       '/api/indexers/test-draft',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+  smartSearchMedia: (body: {
+    media_type: MediaType;
+    title: string;
+    original_title?: string;
+    year?: string;
+    season?: number;
+    anime_kind?: string;
+  }) =>
+    request<SmartSearchResponse>('/api/indexers/smart-search', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   searchIndexers: (body: {
     query: string;
     media_type?: MediaType | '';

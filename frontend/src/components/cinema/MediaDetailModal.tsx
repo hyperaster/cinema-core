@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cinemaApi, posterProxyUrl } from '../../api/client';
-import type { AnimeKind, MediaItem, TorrentResult } from '../../api/types';
-import { Button, Dropdown, Field, Modal, OptionGroup, useToast } from '../endfield';
+import type {
+  AnimeKind,
+  MediaItem,
+  SubgroupTorrentGroup,
+  SubscriptionItem,
+  TorrentResult,
+} from '../../api/types';
+import { Button, Dropdown, Modal, OptionGroup, useToast } from '../endfield';
 
 interface MediaDetailModalProps {
   open: boolean;
   item: MediaItem | null;
-  initialPackMode?: boolean;
+  existingSubs?: SubscriptionItem[];
   onClose: () => void;
   onTaskCreated: () => void;
-  onSubscribe?: (item: MediaItem) => void;
+  onSubscribed?: () => void;
 }
 
 function fmtSize(bytes: number): string {
@@ -22,26 +28,25 @@ function fmtSize(bytes: number): string {
 export function MediaDetailModal({
   open,
   item,
-  initialPackMode = false,
+  existingSubs = [],
   onClose,
   onTaskCreated,
-  onSubscribe,
+  onSubscribed,
 }: MediaDetailModalProps) {
   const { toast } = useToast();
   const [detail, setDetail] = useState<MediaItem | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
-  const [searchQuery, setSearchQuery] = useState('');
   const [animeKind, setAnimeKind] = useState<AnimeKind>('tv');
   const [season, setSeason] = useState(1);
-  const [episode, setEpisode] = useState(0);
-  const [episodeOffset, setEpisodeOffset] = useState(0);
-  const [isPack, setIsPack] = useState(false);
 
   const [searching, setSearching] = useState(false);
   const [torrents, setTorrents] = useState<TorrentResult[]>([]);
+  const [groups, setGroups] = useState<SubgroupTorrentGroup[]>([]);
   const [searchNote, setSearchNote] = useState('');
   const [pushingKey, setPushingKey] = useState('');
+  const [subbingGroup, setSubbingGroup] = useState('');
+  const [localSubbedGroups, setLocalSubbedGroups] = useState<Set<string>>(new Set());
 
   const itemId = item ? (item.source === 'bangumi' ? item.bgm_id : item.tmdb_id) : '';
   const itemMediaType = item?.media_type ?? 'movie';
@@ -51,13 +56,11 @@ export function MediaDetailModal({
     if (!open || !item) return;
     setDetail(item);
     setTorrents([]);
+    setGroups([]);
     setSearchNote('');
-    setSearchQuery(item.title || item.original_title || '');
     setAnimeKind((item.anime_kind as AnimeKind) || 'tv');
-    setSeason(1);
-    setEpisode(0);
-    setEpisodeOffset(0);
-    setIsPack(initialPackMode);
+    setSeason(item.seasons?.[0]?.season_number || 1);
+    setLocalSubbedGroups(new Set());
 
     if (!itemId) return;
     let cancelled = false;
@@ -76,41 +79,55 @@ export function MediaDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [open, itemId, itemMediaType, itemSource, initialPackMode]);
+  }, [open, itemId, itemMediaType, itemSource]);
 
   const activeItem = detail || item;
 
-  const runSearch = useCallback(
-    async (overrideQ?: string, packMode?: boolean) => {
-      if (!activeItem) return;
-      const q = (overrideQ ?? searchQuery).trim();
-      if (!q) {
-        toast('请输入检索关键词');
-        return;
+  // Track which subgroups are already subscribed for this work + season
+  const subscribedSubgroups = useMemo(() => {
+    const out = new Set<string>(localSubbedGroups);
+    if (!activeItem) return out;
+    for (const s of existingSubs) {
+      const sameWork =
+        (activeItem.tmdb_id && s.tmdb_id === activeItem.tmdb_id) ||
+        (activeItem.bgm_id && s.bgm_id === activeItem.bgm_id) ||
+        s.title.toLowerCase() === activeItem.title.toLowerCase();
+      if (sameWork && (s.season || 1) === season && s.subgroup) {
+        out.add(s.subgroup.toLowerCase());
       }
-      setSearching(true);
-      setSearchNote('');
-      try {
-        const res = await cinemaApi.searchIndexers({
-          query: q,
-          media_type: activeItem.media_type,
-          prefer_pack: packMode ?? isPack,
-        });
-        setTorrents(res.results);
-        if (res.message) {
-          setSearchNote(res.message);
-        } else {
-          const okCnt = res.stats.filter(s => s.ok).length;
-          setSearchNote(`已搜索 ${res.stats.length} 个索引器（${okCnt} 个成功），命中 ${res.results.length} 条资源`);
-        }
-      } catch (e) {
-        toast(e instanceof Error ? e.message : String(e));
-      } finally {
-        setSearching(false);
+    }
+    return out;
+  }, [activeItem, existingSubs, season, localSubbedGroups]);
+
+  const runSmartSearch = useCallback(async () => {
+    if (!activeItem) return;
+    setSearching(true);
+    setSearchNote('');
+    try {
+      const res = await cinemaApi.smartSearchMedia({
+        media_type: activeItem.media_type,
+        title: activeItem.title,
+        original_title: activeItem.original_title || activeItem.title,
+        year: activeItem.year,
+        season,
+        anime_kind: activeItem.media_type === 'anime' ? animeKind : '',
+      });
+      setTorrents(res.results);
+      setGroups(res.groups);
+      if (res.message) {
+        setSearchNote(res.message);
+      } else {
+        const okCnt = res.stats.filter(s => s.ok).length;
+        setSearchNote(
+          `已自动检索 ${res.stats.length} 个索引器（${okCnt} 成功），命中 ${res.results.length} 条资源，聚合 ${res.groups.length} 个分组`,
+        );
       }
-    },
-    [activeItem, searchQuery, isPack, toast],
-  );
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSearching(false);
+    }
+  }, [activeItem, season, animeKind, toast]);
 
   const handleDownload = async (tor: TorrentResult) => {
     if (!activeItem) return;
@@ -126,10 +143,10 @@ export function MediaDetailModal({
         original_title: activeItem.original_title || activeItem.title,
         year: activeItem.year,
         poster_url: activeItem.poster_url,
-        season,
-        episode,
-        episode_offset: episodeOffset,
-        is_season_pack: isPack || tor.is_pack,
+        season: tor.season || season,
+        episode: tor.episode || 0,
+        episode_offset: 0,
+        is_season_pack: Boolean(tor.is_pack),
         indexer_id: tor.indexer_id,
         indexer_name: tor.indexer_name,
         torrent_name: tor.title,
@@ -138,7 +155,11 @@ export function MediaDetailModal({
         info_hash: tor.info_hash,
         size_bytes: tor.size_bytes,
       });
-      toast('已推送至 QBITTORRENT 并绑定自动整理任务');
+      toast(
+        tor.episode && !tor.is_pack
+          ? `已推送第 ${tor.episode} 集下载并绑定自动整理`
+          : '已推送至下载器并绑定自动整理入库',
+      );
       onTaskCreated();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
@@ -147,13 +168,65 @@ export function MediaDetailModal({
     }
   };
 
+  const handleSubscribeSubgroup = async (grp: SubgroupTorrentGroup) => {
+    if (!activeItem || activeItem.media_type === 'movie') return;
+    const sg = grp.subgroup.trim();
+    const key = sg.toLowerCase() || '__other__';
+    setSubbingGroup(key);
+    try {
+      const seasonInfo = activeItem.seasons?.find(s => s.season_number === season);
+      const totalEps = seasonInfo?.episode_count || activeItem.eps || activeItem.number_of_episodes || 0;
+      const indexerIds = Array.from(
+        new Set(grp.items.map(x => x.indexer_id).filter(id => id > 0)),
+      );
+      await cinemaApi.createSubscription({
+        media_type: activeItem.media_type,
+        anime_kind: activeItem.media_type === 'anime' ? animeKind : '',
+        tmdb_id: activeItem.tmdb_id,
+        bgm_id: activeItem.bgm_id,
+        title: activeItem.title,
+        original_title: activeItem.original_title || activeItem.title,
+        year: activeItem.year,
+        poster_url: activeItem.poster_url,
+        season,
+        total_episodes: totalEps,
+        current_episode: 0,
+        episode_offset: 0,
+        status: 'ongoing',
+        enabled: true,
+        subgroup: sg,
+        indexer_ids: indexerIds,
+      });
+      if (sg) {
+        setLocalSubbedGroups(prev => {
+          const next = new Set(prev);
+          next.add(sg.toLowerCase());
+          return next;
+        });
+      }
+      toast(
+        sg
+          ? `已锁定字幕组「${sg}」开启第 ${season} 季追更订阅`
+          : `已开启第 ${season} 季追更订阅`,
+      );
+      onSubscribed?.();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubbingGroup('');
+    }
+  };
+
   if (!activeItem) return null;
+
+  const isSingleFilm =
+    activeItem.media_type === 'movie' || (activeItem.media_type === 'anime' && animeKind === 'movie');
 
   const seasonOptions =
     activeItem.seasons && activeItem.seasons.length > 0
       ? activeItem.seasons.map(s => ({
           value: String(s.season_number),
-          label: `${s.name} (${s.episode_count} 集)`,
+          label: `${s.name}${s.episode_count > 0 ? ` (${s.episode_count} 集)` : ''}`,
         }))
       : [{ value: '1', label: '第 1 季' }];
 
@@ -162,7 +235,7 @@ export function MediaDetailModal({
       open={open}
       onClose={onClose}
       title={`${activeItem.media_type.toUpperCase()} // ${activeItem.title}`}
-      kicker="MEDIA DETAIL & TORRENT DISPATCH"
+      kicker="MEDIA DETAIL & SUBGROUP DISPATCH"
       size="lg"
       dismissOnBackdrop={false}
     >
@@ -183,13 +256,13 @@ export function MediaDetailModal({
             )}
           </div>
 
-          <div className="flex-1 min-w-0 flex flex-col gap-2">
+          <div className="flex-1 min-w-0 flex flex-col gap-2.5">
             <div className="flex items-start justify-between gap-2 flex-wrap">
               <div className="min-w-0">
                 <h3 className="m-0 text-[16px] font-extrabold text-[var(--text)] break-words">
                   {activeItem.title}
                 </h3>
-                {activeItem.original_title && (
+                {activeItem.original_title && activeItem.original_title !== activeItem.title && (
                   <div className="text-[12px] text-[var(--text-2)] mt-0.5 break-words">
                     {activeItem.original_title}
                   </div>
@@ -217,32 +290,32 @@ export function MediaDetailModal({
             {loadingDetail ? (
               <div className="ef-mono text-[11.5px] text-[var(--text-3)]">正在同步详细信息...</div>
             ) : (
-              <p className="m-0 text-[12.5px] text-[var(--text-2)] leading-relaxed line-clamp-4">
+              <p className="m-0 text-[12.5px] text-[var(--text-2)] leading-relaxed line-clamp-3">
                 {activeItem.overview || '暂无简介信息。'}
               </p>
             )}
 
-            {/* Metadata Binding Controls (Ani-RSS Mode) */}
-            <div className="pt-2 border-t border-[var(--border)] grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              {activeItem.media_type === 'anime' && (
-                <div className="flex flex-col gap-1">
-                  <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)]">ANIME KIND // 整理形态</span>
-                  <OptionGroup
-                    options={[
-                      { value: 'tv', label: 'TV' },
-                      { value: 'movie', label: '剧场版' },
-                      { value: 'ova', label: 'OVA' },
-                    ]}
-                    value={animeKind}
-                    onChange={v => setAnimeKind(v as AnimeKind)}
-                  />
-                </div>
-              )}
-
-              {activeItem.media_type !== 'movie' && !(activeItem.media_type === 'anime' && animeKind === 'movie') && (
-                <>
+            {/* Streamlined Action Row: Kind (Anime) + Season Picker + Smart Search Button on the right */}
+            <div className="pt-2.5 mt-auto border-t border-[var(--border)] flex flex-wrap items-end justify-between gap-2.5">
+              <div className="flex flex-wrap items-end gap-2.5">
+                {activeItem.media_type === 'anime' && (
                   <div className="flex flex-col gap-1">
-                    <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)]">SEASON // 绑定季号</span>
+                    <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)]">ANIME KIND // 整理形态</span>
+                    <OptionGroup
+                      options={[
+                        { value: 'tv', label: 'TV' },
+                        { value: 'movie', label: '剧场版' },
+                        { value: 'ova', label: 'OVA' },
+                      ]}
+                      value={animeKind}
+                      onChange={v => setAnimeKind(v as AnimeKind)}
+                    />
+                  </div>
+                )}
+
+                {!isSingleFilm && (
+                  <div className="flex flex-col gap-1 min-w-[150px]">
+                    <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)]">SEASON // 选择季号</span>
                     <Dropdown
                       size="sm"
                       options={seasonOptions}
@@ -250,103 +323,34 @@ export function MediaDetailModal({
                       onChange={v => setSeason(Number(v) || 1)}
                     />
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Field
-                      label="指定集号"
-                      type="number"
-                      min={0}
-                      value={episode}
-                      onChange={e => setEpisode(Math.max(0, Number(e.target.value) || 0))}
-                    />
-                    <Field
-                      label="集数偏移"
-                      type="number"
-                      value={episodeOffset}
-                      onChange={e => setEpisodeOffset(Number(e.target.value) || 0)}
-                    />
-                  </div>
-                </>
-              )}
+                )}
+              </div>
+
+              <Button variant="accent" disabled={searching} onClick={() => void runSmartSearch()}>
+                {searching ? '智能检索中...' : '▶ 检索资源'}
+              </Button>
             </div>
           </div>
         </div>
 
-        {/* Torrent Search Bar */}
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="flex-1 min-w-[220px] relative">
-              <Field
-                label="SEARCH // 按频道索引器检索种子"
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') void runSearch();
-                }}
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 bottom-[9px] text-[12px] text-[var(--text-3)] hover:text-[var(--text)] cursor-pointer bg-transparent border-0 px-1"
-                  aria-label="清空"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-            {activeItem.original_title && activeItem.original_title !== activeItem.title && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setSearchQuery(activeItem.original_title);
-                  void runSearch(activeItem.original_title);
-                }}
-              >
-                用原名搜
-              </Button>
-            )}
-            {activeItem.media_type !== 'movie' && (
-              <Button
-                variant={isPack ? 'accent' : 'outline'}
-                onClick={() => {
-                  const next = !isPack;
-                  setIsPack(next);
-                  void runSearch(undefined, next);
-                }}
-              >
-                {isPack ? '整季优先: 开' : '整季优先'}
-              </Button>
-            )}
-            <Button variant="accent" disabled={searching} onClick={() => void runSearch()}>
-              {searching ? '检索中...' : '▶ 检索资源'}
-            </Button>
-            {activeItem.media_type !== 'movie' && onSubscribe && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  onSubscribe(activeItem);
-                }}
-              >
-                + 订阅追更
-              </Button>
-            )}
-          </div>
-          {searchNote && (
-            <div className="ef-mono text-[11.5px] text-[var(--text-2)]">{searchNote}</div>
-          )}
-        </div>
+        {searchNote && (
+          <div className="ef-mono text-[11.5px] text-[var(--text-2)] px-1">{searchNote}</div>
+        )}
 
-        {/* Results Table */}
-        <div className="border border-[var(--border)] bg-[var(--surface-2)] max-h-[340px] overflow-y-auto">
+        {/* Results Area */}
+        <div className="border border-[var(--border)] bg-[var(--surface-2)] max-h-[400px] overflow-y-auto">
           {searching ? (
-            <div className="p-6 text-center ef-mono text-[12px] text-[var(--text-3)]">
-              正在并发查询对应频道的已启用索引器...
+            <div className="p-8 text-center ef-mono text-[12px] text-[var(--text-3)]">
+              正在根据中/原名与季号智能并发检索并按字幕组归类...
             </div>
           ) : torrents.length === 0 ? (
-            <div className="p-6 text-center text-[12.5px] text-[var(--text-3)]">
-              点击上方「检索资源」从已启用的对应分类索引器获取种子，选中后将自动推送下载并按模板整理入库。
+            <div className="p-8 text-center text-[12.5px] text-[var(--text-3)]">
+              {isSingleFilm
+                ? '点击「▶ 检索资源」自动检索该影片的可用种子并一键下载入库。'
+                : '选择季号后点击「▶ 检索资源」，结果将按字幕组自动分组，可按组开启追更或点按单集直接下载。'}
             </div>
-          ) : (
+          ) : isSingleFilm ? (
+            /* Movie & Anime Film flat ranked list */
             <div className="divide-y divide-[var(--border)]">
               {torrents.map((tor, i) => {
                 const key = tor.info_hash || tor.download_url || tor.magnet_url || `${tor.title}-${i}`;
@@ -379,11 +383,6 @@ export function MediaDetailModal({
                             {tor.subgroup}
                           </span>
                         )}
-                        {tor.is_pack && (
-                          <span className="px-1.5 py-0.5 bg-[var(--ok)]/15 text-[var(--ok)] border border-[var(--ok)]/40 font-bold">
-                            合集
-                          </span>
-                        )}
                         <span className="text-[var(--text-2)]">SIZE {fmtSize(tor.size_bytes)}</span>
                         <span className="text-[var(--ok)]">SEEDS {tor.seeders}</span>
                       </div>
@@ -397,6 +396,96 @@ export function MediaDetailModal({
                     >
                       {busy ? '推送中...' : '▶ 下载并整理'}
                     </Button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            /* TV & Anime: Grouped by Subgroup, with Subscribe Button on Group Right + Clickable Individual Episodes */
+            <div className="divide-y divide-[var(--border-strong)]">
+              {groups.map(grp => {
+                const grpKey = grp.subgroup.toLowerCase() || '__other__';
+                const alreadySub = Boolean(grp.subgroup && subscribedSubgroups.has(grp.subgroup.toLowerCase()));
+                const isSubbing = subbingGroup === grpKey;
+                return (
+                  <div key={grpKey} className="p-3 bg-[var(--surface)] flex flex-col gap-2.5">
+                    {/* Subgroup Header Bar */}
+                    <div className="flex items-center justify-between gap-2.5 flex-wrap pb-2 border-b border-[var(--border)]">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <span className="px-2 py-0.5 text-[12px] font-extrabold bg-[var(--accent-ui)] text-[var(--accent-ui-ink)]">
+                          {grp.label}
+                        </span>
+                        <span className="ef-mono text-[11px] font-bold text-[var(--text-2)]">
+                          {grp.count} 条资源
+                          {grp.episode_count > 0 ? ` · ${grp.episode_count} 集` : ''}
+                          {grp.pack_count > 0 ? ` · ${grp.pack_count} 合集` : ''}
+                        </span>
+                        {grp.resolutions.slice(0, 2).map(r => (
+                          <span
+                            key={r}
+                            className="ef-mono text-[10px] font-bold px-1.5 py-0.5 bg-[var(--surface-3)] text-[var(--text)] border border-[var(--border)]"
+                          >
+                            {r}
+                          </span>
+                        ))}
+                      </div>
+
+                      {activeItem.media_type !== 'movie' && (
+                        <Button
+                          size="sm"
+                          variant={alreadySub ? 'outline' : 'accent'}
+                          disabled={isSubbing || alreadySub}
+                          onClick={() => void handleSubscribeSubgroup(grp)}
+                        >
+                          {alreadySub
+                            ? '✓ 已追更此字幕组'
+                            : isSubbing
+                              ? '订阅中...'
+                              : grp.is_named
+                                ? '+ 订阅追更'
+                                : '+ 订阅全源'}
+                        </Button>
+                      )}
+                    </div>
+
+                    {/* Individual Episode Click-to-Download Grid */}
+                    <div className="flex flex-wrap gap-1.5">
+                      {grp.items.map((tor, idx) => {
+                        const key = tor.info_hash || tor.download_url || tor.magnet_url || `${tor.title}-${idx}`;
+                        const busy = pushingKey === key;
+                        const epLabel = tor.is_pack
+                          ? '合集'
+                          : tor.is_ova
+                            ? `OVA${tor.episode ? ` ${String(tor.episode).padStart(2, '0')}` : ''}`
+                            : tor.episode && tor.episode > 0
+                              ? `E${String(tor.episode).padStart(2, '0')}`
+                              : `#${idx + 1}`;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            disabled={busy}
+                            title={`${tor.title}\n来源: ${tor.indexer_name} | 体积: ${fmtSize(tor.size_bytes)} | 做种: ${tor.seeders}\n点击直接下载并整理入库`}
+                            onClick={() => void handleDownload(tor)}
+                            className={`ef-pressable px-2.5 py-1.5 border text-left cursor-pointer flex items-center gap-1.5 transition-colors ${
+                              tor.is_pack
+                                ? 'bg-[var(--ok-bg)] border-[var(--ok)] text-[var(--ok)] hover:bg-[var(--ok)] hover:text-[#181a1f]'
+                                : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text)] hover:border-[var(--accent-ui)] hover:bg-[var(--accent-ui)] hover:text-[var(--accent-ui-ink)]'
+                            } ${busy ? 'opacity-50' : ''}`}
+                          >
+                            <span className="ef-mono text-[12px] font-extrabold">
+                              {busy ? '...' : epLabel}
+                            </span>
+                            {tor.resolution && (
+                              <span className="ef-mono text-[10px] opacity-80">{tor.resolution}</span>
+                            )}
+                            {tor.size_bytes > 0 && (
+                              <span className="ef-mono text-[10px] opacity-70">{fmtSize(tor.size_bytes)}</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 );
               })}

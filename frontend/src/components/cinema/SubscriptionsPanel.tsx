@@ -170,26 +170,15 @@ export function SubscriptionsPanel({
   return (
     <div className="flex flex-col gap-4">
       <Panel
+        className="cm-panel"
         idx="01"
         title={mediaType === 'anime' ? 'WATCHLIST // 我的追番与停更监控' : 'WATCHLIST // 我的剧集订阅与停更监控'}
         tag={stalledCount > 0 ? `疑似停更 ${stalledCount}` : `${allItems.length} SUBS`}
         tagTone={stalledCount > 0 ? 'warn' : ''}
         headRight={
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <Button size="sm" variant="topbar" disabled={checkingAll} onClick={() => void handleCheckAll()}>
-              {checkingAll ? '巡检中...' : '↻ 立即巡检'}
-            </Button>
-            <Button
-              size="sm"
-              variant="accent"
-              onClick={() => {
-                setEditing(null);
-                setModalOpen(true);
-              }}
-            >
-              + 新建订阅
-            </Button>
-          </div>
+          <Button size="sm" variant="topbar" disabled={checkingAll} onClick={() => void handleCheckAll()}>
+            {checkingAll ? '巡检中...' : '↻ 立即巡检'}
+          </Button>
         }
       >
         <div className="flex flex-col gap-3.5">
@@ -214,18 +203,8 @@ export function SubscriptionsPanel({
             <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--border)]">
               <div className="text-[14px] font-extrabold text-[var(--text)]">尚无订阅记录</div>
               <p className="m-0 max-w-[500px] text-[12.5px] text-[var(--text-2)]">
-                可前往「分类发现」点击任意作品一键订阅，或点击右上角手动新建订阅。
+                可前往「分类发现」点选任意作品检索资源，并在对应字幕组右侧开启追更订阅。
               </p>
-              <Button
-                size="sm"
-                variant="accent"
-                onClick={() => {
-                  setEditing(null);
-                  setModalOpen(true);
-                }}
-              >
-                + 新建订阅
-              </Button>
             </div>
           ) : filtered.length === 0 ? (
             <div className="py-10 text-center flex flex-col items-center gap-2.5 bg-[var(--surface-2)] border border-[var(--border)]">

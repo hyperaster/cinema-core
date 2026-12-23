@@ -170,6 +170,15 @@ class BangumiClient:
         flt: dict[str, Any] = {"type": [2]}
         sort = sort_by or "heat"
 
+        # Apply kind and tag filters in both discover and ranking modes
+        tags: list[str] = []
+        if tag.strip():
+            tags.append(tag.strip())
+        if anime_kind in _KIND_TO_TAG:
+            tags.append(_KIND_TO_TAG[anime_kind])
+        if tags:
+            flt["tag"] = tags
+
         if query.strip():
             if sort_by == "heat":
                 sort = "match"
@@ -185,20 +194,20 @@ class BangumiClient:
                 flt["rank"] = [">0"]
                 sort = "rank"
             elif p == "year":
-                flt["air_date"] = [f">={today.year}-01-01", f"<={today_str}"]
+                y_str = year.strip() if year.strip().isdigit() else str(today.year)
+                flt["air_date"] = [
+                    f">={y_str}-01-01",
+                    f"<={today_str}" if y_str == str(today.year) else f"<{int(y_str) + 1}-01-01",
+                ]
                 flt["rank"] = [">0"]
                 sort = "rank"
             else:
+                if year.strip() and year.strip().isdigit():
+                    y = int(year.strip())
+                    flt["air_date"] = [f">={y}-01-01", f"<{y + 1}-01-01"]
                 flt["rank"] = [">0"]
                 sort = "rank"
         else:
-            tags: list[str] = []
-            if tag.strip():
-                tags.append(tag.strip())
-            if anime_kind in _KIND_TO_TAG:
-                tags.append(_KIND_TO_TAG[anime_kind])
-            if tags:
-                flt["tag"] = tags
             if year.strip() and year.strip().isdigit():
                 y = int(year.strip())
                 flt["air_date"] = [f">={y}-01-01", f"<{y + 1}-01-01"]

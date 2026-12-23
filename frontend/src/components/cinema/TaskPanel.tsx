@@ -107,6 +107,7 @@ export function TaskPanel({ mediaType, refreshSignal, onChanged }: TaskPanelProp
   return (
     <div className="flex flex-col gap-4">
       <Panel
+        className="cm-panel"
         idx="01"
         title="DISPATCH // 绑定下载与整理队列"
         tag={`${tasks.length} ITEMS`}
@@ -195,7 +196,7 @@ export function TaskPanel({ mediaType, refreshSignal, onChanged }: TaskPanelProp
       </Panel>
 
       {logs.length > 0 && (
-        <Panel idx="02" title="HISTORY // 最近入库整理台账" tag={`${logs.length} RECORDS`}>
+        <Panel className="cm-panel" idx="02" title="HISTORY // 最近入库整理台账" tag={`${logs.length} RECORDS`}>
           <div className="divide-y divide-[var(--border)] max-h-[300px] overflow-y-auto">
             {logs.map(lg => (
               <div key={lg.id} className="px-3.5 py-2.5 flex flex-col gap-1 text-[12px]">

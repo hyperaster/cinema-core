@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import http.cookiejar
 import json
-import os
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 from typing import Any
 
-
-class DownloaderError(RuntimeError):
-    pass
+from app.downloader.base import BaseDownloader, DownloaderError, map_remote_path_to_local
 
 
-class QBittorrentClient:
+class QBittorrentClient(BaseDownloader):
     """Thread-safe lightweight qBittorrent WebAPI v2 client."""
+
+    kind = "qbittorrent"
 
     def __init__(self, base_url: str, username: str = "", password: str = "", timeout: int = 15):
         self.base_url = (base_url or "").strip().rstrip("/")
@@ -194,14 +193,3 @@ class QBittorrentClient:
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
 
-
-def map_remote_path_to_local(remote_path: str, qb_remote_root: str, qb_save_root: str) -> str:
-    """Translate qBittorrent reported path into local container filesystem path."""
-    rp = (remote_path or "").strip()
-    if not rp:
-        return ""
-    r_root = (qb_remote_root or "").rstrip("/")
-    l_root = (qb_save_root or "").rstrip("/")
-    if r_root and l_root and r_root != l_root and (rp == r_root or rp.startswith(r_root + "/")):
-        return l_root + rp[len(r_root) :]
-    return os.path.normpath(rp)

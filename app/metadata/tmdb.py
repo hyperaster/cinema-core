@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""TMDB v3 metadata, discovery, period rankings, and official poster matching client."""
+"""TMDB v3 metadata, discovery, period rankings with filters, and official poster matching client."""
 from __future__ import annotations
 
 import datetime
@@ -13,6 +13,10 @@ from app.db import DataStore
 
 TMDB_API_BASE = "https://api.themoviedb.org/3"
 TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w500"
+
+# Exclude Animation (16), News (10763), Reality/Variety (10764), Talk (10767) from TV drama channel
+TV_EXCLUDED_GENRE_IDS = frozenset({16, 10763, 10764, 10767})
+TV_EXCLUDED_GENRES_PARAM = "16,10763,10764,10767"
 
 MOVIE_GENRES = [
     {"id": "", "name": "全部类型"},
@@ -28,18 +32,23 @@ MOVIE_GENRES = [
     {"id": "878", "name": "科幻"},
     {"id": "53", "name": "惊悚"},
     {"id": "10752", "name": "战争"},
+    {"id": "36", "name": "历史"},
+    {"id": "10751", "name": "家庭"},
     {"id": "99", "name": "纪录片"},
 ]
 
 TV_GENRES = [
     {"id": "", "name": "全部类型"},
-    {"id": "10759", "name": "动作冒险"},
-    {"id": "35", "name": "喜剧"},
-    {"id": "80", "name": "犯罪"},
     {"id": "18", "name": "剧情"},
+    {"id": "35", "name": "喜剧"},
+    {"id": "10759", "name": "动作冒险"},
+    {"id": "80", "name": "犯罪"},
     {"id": "9648", "name": "悬疑"},
     {"id": "10765", "name": "科幻奇幻"},
+    {"id": "10751", "name": "家庭"},
     {"id": "10768", "name": "战争政治"},
+    {"id": "37", "name": "西部"},
+    {"id": "10766", "name": "都市情感"},
     {"id": "99", "name": "纪录片"},
 ]
 
@@ -167,6 +176,17 @@ class TmdbClient:
         today_str = today.isoformat()
         date_field = "primary_release_date" if is_movie else "first_air_date"
 
+        def _apply_common_filters(p: dict[str, Any]) -> None:
+            if not is_movie:
+                p["without_genres"] = TV_EXCLUDED_GENRES_PARAM
+            if genre:
+                p["with_genres"] = genre
+            if region:
+                p["with_origin_country"] = region
+            if min_rating:
+                p["vote_average.gte"] = min_rating
+                p.setdefault("vote_count.gte", 15)
+
         if query.strip():
             ep = "/search/movie" if is_movie else "/search/tv"
             params: dict[str, Any] = {"query": query.strip(), "page": page}
@@ -175,8 +195,21 @@ class TmdbClient:
             data = self._get(ep, params, ttl_sec=600)
         elif chart == "ranking":
             p = (period or "week").lower()
-            if p == "week":
+            has_extra = bool(genre or region or min_rating or year)
+            if p == "week" and not has_extra:
                 data = self._get(f"/trending/{'movie' if is_movie else 'tv'}/week", {"page": page})
+            elif p == "week":
+                week_ago = (today - datetime.timedelta(days=14)).isoformat()
+                params = {
+                    "page": page,
+                    "sort_by": "popularity.desc",
+                    f"{date_field}.gte": week_ago,
+                    f"{date_field}.lte": today_str,
+                }
+                _apply_common_filters(params)
+                if year:
+                    params["primary_release_year" if is_movie else "first_air_date_year"] = year
+                data = self._get(f"/discover/{'movie' if is_movie else 'tv'}", params)
             elif p == "month":
                 month_ago = (today - datetime.timedelta(days=30)).isoformat()
                 params = {
@@ -185,57 +218,60 @@ class TmdbClient:
                     f"{date_field}.gte": month_ago,
                     f"{date_field}.lte": today_str,
                 }
-                if not is_movie:
-                    params["without_genres"] = "16"
+                _apply_common_filters(params)
                 data = self._get(f"/discover/{'movie' if is_movie else 'tv'}", params)
             elif p == "year":
-                year_start = f"{today.year}-01-01"
+                target_year = year.strip() if year.strip().isdigit() else str(today.year)
                 params = {
                     "page": page,
                     "sort_by": "vote_average.desc",
-                    "vote_count.gte": 150 if is_movie else 60,
-                    f"{date_field}.gte": year_start,
-                    f"{date_field}.lte": today_str,
+                    "vote_count.gte": 120 if is_movie else 40,
+                    f"{date_field}.gte": f"{target_year}-01-01",
+                    f"{date_field}.lte": f"{target_year}-12-31" if target_year != str(today.year) else today_str,
                 }
-                if not is_movie:
-                    params["without_genres"] = "16"
+                _apply_common_filters(params)
                 data = self._get(f"/discover/{'movie' if is_movie else 'tv'}", params)
             else:
-                # Historical all-time leaderboard
                 params = {
                     "page": page,
                     "sort_by": "vote_average.desc",
-                    "vote_count.gte": 1500 if is_movie else 500,
+                    "vote_count.gte": 1200 if is_movie else 300,
                 }
-                if not is_movie:
-                    params["without_genres"] = "16"
+                _apply_common_filters(params)
+                if year:
+                    params["primary_release_year" if is_movie else "first_air_date_year"] = year
                 data = self._get(f"/discover/{'movie' if is_movie else 'tv'}", params)
-        elif chart == "recent":
-            ep = "/movie/now_playing" if is_movie else "/tv/on_the_air"
-            data = self._get(ep, {"page": page})
         else:
             ep = "/discover/movie" if is_movie else "/discover/tv"
-            params = {
-                "page": page,
-                "sort_by": sort_by or "popularity.desc",
-                "vote_count.gte": 20 if sort_by == "vote_average.desc" else 0,
-            }
-            if not is_movie:
-                params["without_genres"] = "16"
-            if genre:
-                params["with_genres"] = genre
-            if region:
-                params["with_origin_country"] = region
-            if year:
+            if sort_by == "recent":
+                # Recent releases / currently airing window with full filter support
+                recent_start = (today - datetime.timedelta(days=45)).isoformat()
+                recent_end = (today + datetime.timedelta(days=7)).isoformat()
+                params = {
+                    "page": page,
+                    "sort_by": f"{date_field}.desc",
+                    f"{date_field}.gte": recent_start,
+                    f"{date_field}.lte": recent_end,
+                    "vote_count.gte": 5 if is_movie else 3,
+                }
+            else:
+                params = {
+                    "page": page,
+                    "sort_by": sort_by or "popularity.desc",
+                    "vote_count.gte": 20 if sort_by == "vote_average.desc" else 0,
+                }
+            _apply_common_filters(params)
+            if year and sort_by != "recent":
                 params["primary_release_year" if is_movie else "first_air_date_year"] = year
-            if min_rating:
-                params["vote_average.gte"] = min_rating
             data = self._get(ep, params)
 
         raw_rows = [r for r in (data.get("results") or []) if isinstance(r, dict)]
-        if not is_movie and chart in ("ranking", "recent") and not query.strip():
-            # Keep live-action TV channel free of animation entries
-            raw_rows = [r for r in raw_rows if 16 not in (r.get("genre_ids") or [])]
+        if not is_movie and not query.strip():
+            # Strictly keep animation, variety, talk, and news shows out of TV drama channel
+            raw_rows = [
+                r for r in raw_rows
+                if not (TV_EXCLUDED_GENRE_IDS & set(int(g) for g in (r.get("genre_ids") or []) if str(g).isdigit()))
+            ]
 
         items = [self._normalize_item(r, media_type) for r in raw_rows]
         return {
@@ -282,7 +318,6 @@ class TmdbClient:
             rows = [r for r in (data.get("results") or []) if isinstance(r, dict) and r.get("poster_path")]
             if not rows:
                 continue
-            # Prefer animation genre (16) entries
             anim_rows = [r for r in rows if 16 in (r.get("genre_ids") or [])]
             pick = anim_rows[0] if anim_rows else rows[0]
             poster_path = str(pick.get("poster_path") or "")

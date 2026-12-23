@@ -33,6 +33,17 @@ def handle_indexers(
         res = registry.test_indexer_config(body, persist_id=0)
         return 200, res
 
+    if method == "POST" and path == "/api/indexers/smart-search":
+        res = registry.smart_search_media(
+            media_type=str(body.get("media_type") or "movie"),
+            title=str(body.get("title") or ""),
+            original_title=str(body.get("original_title") or ""),
+            year=str(body.get("year") or ""),
+            season=int(body.get("season") or 1),
+            anime_kind=str(body.get("anime_kind") or ""),
+        )
+        return 200, res
+
     if method == "POST" and path == "/api/indexers/search":
         q = str(body.get("query") or "").strip()
         media_type = str(body.get("media_type") or "").strip().lower()

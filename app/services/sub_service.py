@@ -60,17 +60,22 @@ class SubscriptionService:
                 prefer_pack=False,
             )
 
-        # Mode B: Routed channel indexers
-        idx_ids = sub.get("indexer_ids") or None
-        query = sub["title"]
-        res = self.indexers.search(
-            query,
+        # Mode B: Routed channel indexers via bilingual smart search
+        res = self.indexers.smart_search_media(
             media_type=sub["media_type"],
-            indexer_ids=idx_ids if idx_ids else None,
-            prefer_pack=False,
-            limit_per_indexer=35,
+            title=sub["title"],
+            original_title=sub.get("original_title") or "",
+            year=sub.get("year") or "",
+            season=int(sub.get("season") or 1),
+            anime_kind=sub.get("anime_kind") or "",
         )
-        return [TorrentResult(**r) for r in res.get("results") or []]
+        idx_ids = set(sub.get("indexer_ids") or [])
+        out: list[TorrentResult] = []
+        for r in res.get("results") or []:
+            if idx_ids and int(r.get("indexer_id") or 0) not in idx_ids:
+                continue
+            out.append(TorrentResult(**r))
+        return out
 
     def check_subscription(self, sub_id: int) -> dict[str, Any]:
         st = self.store.get_settings()
@@ -94,10 +99,13 @@ class SubscriptionService:
 
         # Group highest-scored candidate per episode number
         best_by_ep: dict[int, TorrentResult] = {}
+        sg_norm = subgroup.lower()
         for item in candidates:
             title = item.title or ""
-            if subgroup and subgroup.lower() not in title.lower():
-                continue
+            if sg_norm:
+                item_sg = (item.subgroup or "").strip().lower()
+                if item_sg != sg_norm and sg_norm not in title.lower():
+                    continue
             if inc_rules and not _matches_rules(title, inc_rules, require_all=True):
                 continue
             if exc_rules and _matches_rules(title, exc_rules, require_all=False):

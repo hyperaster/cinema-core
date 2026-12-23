@@ -22,23 +22,31 @@ export function MediaCard({ item, subscribed = false, onSelect }: MediaCardProps
   const src = !imgErr && item.poster_url ? posterProxyUrl(item.poster_url, true) : '';
 
   return (
-    <button
-      type="button"
+    <article
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(item)}
-      className="ef-chamfer-card ef-pressable group text-left flex flex-col bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent-ui)] hover:-translate-y-0.5 transition-all cursor-pointer overflow-hidden min-w-0"
+      onKeyDown={e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect(item);
+        }
+      }}
+      className="bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col cursor-pointer overflow-hidden min-w-0 w-full transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-[var(--accent-ui)]"
     >
-      <div className="relative w-full aspect-[2/3] bg-[var(--surface-2)] overflow-hidden border-b border-[var(--border)]">
+      {/* Fixed 2:3 Official Poster Aspect Ratio */}
+      <div className="relative w-full aspect-[2/3] bg-[var(--surface-3)] overflow-hidden border-b border-[var(--border)]">
         {src ? (
           <img
             src={src}
             alt={item.title}
             loading="lazy"
             onError={() => setImgErr(true)}
-            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+            className="w-full h-full object-cover block"
           />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 px-3 text-center bg-[var(--surface-2)]">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="text-[var(--text-3)]">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="text-[var(--text-3)]">
               <rect x="2" y="4" width="20" height="16" />
               <polygon points="10,9 15,12 10,15" fill="currentColor" stroke="none" />
             </svg>
@@ -48,40 +56,47 @@ export function MediaCard({ item, subscribed = false, onSelect }: MediaCardProps
           </div>
         )}
 
-        <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
+        <div className="absolute top-[6px] left-[6px] flex items-center gap-1">
           {item.anime_kind && KIND_LABEL[item.anime_kind] && (
-            <span className="ef-mono text-[10px] font-extrabold px-1.5 py-0.5 bg-[var(--panel-head-bg)] text-[var(--panel-head-fg)] border border-[var(--border-strong)]">
+            <span className="ef-mono text-[10px] font-extrabold px-1.5 py-[1px] bg-[rgba(24,26,31,0.86)] text-[#f3c704] border border-[rgba(243,199,4,0.45)]">
               {KIND_LABEL[item.anime_kind]}
             </span>
           )}
           {item.year && (
-            <span className="ef-mono text-[10px] font-bold px-1.5 py-0.5 bg-black/75 text-white">
+            <span className="ef-mono text-[10px] font-bold px-1.5 py-[1px] bg-[rgba(16,16,16,0.84)] text-[#f3f4f6]">
               {item.year}
             </span>
           )}
         </div>
 
         {subscribed && (
-          <span className="ef-mono text-[10px] font-extrabold px-1.5 py-0.5 bg-[var(--ok)] text-[#181a1f] absolute top-1.5 right-1.5">
+          <span className="ef-mono text-[10px] font-extrabold px-1.5 py-[1px] bg-[#00ffa2] text-[#181a1f] absolute top-[6px] right-[6px]">
             {item.media_type === 'anime' ? '已追番' : '已订阅'}
           </span>
         )}
 
         {item.rating > 0 && (
-          <span className="ef-mono text-[10.5px] font-extrabold px-1.5 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] absolute bottom-1.5 right-1.5">
+          <span className="ef-mono text-[10.5px] font-extrabold px-1.5 py-[1px] bg-[#f3c704] text-[#181a1f] absolute bottom-[6px] right-[6px]">
             {item.rating.toFixed(1)}
           </span>
         )}
       </div>
 
-      <div className="p-2.5 flex flex-col gap-1 min-w-0 flex-1">
-        <div className="text-[13px] font-extrabold text-[var(--text)] leading-snug line-clamp-2 break-words">
+      {/* Uniform fixed-height Card Body */}
+      <div className="px-2.5 py-2 h-[66px] flex flex-col justify-between gap-1 min-w-0">
+        <div
+          title={item.title}
+          className="text-[12.5px] font-bold text-[var(--text)] leading-[1.32] line-clamp-2 break-words"
+        >
           {item.title}
         </div>
-        {item.original_title && item.original_title !== item.title && (
-          <div className="text-[11px] text-[var(--text-3)] truncate">{item.original_title}</div>
-        )}
+        <div
+          title={item.original_title || item.title}
+          className="text-[11px] text-[var(--text-3)] truncate"
+        >
+          {item.original_title && item.original_title !== item.title ? item.original_title : item.release_date || '—'}
+        </div>
       </div>
-    </button>
+    </article>
   );
 }

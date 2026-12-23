@@ -31,13 +31,12 @@ class DiscoverService:
                 "charts": [
                     {"id": "discover", "name": "分类筛选"},
                     {"id": "ranking", "name": "排行榜"},
-                    {"id": "recent", "name": "近期上映"},
                 ],
                 "periods": RANKING_PERIODS,
                 "sorts": [
                     {"id": "popularity.desc", "name": "热度优先"},
                     {"id": "vote_average.desc", "name": "评分优先"},
-                    {"id": "primary_release_date.desc", "name": "最新上映"},
+                    {"id": "recent", "name": "近期上映"},
                 ],
             }
         if media_type == "tv":
@@ -47,13 +46,12 @@ class DiscoverService:
                 "charts": [
                     {"id": "discover", "name": "分类筛选"},
                     {"id": "ranking", "name": "排行榜"},
-                    {"id": "recent", "name": "近期上映"},
                 ],
                 "periods": RANKING_PERIODS,
                 "sorts": [
                     {"id": "popularity.desc", "name": "热度优先"},
                     {"id": "vote_average.desc", "name": "评分优先"},
-                    {"id": "first_air_date.desc", "name": "最新开播"},
+                    {"id": "recent", "name": "近期上映"},
                 ],
             }
         return {

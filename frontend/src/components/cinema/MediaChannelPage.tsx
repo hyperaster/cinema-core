@@ -6,11 +6,11 @@ import type {
   MediaItem,
   MediaKpiSummary,
   MediaType,
+  SubscriptionItem,
 } from '../../api/types';
-import { Button, Dropdown, HeroBanner, KpiCard, OptionGroup, Panel, useToast } from '../endfield';
+import { Button, Dropdown, HeroBanner, KpiCard, Panel, useToast } from '../endfield';
 import { MediaCard } from './MediaCard';
 import { MediaDetailModal } from './MediaDetailModal';
-import { SubscriptionModal } from './SubscriptionModal';
 import { SubscriptionsPanel } from './SubscriptionsPanel';
 import { TaskPanel } from './TaskPanel';
 
@@ -32,40 +32,32 @@ const CHANNEL_META: Record<
   tv: {
     kicker: 'CHANNEL 02 // SERIES',
     title: 'SERIES // 剧集频道',
-    subtitle: '支持电视剧分类筛选、排行榜、近期上映发现、选季/整季下载与追剧停更监控。',
+    subtitle: '专注纯电视剧分类榜单发现、按字幕组追剧订阅、整季与单集点按下载入库。',
     emptyHint: '请先在系统设置中配置 TMDB API KEY，或调整当前筛选条件。',
   },
   anime: {
     kicker: 'CHANNEL 03 // ANIME',
     title: 'ANIME // 动画频道',
-    subtitle: '整合分类筛选、当季新番放送表与排行榜，自动区分 TV、剧场版与 OVA 归类入库。',
+    subtitle: '整合分类筛选、当季新番放送表与排行榜，按字幕组精准追番并区分 TV、剧场版与 OVA 入库。',
     emptyHint: '暂无匹配动画作品，请尝试切换筛选条件或关键词。',
   },
 };
 
 type SubTab = 'discover' | 'subs' | 'tasks';
 
-const YEARS = (() => {
-  const cur = new Date().getFullYear();
-  const out = [{ value: '', label: '全部年份' }];
-  for (let y = cur + 1; y >= 1990; y -= 1) {
-    out.push({ value: String(y), label: `${y} 年` });
-  }
-  return out;
-})();
-
 const MIN_RATINGS = [
   { value: '', label: '全部评分' },
+  { value: '9', label: '9.0 分以上' },
   { value: '8', label: '8.0 分以上' },
   { value: '7', label: '7.0 分以上' },
   { value: '6', label: '6.0 分以上' },
 ];
 
 const DEFAULT_PERIODS = [
-  { id: 'week', name: '本周' },
-  { id: 'month', name: '本月' },
-  { id: 'year', name: '本年' },
-  { id: 'all', name: '历史' },
+  { id: 'week', name: '本周榜' },
+  { id: 'month', name: '本月榜' },
+  { id: 'year', name: '本年榜' },
+  { id: 'all', name: '历史榜' },
 ];
 
 function getTodayWeekdayId(): number {
@@ -83,10 +75,27 @@ const WEEKDAY_SHORT: Record<number, string> = {
   7: '周日',
 };
 
+const chipCls = (active: boolean) =>
+  `ef-pressable px-3 py-1.5 text-[12px] font-bold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+    active
+      ? 'ef-active-accent bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)]'
+      : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)] hover:border-[var(--text-2)]'
+  }`;
+
 export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPageProps) {
   const { toast } = useToast();
   const meta = CHANNEL_META[mediaType];
   const todayWeekday = useMemo(() => getTodayWeekdayId(), []);
+
+  // Dynamically build year list from live runtime clock (never hardcoded at build time)
+  const yearOptions = useMemo(() => {
+    const cur = new Date().getFullYear();
+    const out = [{ value: '', label: '全部年份' }];
+    for (let y = cur + 1; y >= 1990; y -= 1) {
+      out.push({ value: String(y), label: `${y} 年` });
+    }
+    return out;
+  }, []);
 
   const [subTab, setSubTab] = useState<SubTab>('discover');
   const [summary, setSummary] = useState<MediaKpiSummary | null>(null);
@@ -118,12 +127,10 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   const [calLoading, setCalLoading] = useState(false);
   const [selectedWeekday, setSelectedWeekday] = useState<number>(todayWeekday);
 
-  // Detail modal & subscription modal
+  // Detail modal & subscriptions cache
   const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
-  const [detailPackMode, setDetailPackMode] = useState(false);
-  const [subSeedItem, setSubSeedItem] = useState<MediaItem | null>(null);
+  const [subsList, setSubsList] = useState<SubscriptionItem[]>([]);
   const [subbedKeys, setSubbedKeys] = useState<Set<string>>(new Set());
-  const [manualSubOpen, setManualSubOpen] = useState(false);
 
   const loadSummary = useCallback(async () => {
     try {
@@ -131,6 +138,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
       setSummary(res.summary);
       if (mediaType !== 'movie') {
         const sres = await cinemaApi.listSubscriptions({ media_type: mediaType });
+        setSubsList(sres.items);
         const keys = new Set<string>();
         for (const s of sres.items) {
           if (s.tmdb_id) keys.add(`tmdb:${s.tmdb_id}`);
@@ -209,7 +217,6 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
     }
   }, [subTab, mediaType, chart, committedQuery, selectedWeekday, loadDiscover, loadCalendar]);
 
-  // Fetch initial seasonal count for Anime KPI card
   useEffect(() => {
     if (mediaType === 'anime' && calTotal === 0) {
       cinemaApi
@@ -223,7 +230,6 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   }, [mediaType, calTotal, todayWeekday]);
 
   const resetFilters = () => {
-    setChart('discover');
     setPeriod('week');
     setQuery('');
     setCommittedQuery('');
@@ -251,12 +257,15 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
     return [
       { value: 'discover', label: '分类筛选' },
       { value: 'ranking', label: '排行榜' },
-      { value: 'recent', label: '近期上映' },
     ];
   }, [filtersMeta, mediaType]);
 
   const periodOptions = useMemo(
-    () => (filtersMeta?.periods || DEFAULT_PERIODS).map(p => ({ value: p.id, label: p.name })),
+    () =>
+      (filtersMeta?.periods || DEFAULT_PERIODS).map(p => ({
+        value: p.id,
+        label: p.name.endsWith('榜') ? p.name : `${p.name}榜`,
+      })),
     [filtersMeta],
   );
 
@@ -300,25 +309,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
 
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
-      <HeroBanner
-        kicker={meta.kicker}
-        title={meta.title}
-        desc={meta.subtitle}
-        actions={
-          mediaType !== 'movie' ? (
-            <Button
-              size="sm"
-              variant="accent"
-              onClick={() => {
-                setSubSeedItem(null);
-                setManualSubOpen(true);
-              }}
-            >
-              + 新建订阅
-            </Button>
-          ) : undefined
-        }
-      />
+      <HeroBanner kicker={meta.kicker} title={meta.title} desc={meta.subtitle} />
 
       {/* 4-cell alternating white/green Endfield KPI Cards */}
       {mediaType === 'movie' ? (
@@ -379,83 +370,72 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
         </div>
       )}
 
-      {/* Full-width Endfield View Tab Strip directly above the active Panel */}
-      <div
-        role="tablist"
-        aria-label="频道视图切换"
-        className="flex items-stretch gap-1.5 flex-wrap border-b-2 border-[var(--border-strong)] pb-0 bg-transparent"
-      >
-        {subTabOptions.map((tab, idx) => {
-          const active = subTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setSubTab(tab.id)}
-              className={`ef-pressable relative flex items-center gap-2 px-4 py-2.5 text-[13.5px] font-extrabold tracking-[0.02em] border border-b-0 cursor-pointer transition-colors -mb-[2px] ${
-                active
-                  ? 'ef-chamfer-btn bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)] z-[2]'
-                  : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border-strong)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] hover:border-[var(--accent-ui)]'
-              }`}
-            >
-              <span className="ef-mono text-[10.5px] opacity-75">0{idx + 1}</span>
-              <span>{tab.label}</span>
-              {tab.badge && (
-                <span
-                  className={`ef-mono text-[10.5px] px-1.5 py-[1px] font-extrabold ${
-                    active
-                      ? 'bg-black/18 text-[var(--accent-ui-ink)]'
-                      : tab.warn
-                        ? 'bg-[var(--warn)] text-[#181a1f]'
-                        : 'bg-[var(--surface-3)] text-[var(--text)]'
-                  }`}
-                >
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      {/* VoiceHub-style Compact Square Chip Navigation Bar */}
+      <div className="bg-[var(--surface)] border border-[var(--border)] px-3 py-2.5 flex items-center justify-between gap-2.5 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap" role="tablist" aria-label="频道视图切换">
+          {subTabOptions.map(tab => {
+            const active = subTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSubTab(tab.id)}
+                className={chipCls(active)}
+              >
+                <span>{tab.label}</span>
+                {tab.badge && (
+                  <span
+                    className={`ef-mono text-[10px] px-1 py-[0.5px] font-extrabold ${
+                      active
+                        ? 'bg-black/20 text-[var(--accent-ui-ink)]'
+                        : tab.warn
+                          ? 'bg-[var(--warn)] text-[#181a1f]'
+                          : 'bg-[var(--surface-3)] text-[var(--text)]'
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-auto">
+          VIEW // 频道视图切换
+        </span>
       </div>
 
-      {/* SubView 1: Discover (分类筛选 / 当季新番 / 排行榜 / 近期上映) */}
+      {/* SubView 1: Discover */}
       {subTab === 'discover' && (
-        <Panel
-          idx="01"
-          title={isSeasonalView ? 'SEASONAL // 当季新番放送表' : 'DISCOVER // 分类发现与榜单'}
-          tag={
-            committedQuery
-              ? `QUERY: ${committedQuery}`
-              : isSeasonalView
-                ? activeDayTitle
-                : `PAGE ${page}/${totalPages}`
-          }
-          headRight={
-            isSeasonalView ? (
-              <Button size="sm" variant="topbar" disabled={calLoading} onClick={() => void loadCalendar(selectedWeekday)}>
-                ↻ 刷新放送表
-              </Button>
-            ) : undefined
-          }
-        >
-          <div className="flex flex-col gap-3.5">
-            {/* Primary 3-mode selector + Search */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <OptionGroup
-                options={chartOptions}
-                value={chart}
-                onChange={v => {
-                  setChart(v);
-                  setCommittedQuery('');
-                  setQuery('');
-                  setPage(1);
-                }}
-              />
-
-              <div className="flex items-center gap-1.5 flex-1 sm:flex-initial min-w-[220px] max-w-[360px]">
-                <div className="relative flex-1 min-w-0">
+        <div className="cm-anim-view">
+          <Panel
+            className="cm-panel"
+            idx="01"
+            title={isSeasonalView ? 'SEASONAL // 当季新番放送表' : 'DISCOVER // 分类发现与榜单'}
+            tag={
+              committedQuery
+                ? `QUERY: ${committedQuery}`
+                : isSeasonalView
+                  ? activeDayTitle
+                  : `PAGE ${page}/${totalPages}`
+            }
+            headRight={
+              isSeasonalView ? (
+                <Button size="sm" variant="topbar" disabled={calLoading} onClick={() => void loadCalendar(selectedWeekday)}>
+                  ↻ 刷新放送表
+                </Button>
+              ) : undefined
+            }
+          >
+            <div className="flex flex-col gap-3.5">
+              {/* VoiceHub-style Inline Search + Mode Chips */}
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <div className="flex-1 basis-[240px] min-w-0 flex items-center gap-2 px-3 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)]">
+                  <span className="ef-mono text-[11px] font-bold text-[var(--accent-tag-fg)] shrink-0">
+                    SEARCH &gt;
+                  </span>
                   <input
                     type="text"
                     value={query}
@@ -467,22 +447,24 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                       }
                     }}
                     placeholder="按片名搜索"
-                    className="w-full px-3 py-1.5 pr-7 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[13px] outline-none focus:border-[var(--accent-ui)]"
+                    className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-1.5 text-[13px] outline-none"
                   />
                   {query && (
                     <button
                       type="button"
+                      aria-label="清空搜索"
                       onClick={() => {
                         setQuery('');
                         setCommittedQuery('');
                         setPage(1);
                       }}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[12px] text-[var(--text-3)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer"
+                      className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold px-1 cursor-pointer shrink-0"
                     >
                       ✕
                     </button>
                   )}
                 </div>
+
                 <Button
                   size="sm"
                   variant="accent"
@@ -493,352 +475,341 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                 >
                   检索
                 </Button>
-              </div>
-            </div>
 
-            {/* Ranking time-range bar (本周 / 本月 / 本年 / 历史) */}
-            {chart === 'ranking' && !committedQuery && (
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)]">
-                <span className="ef-mono text-[11px] font-bold text-[var(--text-3)]">PERIOD // 榜单周期</span>
-                <OptionGroup
-                  options={periodOptions}
-                  value={period}
-                  onChange={v => {
-                    setPeriod(v);
-                    setPage(1);
-                  }}
-                />
-              </div>
-            )}
-
-            {/* Seasonal Anime weekday selector bar (default to today, filter any weekday) */}
-            {isSeasonalView && (
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)]">
-                <span className="ef-mono text-[11px] font-bold text-[var(--text-3)]">AIR DAY // 放送日</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {[1, 2, 3, 4, 5, 6, 7].map(wd => {
-                    const grp = calendar.find(g => g.weekday_id === wd);
-                    const cnt = grp?.items.length ?? 0;
-                    const active = selectedWeekday === wd;
-                    const isToday = wd === todayWeekday;
-                    return (
-                      <button
-                        key={wd}
-                        type="button"
-                        onClick={() => setSelectedWeekday(wd)}
-                        className={`ef-pressable px-2.5 py-1.5 text-[12.5px] font-extrabold border cursor-pointer transition-colors flex items-center gap-1.5 ${
-                          active
-                            ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
-                            : 'bg-[var(--surface-2)] text-[var(--text-2)] border-[var(--border-strong)] hover:text-[var(--text)] hover:border-[var(--accent-ui)]'
-                        }`}
-                      >
-                        <span>{WEEKDAY_SHORT[wd]}</span>
-                        {isToday && (
-                          <span
-                            className={`ef-mono text-[9.5px] px-1 py-[0.5px] font-extrabold ${
-                              active ? 'bg-black/20 text-[var(--accent-ui-ink)]' : 'bg-[var(--ok)] text-[#181a1f]'
-                            }`}
-                          >
-                            今日
-                          </span>
-                        )}
-                        {cnt > 0 && (
-                          <span className="ef-mono text-[10.5px] opacity-80">{cnt}</span>
-                        )}
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedWeekday(0)}
-                    className={`ef-pressable px-2.5 py-1.5 text-[12.5px] font-extrabold border cursor-pointer transition-colors flex items-center gap-1.5 ${
-                      selectedWeekday === 0
-                        ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
-                        : 'bg-[var(--surface-2)] text-[var(--text-2)] border-[var(--border-strong)] hover:text-[var(--text)] hover:border-[var(--accent-ui)]'
-                    }`}
-                  >
-                    <span>全周</span>
-                    {calTotal > 0 && <span className="ef-mono text-[10.5px] opacity-80">{calTotal}</span>}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Multi-dimensional filter bar (only in 分类筛选) */}
-            {chart === 'discover' && !committedQuery && (
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)]">
-                {mediaType === 'anime' ? (
-                  <>
-                    <Dropdown
-                      size="sm"
-                      active={Boolean(animeKind)}
-                      options={(filtersMeta?.kinds || [{ id: '', name: '全部形态' }]).map(k => ({
-                        value: k.id,
-                        label: k.name,
-                      }))}
-                      value={animeKind}
-                      onChange={v => {
-                        setAnimeKind(v);
+                <div className="flex items-center gap-1 flex-wrap">
+                  {chartOptions.map(c => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      onClick={() => {
+                        setChart(c.value);
+                        setCommittedQuery('');
+                        setQuery('');
                         setPage(1);
                       }}
-                    />
-                    <Dropdown
-                      size="sm"
-                      active={Boolean(tag)}
-                      options={(filtersMeta?.tags || [{ id: '', name: '全部标签' }]).map(t => ({
-                        value: t.id,
-                        label: t.name,
-                      }))}
-                      value={tag}
-                      onChange={v => {
-                        setTag(v);
-                        setPage(1);
-                      }}
-                    />
-                  </>
-                ) : (
-                  <>
-                    <Dropdown
-                      size="sm"
-                      active={Boolean(genre)}
-                      options={(filtersMeta?.genres || [{ id: '', name: '全部类型' }]).map(g => ({
-                        value: g.id,
-                        label: g.name,
-                      }))}
-                      value={genre}
-                      onChange={v => {
-                        setGenre(v);
-                        setPage(1);
-                      }}
-                    />
-                    <Dropdown
-                      size="sm"
-                      active={Boolean(region)}
-                      options={(filtersMeta?.regions || [{ id: '', name: '全部地区' }]).map(r => ({
-                        value: r.id,
-                        label: r.name,
-                      }))}
-                      value={region}
-                      onChange={v => {
-                        setRegion(v);
-                        setPage(1);
-                      }}
-                    />
-                    <Dropdown
-                      size="sm"
-                      active={Boolean(minRating)}
-                      options={MIN_RATINGS}
-                      value={minRating}
-                      onChange={v => {
-                        setMinRating(v);
-                        setPage(1);
-                      }}
-                    />
-                  </>
-                )}
-
-                <Dropdown
-                  size="sm"
-                  active={Boolean(year)}
-                  options={YEARS}
-                  value={year}
-                  onChange={v => {
-                    setYear(v);
-                    setPage(1);
-                  }}
-                />
-
-                <Dropdown
-                  size="sm"
-                  options={(filtersMeta?.sorts || []).map(s => ({ value: s.id, label: s.name }))}
-                  value={sortBy}
-                  onChange={v => {
-                    setSortBy(v);
-                    setPage(1);
-                  }}
-                />
-
-                <Button size="sm" variant="outline" onClick={resetFilters}>
-                  重置筛选
-                </Button>
-              </div>
-            )}
-
-            {/* Content Area: Seasonal Calendar OR Standard Grid */}
-            {isSeasonalView ? (
-              calLoading ? (
-                <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">
-                  正在拉取当季新番表与官方海报...
-                </div>
-              ) : visibleCalendarGroups.length === 0 ? (
-                <div className="py-10 text-center text-[13px] text-[var(--text-3)]">当日暂无新番放送数据。</div>
-              ) : (
-                <div className="flex flex-col gap-5">
-                  {visibleCalendarGroups.map(day => (
-                    <div key={day.weekday_id} className="flex flex-col gap-2.5">
-                      {selectedWeekday === 0 && (
-                        <div className="flex items-center justify-between border-b border-[var(--border-strong)] pb-1.5">
-                          <span className="text-[14px] font-extrabold text-[var(--text)]">
-                            {day.weekday_cn}
-                            <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-2 uppercase">
-                              {day.weekday_en}
-                            </span>
-                          </span>
-                          <span className="ef-mono text-[11px] text-[var(--ok)] font-bold">
-                            {day.items.length} 部
-                          </span>
-                        </div>
-                      )}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
-                        {day.items.map(it => (
-                          <MediaCard
-                            key={`cal-${day.weekday_id}-${it.bgm_id}`}
-                            item={it}
-                            subscribed={isItemSubscribed(it)}
-                            onSelect={picked => {
-                              setDetailPackMode(false);
-                              setSelectedItem(picked);
-                            }}
-                          />
-                        ))}
-                      </div>
-                    </div>
+                      className={chipCls(chart === c.value && !committedQuery)}
+                    >
+                      {c.label}
+                    </button>
                   ))}
                 </div>
-              )
-            ) : loading ? (
-              <div className="py-14 text-center ef-mono text-[12px] text-[var(--text-3)]">
-                正在加载影视目录...
               </div>
-            ) : loadErr ? (
-              <div className="py-10 px-4 text-center flex flex-col items-center gap-3 border border-[var(--border)] bg-[var(--surface-2)]">
-                <div className="ef-telemetry err max-w-[520px]">{loadErr}</div>
-                <div className="flex items-center gap-2">
-                  <Button size="sm" variant="accent" onClick={onGoSettings}>
-                    前往系统设置
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => void loadDiscover()}>
-                    ↻ 重试加载
-                  </Button>
-                </div>
-              </div>
-            ) : items.length === 0 ? (
-              <div className="py-12 px-4 text-center flex flex-col items-center gap-3 border border-[var(--border)] bg-[var(--surface-2)]">
-                <div className="text-[13px] text-[var(--text-2)]">{meta.emptyHint}</div>
-                <Button size="sm" variant="outline" onClick={resetFilters}>
-                  重置筛选
-                </Button>
-              </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3">
-                  {items.map(it => (
-                    <MediaCard
-                      key={`${it.source}-${it.tmdb_id || it.bgm_id}`}
-                      item={it}
-                      subscribed={isItemSubscribed(it)}
-                      onSelect={picked => {
-                        setDetailPackMode(false);
-                        setSelectedItem(picked);
+
+              {/* Filter Bar for BOTH 分类筛选 AND 排行榜 (with sort swapped to period in ranking) */}
+              {!isSeasonalView && !committedQuery && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {mediaType === 'anime' ? (
+                      <>
+                        <Dropdown
+                          size="sm"
+                          active={Boolean(animeKind)}
+                          options={(filtersMeta?.kinds || [{ id: '', name: '全部形态' }]).map(k => ({
+                            value: k.id,
+                            label: k.name,
+                          }))}
+                          value={animeKind}
+                          onChange={v => {
+                            setAnimeKind(v);
+                            setPage(1);
+                          }}
+                        />
+                        <Dropdown
+                          size="sm"
+                          active={Boolean(tag)}
+                          options={(filtersMeta?.tags || [{ id: '', name: '全部标签' }]).map(t => ({
+                            value: t.id,
+                            label: t.name,
+                          }))}
+                          value={tag}
+                          onChange={v => {
+                            setTag(v);
+                            setPage(1);
+                          }}
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <Dropdown
+                          size="sm"
+                          active={Boolean(genre)}
+                          options={(filtersMeta?.genres || [{ id: '', name: '全部类型' }]).map(g => ({
+                            value: g.id,
+                            label: g.name,
+                          }))}
+                          value={genre}
+                          onChange={v => {
+                            setGenre(v);
+                            setPage(1);
+                          }}
+                        />
+                        <Dropdown
+                          size="sm"
+                          active={Boolean(region)}
+                          options={(filtersMeta?.regions || [{ id: '', name: '全部地区' }]).map(r => ({
+                            value: r.id,
+                            label: r.name,
+                          }))}
+                          value={region}
+                          onChange={v => {
+                            setRegion(v);
+                            setPage(1);
+                          }}
+                        />
+                        <Dropdown
+                          size="sm"
+                          active={Boolean(minRating)}
+                          options={MIN_RATINGS}
+                          value={minRating}
+                          onChange={v => {
+                            setMinRating(v);
+                            setPage(1);
+                          }}
+                        />
+                      </>
+                    )}
+
+                    <Dropdown
+                      size="sm"
+                      active={Boolean(year)}
+                      options={yearOptions}
+                      value={year}
+                      onChange={v => {
+                        setYear(v);
+                        setPage(1);
                       }}
                     />
-                  ))}
-                </div>
 
-                {/* Pagination */}
-                <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={page <= 1}
-                    onClick={() => {
-                      setPage(p => Math.max(1, p - 1));
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                  >
-                    ← 上一页
-                  </Button>
-                  <span className="ef-mono text-[11.5px] font-bold text-[var(--text-2)]">
-                    PAGE {page} / {totalPages}
+                    {/* In Discover: Sort Dropdown (includes 近期上映). In Ranking: Time Period Dropdown */}
+                    {chart === 'ranking' ? (
+                      <Dropdown
+                        size="sm"
+                        active
+                        options={periodOptions}
+                        value={period}
+                        onChange={v => {
+                          setPeriod(v);
+                          setPage(1);
+                        }}
+                      />
+                    ) : (
+                      <Dropdown
+                        size="sm"
+                        options={(filtersMeta?.sorts || []).map(s => ({ value: s.id, label: s.name }))}
+                        value={sortBy}
+                        onChange={v => {
+                          setSortBy(v);
+                          setPage(1);
+                        }}
+                      />
+                    )}
+
+                    <Button size="sm" variant="outline" onClick={resetFilters}>
+                      重置筛选
+                    </Button>
+                  </div>
+
+                  {/* Right-flush descriptive label */}
+                  <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-auto text-right">
+                    {chart === 'ranking' ? 'PERIOD // 榜单周期与分类' : 'FILTER // 分类筛选条件'}
                   </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={page >= totalPages}
-                    onClick={() => {
-                      setPage(p => Math.min(totalPages, p + 1));
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                  >
-                    下一页 →
+                </div>
+              )}
+
+              {/* Seasonal Anime weekday selector bar (controls left, label flush right) */}
+              {isSeasonalView && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[1, 2, 3, 4, 5, 6, 7].map(wd => {
+                      const grp = calendar.find(g => g.weekday_id === wd);
+                      const cnt = grp?.items.length ?? 0;
+                      const active = selectedWeekday === wd;
+                      const isToday = wd === todayWeekday;
+                      return (
+                        <button
+                          key={wd}
+                          type="button"
+                          onClick={() => setSelectedWeekday(wd)}
+                          className={chipCls(active)}
+                        >
+                          <span>{WEEKDAY_SHORT[wd]}</span>
+                          {isToday && (
+                            <span
+                              className={`ef-mono text-[9.5px] px-1 py-[0.5px] font-extrabold ${
+                                active ? 'bg-black/20 text-[var(--accent-ui-ink)]' : 'bg-[var(--ok)] text-[#181a1f]'
+                              }`}
+                            >
+                              今日
+                            </span>
+                          )}
+                          {cnt > 0 && <span className="ef-mono text-[10px] opacity-80">{cnt}</span>}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedWeekday(0)}
+                      className={chipCls(selectedWeekday === 0)}
+                    >
+                      <span>全周</span>
+                      {calTotal > 0 && <span className="ef-mono text-[10px] opacity-80">{calTotal}</span>}
+                    </button>
+                  </div>
+
+                  <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-auto text-right">
+                    AIR DAY // 当季放送日
+                  </span>
+                </div>
+              )}
+
+              {/* Content Area (Anti-shake: keep grid mounted while reloading) */}
+              {isSeasonalView ? (
+                calLoading && visibleCalendarGroups.length === 0 ? (
+                  <div className="min-h-[380px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
+                    正在拉取当季新番表与官方海报...
+                  </div>
+                ) : visibleCalendarGroups.length === 0 ? (
+                  <div className="min-h-[260px] grid place-items-center text-[13px] text-[var(--text-3)]">
+                    当日暂无新番放送数据。
+                  </div>
+                ) : (
+                  <div className={`flex flex-col gap-5 transition-opacity duration-150 ${calLoading ? 'opacity-55 pointer-events-none' : ''}`}>
+                    {visibleCalendarGroups.map(day => (
+                      <div key={day.weekday_id} className="flex flex-col gap-2.5">
+                        {selectedWeekday === 0 && (
+                          <div className="flex items-center justify-between border-b border-[var(--border-strong)] pb-1.5">
+                            <span className="text-[14px] font-extrabold text-[var(--text)]">
+                              {day.weekday_cn}
+                              <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-2 uppercase">
+                                {day.weekday_en}
+                              </span>
+                            </span>
+                            <span className="ef-mono text-[11px] text-[var(--ok)] font-bold">
+                              {day.items.length} 部
+                            </span>
+                          </div>
+                        )}
+                        <div className="cm-poster-grid">
+                          {day.items.map(it => (
+                            <MediaCard
+                              key={`cal-${day.weekday_id}-${it.bgm_id}`}
+                              item={it}
+                              subscribed={isItemSubscribed(it)}
+                              onSelect={picked => setSelectedItem(picked)}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : loading && items.length === 0 ? (
+                <div className="min-h-[420px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
+                  正在加载影视目录...
+                </div>
+              ) : loadErr ? (
+                <div className="min-h-[260px] py-10 px-4 text-center flex flex-col items-center justify-center gap-3 border border-[var(--border)] bg-[var(--surface-2)]">
+                  <div className="ef-telemetry err max-w-[520px]">{loadErr}</div>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="accent" onClick={onGoSettings}>
+                      前往系统设置
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => void loadDiscover()}>
+                      ↻ 重试加载
+                    </Button>
+                  </div>
+                </div>
+              ) : items.length === 0 ? (
+                <div className="min-h-[260px] py-12 px-4 text-center flex flex-col items-center justify-center gap-3 border border-[var(--border)] bg-[var(--surface-2)]">
+                  <div className="text-[13px] text-[var(--text-2)]">{meta.emptyHint}</div>
+                  <Button size="sm" variant="outline" onClick={resetFilters}>
+                    重置筛选
                   </Button>
                 </div>
-              </>
-            )}
-          </div>
-        </Panel>
+              ) : (
+                <>
+                  <div className={`cm-poster-grid transition-opacity duration-150 ${loading ? 'opacity-55 pointer-events-none' : ''}`}>
+                    {items.map(it => (
+                      <MediaCard
+                        key={`${it.source}-${it.tmdb_id || it.bgm_id}`}
+                        item={it}
+                        subscribed={isItemSubscribed(it)}
+                        onSelect={picked => setSelectedItem(picked)}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Pagination */}
+                  <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={page <= 1}
+                      onClick={() => {
+                        setPage(p => Math.max(1, p - 1));
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                    >
+                      ← 上一页
+                    </Button>
+                    <span className="ef-mono text-[11.5px] font-bold text-[var(--text-2)]">
+                      PAGE {page} / {totalPages}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={page >= totalPages}
+                      onClick={() => {
+                        setPage(p => Math.min(totalPages, p + 1));
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                    >
+                      下一页 →
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          </Panel>
+        </div>
       )}
 
       {/* SubView 2: Subscriptions & Stalled Monitor */}
       {subTab === 'subs' && mediaType !== 'movie' && (
-        <SubscriptionsPanel
-          mediaType={mediaType}
-          refreshSignal={taskRefresh}
-          onChanged={() => setTaskRefresh(n => n + 1)}
-          onOpenPackDownload={it => {
-            setDetailPackMode(true);
-            setSelectedItem(it);
-          }}
-        />
+        <div className="cm-anim-view">
+          <SubscriptionsPanel
+            mediaType={mediaType}
+            refreshSignal={taskRefresh}
+            onChanged={() => setTaskRefresh(n => n + 1)}
+            onOpenPackDownload={it => setSelectedItem(it)}
+          />
+        </div>
       )}
 
       {/* SubView 3: Bound Download & Organize Tasks */}
       {subTab === 'tasks' && (
-        <TaskPanel
-          mediaType={mediaType}
-          refreshSignal={taskRefresh}
-          onChanged={() => setTaskRefresh(n => n + 1)}
-        />
+        <div className="cm-anim-view">
+          <TaskPanel
+            mediaType={mediaType}
+            refreshSignal={taskRefresh}
+            onChanged={() => setTaskRefresh(n => n + 1)}
+          />
+        </div>
       )}
 
       <MediaDetailModal
         open={Boolean(selectedItem)}
         item={selectedItem}
-        initialPackMode={detailPackMode}
-        onClose={() => {
-          setSelectedItem(null);
-          setDetailPackMode(false);
-        }}
+        existingSubs={subsList}
+        onClose={() => setSelectedItem(null)}
         onTaskCreated={() => {
           setTaskRefresh(n => n + 1);
           setSubTab('tasks');
         }}
-        onSubscribe={
-          mediaType !== 'movie'
-            ? it => {
-                setSelectedItem(null);
-                setSubSeedItem(it);
-              }
-            : undefined
-        }
+        onSubscribed={() => {
+          setTaskRefresh(n => n + 1);
+        }}
       />
-
-      {mediaType !== 'movie' && (
-        <SubscriptionModal
-          open={Boolean(subSeedItem) || manualSubOpen}
-          mediaType={mediaType}
-          editing={null}
-          seedMedia={subSeedItem}
-          onClose={() => {
-            setSubSeedItem(null);
-            setManualSubOpen(false);
-          }}
-          onSaved={() => {
-            setTaskRefresh(n => n + 1);
-            setSubTab('subs');
-          }}
-        />
-      )}
     </section>
   );
 }

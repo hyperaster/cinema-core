@@ -85,6 +85,9 @@ class TorrentResult:
     resolution: str = ""
     codec: str = ""
     is_pack: bool = False
+    season: int | None = None
+    episode: int | None = None
+    is_ova: bool = False
     score: int = 0
 
     def to_dict(self) -> dict[str, Any]:

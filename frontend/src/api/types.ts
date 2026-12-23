@@ -1,6 +1,7 @@
 export type MediaType = 'movie' | 'tv' | 'anime';
 export type AnimeKind = 'tv' | 'movie' | 'ova';
 export type IndexerAdapter = 'rss' | 'torznab' | 'yaml';
+export type DownloaderType = 'qbittorrent' | 'transmission' | 'aria2' | 'deluge';
 
 export interface UserInfo {
   id: number;
@@ -68,7 +69,31 @@ export interface TorrentResult {
   resolution: string;
   codec: string;
   is_pack: boolean;
+  season?: number | null;
+  episode?: number | null;
+  is_ova?: boolean;
   score: number;
+}
+
+export interface SubgroupTorrentGroup {
+  subgroup: string;
+  label: string;
+  is_named: boolean;
+  count: number;
+  episode_count: number;
+  pack_count: number;
+  max_seeders: number;
+  resolutions: string[];
+  indexers: string[];
+  items: TorrentResult[];
+}
+
+export interface SmartSearchResponse {
+  results: TorrentResult[];
+  groups: SubgroupTorrentGroup[];
+  stats: IndexerSearchStat[];
+  queries: string[];
+  message: string;
 }
 
 export interface IndexerSearchStat {
@@ -212,6 +237,7 @@ export interface SettingsData {
   bgm_token: string;
   bgm_token_set?: boolean;
   bgm_use_proxy: boolean;
+  downloader_type: DownloaderType;
   qb_url: string;
   qb_username: string;
   qb_password: string;

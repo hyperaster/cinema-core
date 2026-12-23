@@ -1,0 +1,42 @@
+/* CINEMA HUB Domain Styles (Builds directly on shared endfield.css) */
+
+/* Prevent horizontal window jiggle/shake when scrollbar appears, disappears, or modals lock scroll */
+html {
+  scrollbar-gutter: stable;
+}
+
+/* Fixed poster card grid: ~2x '分类发现' chip width (196px), never stretches with wide viewports */
+.cm-poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 196px);
+  justify-content: start;
+  gap: 14px;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .cm-poster-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+
+/* Uniform 48px Panel header bar across all views (0, 1, or 2 headRight buttons) */
+.cm-panel > div:first-child {
+  min-height: 48px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.cm-panel > div:first-child button {
+  height: 28px;
+  padding-top: 0;
+  padding-bottom: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Unified smooth sub-view fade matching Endfield motion language */
+.cm-anim-view {
+  animation: efFadeIn 0.16s ease;
+}

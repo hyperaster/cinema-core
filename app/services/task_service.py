@@ -10,7 +10,8 @@ from typing import Any
 from app.core.http_client import http_request
 from app.core.notify import send_ntfy
 from app.db import DataStore
-from app.downloader.qbittorrent import DownloaderError, QBittorrentClient, map_remote_path_to_local
+from app.downloader.base import BaseDownloader, DownloaderError, map_remote_path_to_local
+from app.downloader.factory import create_downloader
 from app.organizer.engine import OrganizerEngine
 from app.organizer.templates import sanitize_segment
 
@@ -22,13 +23,8 @@ class TaskService:
         self.store = store
         self.organizer = OrganizerEngine(store)
 
-    def _qb(self) -> QBittorrentClient:
-        st = self.store.get_settings()
-        return QBittorrentClient(
-            base_url=str(st.get("qb_url") or ""),
-            username=str(st.get("qb_username") or ""),
-            password=str(st.get("qb_password") or ""),
-        )
+    def _qb(self) -> BaseDownloader:
+        return create_downloader(self.store.get_settings())
 
     def test_qb(self) -> dict[str, Any]:
         return self._qb().test()
@@ -74,13 +70,15 @@ class TaskService:
             except Exception:
                 torrent_bytes = None
 
-        qb.add_torrent(
+        added_ref = qb.add_torrent(
             urls="" if torrent_bytes else source_link,
             torrent_bytes=torrent_bytes,
             save_path=remote_save_path,
             category=str(st.get("qb_category") or "cinema-hub"),
             tags=tag,
         )
+        if not info_hash and added_ref and added_ref.lower() not in ("ok.", "ok"):
+            info_hash = added_ref.strip().lower()
 
         task = self.store.create_task(
             {
@@ -150,7 +148,7 @@ class TaskService:
                     save_path=local_path,
                 )
 
-                is_done = float(tor.get("progress") or 0.0) >= 0.9999 or state in (
+                is_done = bool(tor.get("done")) or float(tor.get("progress") or 0.0) >= 0.9999 or state in (
                     "uploading", "stalledUP", "pausedUP", "stoppedUP", "queuedUP", "forcedUP", "checkingUP"
                 )
                 if is_done:

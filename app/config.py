@@ -22,7 +22,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tmdb_use_proxy": True,
     "bgm_token": "",
     "bgm_use_proxy": True,
-    # Downloader (qBittorrent)
+    # Downloader (qbittorrent | transmission | aria2 | deluge)
+    "downloader_type": "qbittorrent",
     "qb_url": "",
     "qb_username": "",
     "qb_password": "",
