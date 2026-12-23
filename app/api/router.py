@@ -19,6 +19,7 @@ from app.auth import AuthService
 from app.core.thumb_cache import PosterThumbCache
 from app.db import DataStore
 from app.indexers.registry import IndexerRegistry
+from app.mediaserver.emby import MediaServerClient
 from app.services.discover_service import DiscoverService
 from app.services.sub_service import SubscriptionService
 from app.services.task_service import TaskService
@@ -43,8 +44,9 @@ class AppContext:
         self.thumbs = PosterThumbCache(data_dir)
         self.indexers = IndexerRegistry(self.store)
         self.discover = DiscoverService(self.store)
+        self.media_server = MediaServerClient(self.store)
         self.tasks = TaskService(self.store)
-        self.subs = SubscriptionService(self.store, self.indexers, self.tasks)
+        self.subs = SubscriptionService(self.store, self.indexers, self.tasks, self.discover, self.media_server)
 
 
 def make_handler(ctx: AppContext):
@@ -145,7 +147,7 @@ def make_handler(ctx: AppContext):
                         return
 
                     if path.startswith("/api/settings") or path.startswith("/api/system/"):
-                        st, obj = handle_system(method, path, body, ctx.store, ctx.discover, ctx.tasks)
+                        st, obj = handle_system(method, path, body, ctx.store, ctx.discover, ctx.tasks, ctx.media_server)
                         self._send_json(st, obj)
                         return
 

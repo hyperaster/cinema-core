@@ -1,26 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import { cinemaApi, posterProxyUrl } from '../../api/client';
-import type { MediaItem, SubscriptionItem } from '../../api/types';
+import type { MediaType, SubscriptionItem } from '../../api/types';
 import { Button, OptionGroup, Panel, Switch, useDialog, useToast } from '../endfield';
 import { SubscriptionModal } from './SubscriptionModal';
 
 interface SubscriptionsPanelProps {
-  mediaType: 'tv' | 'anime';
+  mediaType: MediaType;
   refreshSignal: number;
   onChanged: () => void;
-  onOpenPackDownload: (item: MediaItem) => void;
 }
 
 const STATUS_FILTERS = [
   { value: '', label: '全部' },
-  { value: 'ongoing', label: '连载中' },
+  { value: 'ongoing', label: '追踪中' },
   { value: 'completed', label: '已完结' },
   { value: 'paused', label: '已暂停' },
   { value: 'stalled', label: '疑似停更' },
 ];
 
 const KIND_FILTERS = [
-  { value: '', label: '全部形态' },
+  { value: '', label: '全部类型' },
   { value: 'tv', label: 'TV' },
   { value: 'movie', label: '剧场版' },
   { value: 'ova', label: 'OVA' },
@@ -33,7 +32,7 @@ const KIND_TEXT: Record<string, string> = {
 };
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
-  ongoing: { label: '连载中', cls: 'text-[var(--ok)] border-[var(--ok)]' },
+  ongoing: { label: '追踪中', cls: 'text-[var(--ok)] border-[var(--ok)]' },
   completed: { label: '已完结', cls: 'text-[var(--text-2)] border-[var(--border-strong)]' },
   paused: { label: '已暂停', cls: 'text-[var(--text-3)] border-[var(--border)]' },
 };
@@ -42,7 +41,6 @@ export function SubscriptionsPanel({
   mediaType,
   refreshSignal,
   onChanged,
-  onOpenPackDownload,
 }: SubscriptionsPanelProps) {
   const { toast } = useToast();
   const { confirm } = useDialog();
@@ -52,15 +50,15 @@ export function SubscriptionsPanel({
   const [statusFilter, setStatusFilter] = useState('');
   const [kindFilter, setKindFilter] = useState('');
   const [loading, setLoading] = useState(true);
-  const [checkingId, setCheckingId] = useState(0);
   const [checkingAll, setCheckingAll] = useState(false);
+  const [syncingLib, setSyncingLib] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SubscriptionItem | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const res = await cinemaApi.listSubscriptions({ media_type: mediaType });
+      const res = await cinemaApi.listSubscriptions({ media_type: mediaType, include_library: true });
       setAllItems(res.items);
       setStalledDays(res.stalled_days);
     } catch (e) {
@@ -96,17 +94,21 @@ export function SubscriptionsPanel({
     }
   };
 
-  const handleCheckOne = async (sub: SubscriptionItem) => {
-    setCheckingId(sub.id);
+  const handleSyncLibrary = async () => {
+    setSyncingLib(true);
     try {
-      const res = await cinemaApi.checkSubscription(sub.id);
-      toast(`「${sub.title}」巡检完成：候选 ${res.candidates} 条，新推送 ${res.dispatched} 集`);
+      const res = await cinemaApi.syncLibrarySubscriptions(mediaType);
+      if (!res.media_server_configured) {
+        toast(`已补全 ${res.resolved_totals} 条总集数（尚未在系统设置中配置 EMBY / JELLYFIN）`);
+      } else {
+        toast(`已核查 ${res.checked} 项订阅：库内已收录 ${res.in_library} 项，同步进度 ${res.updated} 项`);
+      }
       await load();
       onChanged();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
-      setCheckingId(0);
+      setSyncingLib(false);
     }
   };
 
@@ -114,7 +116,7 @@ export function SubscriptionsPanel({
     setCheckingAll(true);
     try {
       const res = await cinemaApi.checkAllSubscriptions(mediaType);
-      toast(`巡检 ${res.checked} 部活跃订阅，推送 ${res.dispatched} 集新资源`);
+      toast(`巡检 ${res.checked} 项活跃订阅，推送 ${res.dispatched} 个新资源`);
       await load();
       onChanged();
     } catch (e) {
@@ -127,7 +129,7 @@ export function SubscriptionsPanel({
   const handleDelete = async (sub: SubscriptionItem) => {
     const ok = await confirm({
       title: '删除订阅',
-      message: `确认删除「${sub.title}」的追更订阅？已入库的本地媒体文件不受影响。`,
+      message: `确认删除「${sub.title}」的订阅记录？已入库的本地媒体文件不受影响。`,
       confirmLabel: '确认删除',
       danger: true,
     });
@@ -142,50 +144,35 @@ export function SubscriptionsPanel({
     }
   };
 
-  const openPack = (sub: SubscriptionItem) => {
-    onOpenPackDownload({
-      source: sub.bgm_id ? 'bangumi' : 'tmdb',
-      media_type: sub.media_type,
-      anime_kind: sub.anime_kind,
-      tmdb_id: sub.tmdb_id,
-      bgm_id: sub.bgm_id,
-      title: sub.title,
-      original_title: sub.original_title,
-      year: sub.year,
-      release_date: '',
-      rating: 0,
-      overview: '',
-      poster_url: sub.poster_url,
-      seasons: [
-        {
-          season_number: sub.season || 1,
-          name: `第 ${sub.season || 1} 季`,
-          episode_count: sub.total_episodes || 0,
-          air_date: '',
-        },
-      ],
-    });
-  };
+  const activeFilters =
+    mediaType === 'movie'
+      ? STATUS_FILTERS.filter(f => f.value !== 'stalled')
+      : STATUS_FILTERS;
 
   return (
     <div className="flex flex-col gap-4">
       <Panel
         className="cm-panel"
         idx="01"
-        title={mediaType === 'anime' ? 'WATCHLIST // 我的追番与停更监控' : 'WATCHLIST // 我的剧集订阅与停更监控'}
-        tag={stalledCount > 0 ? `疑似停更 ${stalledCount}` : `${allItems.length} SUBS`}
-        tagTone={stalledCount > 0 ? 'warn' : ''}
+        title="WATCHLIST // 我的订阅与库内状态"
+        tag={stalledCount > 0 && mediaType !== 'movie' ? `疑似停更 ${stalledCount}` : `${allItems.length} SUBS`}
+        tagTone={stalledCount > 0 && mediaType !== 'movie' ? 'warn' : ''}
         headRight={
-          <Button size="sm" variant="topbar" disabled={checkingAll} onClick={() => void handleCheckAll()}>
-            {checkingAll ? '巡检中...' : '↻ 立即巡检'}
-          </Button>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Button size="sm" variant="topbar" disabled={syncingLib} onClick={() => void handleSyncLibrary()}>
+              {syncingLib ? '同步中...' : '↻ 同步库进度'}
+            </Button>
+            <Button size="sm" variant="topbar" disabled={checkingAll} onClick={() => void handleCheckAll()}>
+              {checkingAll ? '检查中...' : '↻ 检查更新'}
+            </Button>
+          </div>
         }
       >
         <div className="flex flex-col gap-3.5">
           {/* Filters */}
           <div className="flex items-center justify-between gap-2.5 flex-wrap">
             <OptionGroup
-              options={STATUS_FILTERS.map(f => ({
+              options={activeFilters.map(f => ({
                 value: f.value,
                 label: f.value === 'stalled' && stalledCount > 0 ? `${f.label} (${stalledCount})` : f.label,
               }))}
@@ -198,12 +185,14 @@ export function SubscriptionsPanel({
           </div>
 
           {loading ? (
-            <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载订阅列表...</div>
+            <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载订阅列表与媒体库状态...</div>
           ) : allItems.length === 0 ? (
             <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--border)]">
               <div className="text-[14px] font-extrabold text-[var(--text)]">尚无订阅记录</div>
               <p className="m-0 max-w-[500px] text-[12.5px] text-[var(--text-2)]">
-                可前往「分类发现」点选任意作品检索资源，并在对应字幕组右侧开启追更订阅。
+                {mediaType === 'movie'
+                  ? '可前往「分类发现」点选任意已上映但暂无资源的电影，点击「+ 订阅出源」自动监控高清资源并发送通知。'
+                  : '可前往「分类发现」点选任意作品检索资源，并在对应字幕组右侧开启订阅。'}
               </p>
             </div>
           ) : filtered.length === 0 ? (
@@ -224,15 +213,17 @@ export function SubscriptionsPanel({
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
               {filtered.map(sub => {
                 const stMeta = STATUS_BADGE[sub.status] || STATUS_BADGE.ongoing;
+                const lib = sub.library_status;
+                const displayCur = Math.max(sub.current_episode, lib?.episode_count ?? 0);
                 const pct =
                   sub.total_episodes > 0
-                    ? Math.min(100, Math.round((sub.current_episode / sub.total_episodes) * 100))
+                    ? Math.min(100, Math.round((displayCur / sub.total_episodes) * 100))
                     : 0;
                 return (
                   <div
                     key={sub.id}
                     className={`ef-chamfer-card p-3 bg-[var(--surface-2)] border flex gap-3 min-w-0 ${
-                      sub.is_stalled ? 'border-[var(--warn)]' : 'border-[var(--border)]'
+                      sub.is_stalled && mediaType !== 'movie' ? 'border-[var(--warn)]' : 'border-[var(--border)]'
                     }`}
                   >
                     <div className="w-[74px] shrink-0 aspect-[2/3] bg-[var(--surface-3)] border border-[var(--border)] overflow-hidden self-start">
@@ -245,7 +236,7 @@ export function SubscriptionsPanel({
                         />
                       ) : (
                         <div className="w-full h-full grid place-items-center ef-mono text-[10px] text-[var(--text-3)]">
-                          S{String(sub.season).padStart(2, '0')}
+                          {mediaType === 'movie' ? sub.year || 'FILM' : `S${String(sub.season).padStart(2, '0')}`}
                         </div>
                       )}
                     </div>
@@ -265,7 +256,20 @@ export function SubscriptionsPanel({
 
                       <div className="flex items-center gap-1.5 flex-wrap ef-mono text-[10.5px]">
                         <span className={`px-1.5 py-0.5 border font-bold ${stMeta.cls}`}>{stMeta.label}</span>
-                        {sub.is_stalled && (
+                        {lib?.configured && lib.summary && (
+                          <span
+                            className={`px-1.5 py-0.5 border font-bold ${
+                              lib.complete
+                                ? 'bg-[var(--ok-bg)] text-[var(--ok)] border-[var(--ok)]/50'
+                                : lib.in_library
+                                  ? 'bg-[var(--warn-bg)] text-[var(--warn)] border-[var(--warn)]/50'
+                                  : 'bg-[var(--surface)] text-[var(--text-3)] border-[var(--border)]'
+                            }`}
+                          >
+                            {lib.summary}
+                          </span>
+                        )}
+                        {sub.is_stalled && mediaType !== 'movie' && (
                           <span className="px-1.5 py-0.5 bg-[var(--warn)] text-[#181a1f] font-extrabold">
                             疑似停更 {sub.days_since_update} 天 (阈值 {stalledDays}D)
                           </span>
@@ -275,9 +279,11 @@ export function SubscriptionsPanel({
                             {KIND_TEXT[sub.anime_kind]}
                           </span>
                         )}
-                        <span className="px-1.5 py-0.5 bg-[var(--surface)] text-[var(--text-2)] border border-[var(--border)]">
-                          S{String(sub.season).padStart(2, '0')}
-                        </span>
+                        {mediaType !== 'movie' && (
+                          <span className="px-1.5 py-0.5 bg-[var(--surface)] text-[var(--text-2)] border border-[var(--border)]">
+                            S{String(sub.season).padStart(2, '0')}
+                          </span>
+                        )}
                         {sub.subgroup && (
                           <span className="px-1.5 py-0.5 bg-[var(--surface)] text-[var(--text-2)] border border-[var(--border)]">
                             {sub.subgroup}
@@ -290,27 +296,18 @@ export function SubscriptionsPanel({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <div className="flex-1 h-1.5 bg-[var(--surface-3)] overflow-hidden">
-                          <div className="h-full bg-[var(--ok)] transition-all" style={{ width: `${pct}%` }} />
+                      {mediaType !== 'movie' && (
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 h-1.5 bg-[var(--surface-3)] overflow-hidden">
+                            <div className="h-full bg-[var(--ok)] transition-all" style={{ width: `${pct}%` }} />
+                          </div>
+                          <span className="ef-mono text-[11px] font-bold text-[var(--text-2)] tabular-nums shrink-0">
+                            {sub.total_episodes > 0 ? `${displayCur} / ${sub.total_episodes} 集` : `已收 ${displayCur} 集`}
+                          </span>
                         </div>
-                        <span className="ef-mono text-[11px] font-bold text-[var(--text-2)] tabular-nums shrink-0">
-                          {sub.current_episode} / {sub.total_episodes || '?'} 集
-                        </span>
-                      </div>
+                      )}
 
                       <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={checkingId === sub.id}
-                          onClick={() => void handleCheckOne(sub)}
-                        >
-                          {checkingId === sub.id ? '检查中...' : '▶ 检查更新'}
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => openPack(sub)}>
-                          整季下载
-                        </Button>
                         <Button
                           size="sm"
                           variant="outline"

@@ -88,37 +88,55 @@ def http_request(
         req_headers.setdefault("Content-Type", "application/json; charset=utf-8")
 
     req = urllib.request.Request(url, data=body_bytes, headers=req_headers, method=method.upper())
-    opener = build_opener(proxy_url)
+    max_attempts = 2 if method.upper() in ("GET", "HEAD") else 2
+    per_try_timeout = min(int(timeout or 15), 14) if max_attempts > 1 else int(timeout or 15)
 
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            raw = resp.read()
-            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            enc = resp_headers.get("content-encoding", "").lower()
-            if enc == "gzip":
-                raw = gzip.decompress(raw)
-            elif enc == "deflate":
-                try:
-                    raw = zlib.decompress(raw)
-                except zlib.error:
-                    raw = zlib.decompress(raw, -zlib.MAX_WBITS)
-            return HttpResponse(
-                status=int(getattr(resp, "status", 200)),
-                headers=resp_headers,
-                body=raw,
-                url=resp.geturl(),
-            )
-    except urllib.error.HTTPError as e:
-        err_body = b""
+    last_err: Exception | None = None
+    for attempt in range(max_attempts):
+        opener = build_opener(proxy_url)
         try:
-            err_body = e.read()[:300]
-        except Exception:
-            pass
-        snippet = err_body.decode("utf-8", errors="replace").strip()
-        raise HttpError(f"HTTP {e.code}: {e.reason}" + (f" ({snippet[:120]})" if snippet else ""), status=int(e.code))
-    except urllib.error.URLError as e:
-        raise HttpError(f"网络请求失败: {e.reason}")
-    except TimeoutError:
-        raise HttpError(f"请求超时 ({timeout}s)")
-    except Exception as e:
-        raise HttpError(f"请求异常: {e}")
+            with opener.open(req, timeout=per_try_timeout) as resp:
+                raw = resp.read()
+                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                enc = resp_headers.get("content-encoding", "").lower()
+                if enc == "gzip":
+                    raw = gzip.decompress(raw)
+                elif enc == "deflate":
+                    try:
+                        raw = zlib.decompress(raw)
+                    except zlib.error:
+                        raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+                return HttpResponse(
+                    status=int(getattr(resp, "status", 200)),
+                    headers=resp_headers,
+                    body=raw,
+                    url=resp.geturl(),
+                )
+        except urllib.error.HTTPError as e:
+            err_body = b""
+            try:
+                err_body = e.read()[:300]
+            except Exception:
+                pass
+            snippet = err_body.decode("utf-8", errors="replace").strip()
+            # Retry once on transient gateway/5xx errors
+            if e.code in (502, 503, 504) and attempt + 1 < max_attempts:
+                last_err = HttpError(f"HTTP {e.code}: {e.reason}", status=int(e.code))
+                continue
+            raise HttpError(f"HTTP {e.code}: {e.reason}" + (f" ({snippet[:120]})" if snippet else ""), status=int(e.code))
+        except urllib.error.URLError as e:
+            last_err = HttpError(f"网络请求失败: {e.reason}")
+            if attempt + 1 < max_attempts:
+                continue
+            raise last_err
+        except TimeoutError:
+            last_err = HttpError(f"请求超时 ({per_try_timeout}s)")
+            if attempt + 1 < max_attempts:
+                continue
+            raise last_err
+        except Exception as e:
+            last_err = HttpError(f"请求异常: {e}")
+            if attempt + 1 < max_attempts:
+                continue
+            raise last_err
+    raise last_err or HttpError("请求失败")

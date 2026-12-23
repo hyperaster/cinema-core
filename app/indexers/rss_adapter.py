@@ -82,7 +82,10 @@ class RssIndexer(BaseIndexer):
                     elif href:
                         download_url = href
                     if child.attrib.get("length"):
-                        size_bytes = max(size_bytes, parse_size_bytes(child.attrib["length"]))
+                        parsed_len = parse_size_bytes(child.attrib["length"])
+                        # Ignore bogus placeholder enclosure lengths (e.g. DMHY length="1")
+                        if parsed_len >= 1024:
+                            size_bytes = max(size_bytes, parsed_len)
                 elif lname == "link":
                     href = (child.attrib.get("href") or (child.text or "")).strip()
                     rel = (child.attrib.get("rel") or "").lower()
@@ -106,7 +109,13 @@ class RssIndexer(BaseIndexer):
                 elif lname == "leechers" and child.text:
                     leechers = parse_int(child.text)
                 elif lname == "size" and child.text:
-                    size_bytes = max(size_bytes, parse_size_bytes(child.text))
+                    parsed_sz = parse_size_bytes(child.text)
+                    if parsed_sz >= 1024:
+                        size_bytes = max(size_bytes, parsed_sz)
+                elif lname == "description" and child.text and size_bytes < 1024:
+                    parsed_desc_sz = parse_size_bytes(child.text)
+                    if parsed_desc_sz >= 1024 * 1024:
+                        size_bytes = parsed_desc_sz
                 elif lname == "infohash" and child.text:
                     info_hash = child.text.strip().lower()
                 elif lname == "attr":

@@ -27,11 +27,18 @@ def handle_subscriptions(
             anime_kind=(query.get("anime_kind") or "").strip().lower(),
             stalled_days=stalled_days,
         )
+        if query.get("include_library") == "1":
+            subs.attach_library_status(items, force=False)
         return 200, {"items": items, "stalled_days": stalled_days}
 
     if method == "POST" and path == "/api/subscriptions":
-        created = store.create_subscription(body)
+        created = subs.create_with_enrichment(body)
         return 200, {"item": created}
+
+    if method == "POST" and path == "/api/subscriptions/sync-library":
+        mt = str(body.get("media_type") or "").strip().lower()
+        res = subs.sync_library_progress(media_type=mt)
+        return 200, res
 
     if method == "POST" and path == "/api/subscriptions/check-all":
         mt = str(body.get("media_type") or "").strip().lower()

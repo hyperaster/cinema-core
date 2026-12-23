@@ -7,6 +7,8 @@ import shutil
 from typing import Any
 
 from app.db import DataStore
+from app.indexers.matcher import enrich_result
+from app.indexers.base import TorrentResult
 from app.organizer.parser import extract_season_episode, scan_media_source
 from app.organizer.templates import render_target_path
 
@@ -60,6 +62,10 @@ class OrganizerEngine:
         overwrite = bool(settings.get("organize_overwrite", False))
         keep_subs = bool(settings.get("organize_keep_subtitles", True))
         min_mb = int(settings.get("organize_min_video_mb") or 40)
+        parsed_meta = enrich_result(TorrentResult(title=str(task.get("torrent_name") or "")))
+        t_res = parsed_meta.resolution
+        t_codec = parsed_meta.codec
+        t_sg = parsed_meta.subgroup
 
         videos, subtitles = scan_media_source(
             source_path,
@@ -83,6 +89,9 @@ class OrganizerEngine:
                 original_title=task.get("original_title") or "",
                 year=task.get("year") or "",
                 ext=main_video.ext,
+                resolution=t_res,
+                codec=t_codec,
+                subgroup=t_sg,
                 tmdb_id=task.get("tmdb_id") or "",
                 bgm_id=task.get("bgm_id") or "",
             )
@@ -102,6 +111,9 @@ class OrganizerEngine:
                     year=task.get("year") or "",
                     ext=sub.ext,
                     lang=lang,
+                    resolution=t_res,
+                    codec=t_codec,
+                    subgroup=t_sg,
                     tmdb_id=task.get("tmdb_id") or "",
                     bgm_id=task.get("bgm_id") or "",
                 )
@@ -142,6 +154,9 @@ class OrganizerEngine:
                     season=s_num,
                     episode=ep_num,
                     ext=vid.ext,
+                    resolution=t_res,
+                    codec=t_codec,
+                    subgroup=t_sg,
                     tmdb_id=task.get("tmdb_id") or "",
                     bgm_id=task.get("bgm_id") or "",
                 )
@@ -183,6 +198,9 @@ class OrganizerEngine:
                     episode=ep_num,
                     ext=sub.ext,
                     lang=sub.lang_tag,
+                    resolution=t_res,
+                    codec=t_codec,
+                    subgroup=t_sg,
                     tmdb_id=task.get("tmdb_id") or "",
                     bgm_id=task.get("bgm_id") or "",
                 )

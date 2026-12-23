@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cinemaApi } from '../api/client';
-import type { DownloaderType, SettingsData } from '../api/types';
+import type { DownloaderType, MediaServerType, SettingsData } from '../api/types';
 import {
   Button,
   Field,
@@ -21,7 +21,7 @@ interface SettingsPageProps {
   onDirtyChange: (dirty: boolean) => void;
 }
 
-type SectionKey = 'downloader' | 'proxy' | 'metadata' | 'policy' | 'organizer' | 'ntfy';
+type SectionKey = 'downloader' | 'proxy' | 'metadata' | 'policy' | 'organizer' | 'media_server' | 'ntfy';
 type TemplateKey = 'tpl_movie' | 'tpl_series' | 'tpl_ova';
 
 const DOWNLOADER_OPTIONS: Array<{ value: DownloaderType; label: string }> = [
@@ -29,6 +29,11 @@ const DOWNLOADER_OPTIONS: Array<{ value: DownloaderType; label: string }> = [
   { value: 'transmission', label: 'TRANSMISSION' },
   { value: 'aria2', label: 'ARIA2' },
   { value: 'deluge', label: 'DELUGE' },
+];
+
+const MEDIA_SERVER_OPTIONS: Array<{ value: MediaServerType; label: string }> = [
+  { value: 'emby', label: 'EMBY' },
+  { value: 'jellyfin', label: 'JELLYFIN' },
 ];
 
 const TEMPLATE_VARIABLES: Array<{
@@ -41,13 +46,18 @@ const TEMPLATE_VARIABLES: Array<{
   { token: '{year}', label: '发行年份', desc: '4 位发行或首播年份', sample: '2023', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{title}', label: '中文标题', desc: 'TMDB / BANGUMI 中文片名', sample: '葬送的芙莉莲', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{original_title}', label: '原始片名', desc: '作品原语言官方标题（日/英/中）', sample: '葬送のフリーレン', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{season:02d}', label: '两位季号', desc: '补零两位季号（推荐）', sample: '01', scopes: ['tpl_series', 'tpl_ova'] },
-  { token: '{episode:02d}', label: '两位集号', desc: '补零两位集号（推荐）', sample: '12', scopes: ['tpl_series', 'tpl_ova'] },
+  { token: '{season_episode}', label: '标准季集号', desc: '合并格式 S01E12（快捷推荐）', sample: 'S01E12', scopes: ['tpl_series', 'tpl_ova'] },
+  { token: '{season:02d}', label: '两位季号', desc: '补零两位季号', sample: '01', scopes: ['tpl_series', 'tpl_ova'] },
+  { token: '{episode:02d}', label: '两位集号', desc: '补零两位集号', sample: '12', scopes: ['tpl_series', 'tpl_ova'] },
   { token: '{season}', label: '季号数字', desc: '不补零季号整数', sample: '1', scopes: ['tpl_series', 'tpl_ova'] },
   { token: '{episode}', label: '集号数字', desc: '不补零集号整数', sample: '12', scopes: ['tpl_series', 'tpl_ova'] },
+  { token: '{resolution}', label: '视频分辨率', desc: '自动识别清晰度标识', sample: '2160P / 1080P', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
+  { token: '{codec}', label: '视频编码', desc: '自动识别编码格式', sample: 'HEVC / AV1 / H264', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
+  { token: '{subgroup}', label: '字幕组 / 发布组', desc: '来源字幕组或压制组名称', sample: 'ANi / LoliHouse', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{ext}', label: '完整扩展名', desc: '含字幕语言后缀的文件扩展名', sample: 'mkv / sc.ass', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{tmdb_id}', label: 'TMDB ID', desc: 'TMDB 媒体条目数字编号', sample: '157336', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{bgm_id}', label: 'BANGUMI ID', desc: 'BANGUMI 番剧条目数字编号', sample: '400602', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
+  { token: '{imdb_id}', label: 'IMDB ID', desc: 'IMDB 影片条目编号（若可用）', sample: 'tt0816692', scopes: ['tpl_movie', 'tpl_series'] },
 ];
 
 const TEMPLATE_TITLE_MAP: Record<TemplateKey, string> = {
@@ -68,7 +78,6 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
   const [savingSection, setSavingSection] = useState<SectionKey | ''>('');
   const [testing, setTesting] = useState<string>('');
 
-  // Variable picker modal target
   const [varPickerTarget, setVarPickerTarget] = useState<TemplateKey | null>(null);
   const tplRefs = useRef<Record<TemplateKey, HTMLInputElement | null>>({
     tpl_movie: null,
@@ -142,6 +151,15 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
     );
   }, [form, saved]);
 
+  const dirtyMediaServer = useMemo(() => {
+    if (!form || !saved) return false;
+    return (
+      form.media_server_type !== saved.media_server_type ||
+      form.media_server_url !== saved.media_server_url ||
+      form.media_server_api_key !== ''
+    );
+  }, [form, saved]);
+
   const dirtyNtfy = useMemo(() => {
     if (!form || !saved) return false;
     return (
@@ -153,7 +171,13 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
   }, [form, saved]);
 
   const anyDirty =
-    dirtyDownloader || dirtyProxy || dirtyMetadata || dirtyPolicy || dirtyOrganizer || dirtyNtfy;
+    dirtyDownloader ||
+    dirtyProxy ||
+    dirtyMetadata ||
+    dirtyPolicy ||
+    dirtyOrganizer ||
+    dirtyMediaServer ||
+    dirtyNtfy;
 
   useEffect(() => {
     onDirtyChange(anyDirty);
@@ -224,6 +248,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
         merged.qb_password_set = nextSaved.qb_password_set;
         merged.tmdb_api_key_set = nextSaved.tmdb_api_key_set;
         merged.bgm_token_set = nextSaved.bgm_token_set;
+        merged.media_server_api_key_set = nextSaved.media_server_api_key_set;
         merged.ntfy_token_set = nextSaved.ntfy_token_set;
         return merged;
       });
@@ -240,7 +265,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
     }
   };
 
-  const runTest = async (kind: 'qb' | 'tmdb' | 'bgm' | 'ntfy') => {
+  const runTest = async (kind: 'qb' | 'tmdb' | 'bgm' | 'media_server' | 'ntfy') => {
     setTesting(kind);
     try {
       const fn =
@@ -250,7 +275,9 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
             ? cinemaApi.testTmdb
             : kind === 'bgm'
               ? cinemaApi.testBgm
-              : cinemaApi.testNtfy;
+              : kind === 'media_server'
+                ? cinemaApi.testMediaServer
+                : cinemaApi.testNtfy;
       const res = await fn();
       toast(res.message);
     } catch (e) {
@@ -280,13 +307,14 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
 
   const dlType = form.downloader_type || 'qbittorrent';
   const dlLabel = DOWNLOADER_OPTIONS.find(d => d.value === dlType)?.label || 'QBITTORRENT';
+  const msType = form.media_server_type || 'emby';
 
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
         kicker="CHANNEL 05 // SETTINGS"
         title="SETTINGS // 系统设置"
-        desc="分板块管理下载器接入、网络代理、元数据接口、停更过滤策略、命名模板与 NTFY 推送通知。"
+        desc="分板块管理下载器接入、网络代理、元数据接口、停更过滤策略、命名模板、媒体服务器与 NTFY 通知。"
         actions={
           <Button size="sm" variant="danger" onClick={() => void handleLogoutClick()}>
             退出当前登录
@@ -296,14 +324,13 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard label="DOWNLOADER // 下载器" value={dlLabel} sub={form.qb_url ? '已配置服务地址' : '尚未配置地址'} />
-        <KpiCard label="PROXY // 网络代理" value={form.proxy_enabled ? 'ENABLED' : 'DIRECT'} sub="外网索引与元数据路由" accentGreen />
-        <KpiCard label="TMDB // 影视元数据" value={form.tmdb_api_key_set ? 'READY' : 'UNSET'} sub="电影与剧集分类榜单" />
+        <KpiCard label="MEDIA SERVER // 媒体库" value={form.media_server_url && form.media_server_api_key_set ? msType.toUpperCase() : 'UNSET'} sub="EMBY / JELLYFIN 库内核查" accentGreen />
+        <KpiCard label="PROXY // 网络代理" value={form.proxy_enabled ? 'ENABLED' : 'DIRECT'} sub="外网索引与元数据路由" />
         <KpiCard label="NOTIFY // 推送通知" value={form.ntfy_enabled ? 'ENABLED' : 'OFF'} sub="NTFY 精简卡片通知" accentGreen />
       </div>
 
-      {/* Row 1: 01 Downloader + 02 Proxy (Separated & Side-by-Side on Desktop) */}
+      {/* Row 1: 01 Downloader + 02 Proxy */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-        {/* 01 // Downloader */}
         <Panel
           className="cm-panel"
           idx="01"
@@ -411,7 +438,6 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
           </div>
         </Panel>
 
-        {/* 02 // Network Proxy (Dedicated Independent Panel) */}
         <Panel
           className="cm-panel"
           idx="02"
@@ -488,9 +514,8 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
         </Panel>
       </div>
 
-      {/* Row 2: 03 Metadata + 04 Policy (Side-by-Side on Desktop) */}
+      {/* Row 2: 03 Metadata + 04 Policy */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
-        {/* 03 // Metadata Providers */}
         <Panel
           className="cm-panel"
           idx="03"
@@ -549,7 +574,6 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
           </div>
         </Panel>
 
-        {/* 04 // Policy */}
         <Panel
           className="cm-panel"
           idx="04"
@@ -604,7 +628,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
         </Panel>
       </div>
 
-      {/* Row 3: 05 Unified Library Dirs & 3 Naming Templates with Variable Picker */}
+      {/* Row 3: 05 Unified Library Dirs & 3 Naming Templates */}
       <Panel
         className="cm-panel"
         idx="05"
@@ -665,7 +689,6 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
             />
           </div>
 
-          {/* 3 Naming Templates with inline Variable Picker Button on the right */}
           <div className="flex flex-col gap-3.5 pt-2 border-t border-[var(--border)]">
             {(
               [
@@ -713,7 +736,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
                     onClick={() => setVarPickerTarget(item.key)}
                     className="shrink-0"
                   >
-                    {'{ } 变量说明'}
+                    选择变量
                   </Button>
                 </div>
                 <div className="text-[11.5px] text-[var(--text-3)]">{item.hint}</div>
@@ -759,36 +782,100 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
         </div>
       </Panel>
 
-      {/* Row 4: 06 NTFY Push Notification */}
-      <Panel
-        className="cm-panel"
-        idx="06"
-        title="NTFY // 通知推送设置"
-        tag={dirtyNtfy ? 'UNSAVED' : form.ntfy_enabled ? 'ENABLED' : 'OFF'}
-        tagTone={dirtyNtfy ? 'warn' : form.ntfy_enabled ? 'ok' : ''}
-      >
-        <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+      {/* Row 4: 06 Media Server (Emby/Jellyfin) + 07 NTFY Push */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+        <Panel
+          className="cm-panel"
+          idx="06"
+          title="MEDIA SERVER // 媒体库接口"
+          tag={dirtyMediaServer ? 'UNSAVED' : form.media_server_url ? msType.toUpperCase() : 'UNSET'}
+          tagTone={dirtyMediaServer ? 'warn' : form.media_server_url ? 'ok' : ''}
+          headRight={
+            <Button size="sm" variant="topbar" disabled={testing === 'media_server'} onClick={() => void runTest('media_server')}>
+              {testing === 'media_server' ? '检测中...' : '▶ 测试连接'}
+            </Button>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[12.5px] font-bold text-[var(--text)]">SERVER TYPE // 服务器类型</span>
+              <OptionGroup
+                options={MEDIA_SERVER_OPTIONS}
+                value={msType}
+                onChange={v => patch('media_server_type', v as MediaServerType)}
+              />
+            </div>
+
+            <Field
+              label="SERVER URL // 服务地址"
+              value={form.media_server_url}
+              onChange={e => patch('media_server_url', e.target.value)}
+              hint="填写 EMBY 或 JELLYFIN 内网地址，用于实时检测库内影片与剧集集数是否齐全。"
+            />
+            <Field
+              label="API KEY // 接口密钥"
+              passwordToggle
+              value={form.media_server_api_key}
+              onChange={e => patch('media_server_api_key', e.target.value)}
+              hint={form.media_server_api_key_set ? '当前已保存 API KEY，留空则保持不变。' : '在媒体服务器后台「高级 → API 密钥」生成。'}
+            />
+
+            <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
+              <span className={`ef-mono text-[11px] font-bold ${dirtyMediaServer ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
+                {dirtyMediaServer ? '存在未保存的媒体库接口改动。' : '媒体库接口配置已同步。'}
+              </span>
+              <Button
+                size="sm"
+                variant="accent"
+                disabled={savingSection === 'media_server' || !dirtyMediaServer}
+                onClick={() =>
+                  void saveSection(
+                    'media_server',
+                    {
+                      media_server_type: form.media_server_type,
+                      media_server_url: form.media_server_url,
+                      media_server_api_key: form.media_server_api_key,
+                    },
+                    '媒体库接口配置已保存',
+                  )
+                }
+              >
+                {savingSection === 'media_server' ? '保存中...' : '保存'}
+              </Button>
+            </div>
+          </div>
+        </Panel>
+
+        <Panel
+          className="cm-panel"
+          idx="07"
+          title="NTFY // 通知推送设置"
+          tag={dirtyNtfy ? 'UNSAVED' : form.ntfy_enabled ? 'ENABLED' : 'OFF'}
+          tagTone={dirtyNtfy ? 'warn' : form.ntfy_enabled ? 'ok' : ''}
+        >
+          <div className="flex flex-col gap-3">
             <PrefRow
               title="启用 NTFY 推送通知"
               desc={
                 <>
-                  <div>开启：完成入库迁移或触发异常时推送精简通知卡片。</div>
+                  <div>开启：电影出源、订阅命中与入库完成时推送精简通知卡片。</div>
                   <div>关闭：静默运行不发送外部通知。</div>
                 </>
               }
               control={<Switch checked={form.ntfy_enabled} onCheckedChange={v => patch('ntfy_enabled', v)} />}
             />
-            <Field
-              label="NTFY URL // 通知服务地址"
-              value={form.ntfy_url}
-              onChange={e => patch('ntfy_url', e.target.value)}
-            />
-            <Field
-              label="NTFY TOPIC // 推送话题名"
-              value={form.ntfy_topic}
-              onChange={e => patch('ntfy_topic', e.target.value)}
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field
+                label="NTFY URL // 通知服务地址"
+                value={form.ntfy_url}
+                onChange={e => patch('ntfy_url', e.target.value)}
+              />
+              <Field
+                label="NTFY TOPIC // 推送话题名"
+                value={form.ntfy_topic}
+                onChange={e => patch('ntfy_topic', e.target.value)}
+              />
+            </div>
             <Field
               label="NTFY TOKEN // 访问令牌（可选）"
               passwordToggle
@@ -796,39 +883,39 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
               onChange={e => patch('ntfy_token', e.target.value)}
               hint={form.ntfy_token_set ? '当前已保存令牌，留空则保持不变。' : '公开话题可留空。'}
             />
-          </div>
 
-          <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-            <span className={`ef-mono text-[11px] font-bold ${dirtyNtfy ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-              {dirtyNtfy ? '存在未保存的通知推送配置改动。' : '通知推送配置已同步。'}
-            </span>
-            <div className="flex items-center gap-2">
-              <Button size="sm" variant="outline" disabled={testing === 'ntfy'} onClick={() => void runTest('ntfy')}>
-                {testing === 'ntfy' ? '发送中...' : '发送测试通知'}
-              </Button>
-              <Button
-                size="sm"
-                variant="accent"
-                disabled={savingSection === 'ntfy' || !dirtyNtfy}
-                onClick={() =>
-                  void saveSection(
-                    'ntfy',
-                    {
-                      ntfy_enabled: form.ntfy_enabled,
-                      ntfy_url: form.ntfy_url,
-                      ntfy_topic: form.ntfy_topic,
-                      ntfy_token: form.ntfy_token,
-                    },
-                    'NTFY 通知推送配置已保存',
-                  )
-                }
-              >
-                {savingSection === 'ntfy' ? '保存中...' : '保存'}
-              </Button>
+            <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
+              <span className={`ef-mono text-[11px] font-bold ${dirtyNtfy ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
+                {dirtyNtfy ? '存在未保存的通知推送配置改动。' : '通知推送配置已同步。'}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="outline" disabled={testing === 'ntfy'} onClick={() => void runTest('ntfy')}>
+                  {testing === 'ntfy' ? '发送中...' : '发送测试通知'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="accent"
+                  disabled={savingSection === 'ntfy' || !dirtyNtfy}
+                  onClick={() =>
+                    void saveSection(
+                      'ntfy',
+                      {
+                        ntfy_enabled: form.ntfy_enabled,
+                        ntfy_url: form.ntfy_url,
+                        ntfy_topic: form.ntfy_topic,
+                        ntfy_token: form.ntfy_token,
+                      },
+                      'NTFY 通知推送配置已保存',
+                    )
+                  }
+                >
+                  {savingSection === 'ntfy' ? '保存中...' : '保存'}
+                </Button>
+              </div>
             </div>
           </div>
-        </div>
-      </Panel>
+        </Panel>
+      </div>
 
       {/* Template Variables Picker Modal */}
       <Modal
@@ -838,11 +925,11 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
         kicker="CLICK TO INSERT INTO TEMPLATE"
         size="md"
       >
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2.5">
           <div className="text-[12px] text-[var(--text-2)]">
             点击任意变量卡片即可将其直接插入当前命名模板输入框。
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[420px] overflow-y-auto pr-1">
             {TEMPLATE_VARIABLES.filter(v => !varPickerTarget || v.scopes.includes(varPickerTarget)).map(v => (
               <button
                 key={v.token}

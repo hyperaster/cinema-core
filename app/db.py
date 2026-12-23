@@ -722,17 +722,21 @@ class DataStore:
 
     def create_subscription(self, payload: dict[str, Any]) -> dict[str, Any]:
         media_type = str(payload.get("media_type") or "").strip().lower()
-        if media_type not in ("tv", "anime"):
-            raise ValueError("仅电视剧与动画片支持订阅功能")
+        if media_type not in ("movie", "tv", "anime"):
+            raise ValueError("不支持的订阅媒体类型")
         title = str(payload.get("title") or "").strip()
         if not title:
             raise ValueError("订阅作品标题不能为空")
         anime_kind = str(payload.get("anime_kind") or ("tv" if media_type == "anime" else "")).strip().lower()
         if media_type == "anime" and anime_kind not in ("tv", "movie", "ova"):
             anime_kind = "tv"
+        if media_type == "movie":
+            anime_kind = ""
         status = str(payload.get("status") or "ongoing").strip().lower()
         if status not in ("ongoing", "completed", "paused"):
             status = "ongoing"
+        total_eps = 1 if media_type == "movie" else max(0, int(payload.get("total_episodes", 0)))
+        season_num = 0 if media_type == "movie" else max(0, int(payload.get("season", 1)))
         now = _now()
         with self._conn() as con:
             cur = con.execute(
@@ -751,8 +755,8 @@ class DataStore:
                     str(payload.get("original_title") or title).strip(),
                     str(payload.get("year") or "").strip(),
                     str(payload.get("poster_url") or "").strip(),
-                    max(0, int(payload.get("season", 1))),
-                    max(0, int(payload.get("total_episodes", 0))),
+                    season_num,
+                    total_eps,
                     max(0, int(payload.get("current_episode", 0))),
                     int(payload.get("episode_offset", 0)),
                     status,

@@ -236,7 +236,7 @@ class IndexerRegistry:
             t0 = time.monotonic()
             try:
                 adapter = build_adapter(cfg, proxy_url=proxy_url)
-                items = adapter.search(q, media_type=mt, limit=35)
+                items = adapter.search(q, media_type=mt, limit=80)
                 ms = int((time.monotonic() - t0) * 1000)
                 self.store.update_indexer_health(cfg["id"], "ok", ms, "")
                 return (
@@ -273,6 +273,17 @@ class IndexerRegistry:
                 stats_map[st["indexer_id"]] = st
                 raw_results.extend(items)
 
+        # Ani-RSS style Mikan Bangumi subgroup discovery for complete anime episode lists & exact RSS links
+        mikan_subgroup_rss: dict[str, str] = {}
+        if mt == "anime" and any("mikan" in f"{c.get('base_url','')} {c.get('rss_url','')}".lower() for c in targets):
+            try:
+                mikan_items, mikan_subgroup_rss = self._fetch_mikan_bangumi_complete(
+                    base_cn or t_cn, proxy_url=proxy_url
+                )
+                raw_results.extend(mikan_items)
+            except Exception:
+                pass
+
         # Filter obvious false positives by requiring token match against title or original_title
         def _tokens(s: str) -> list[str]:
             toks = re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]{2,}|[A-Za-z0-9]{3,}", s.lower())
@@ -283,7 +294,7 @@ class IndexerRegistry:
         filtered_raw: list[TorrentResult] = []
         for r in raw_results:
             rt = (r.title or "").lower()
-            if ref_tokens:
+            if ref_tokens and r.indexer_name != "Mikan 番剧页":
                 if not any(tok in rt for tok in ref_tokens):
                     continue
             filtered_raw.append(r)
@@ -296,17 +307,19 @@ class IndexerRegistry:
             default_season=s_num,
         )
 
-        # For TV/Anime (non-movie), prioritize season-matched items when explicit season is parsed
-        if mt in ("tv", "anime") and anime_kind != "movie":
-            season_filtered = [
-                r for r in ranked
-                if r.season is None or r.season == s_num or (anime_kind == "ova" and r.is_ova)
-            ]
+        # Keep season-matched items when explicit season is parsed (preserve absolute-numbered anime episodes too)
+        if mt == "tv":
+            season_filtered = [r for r in ranked if r.season is None or r.season == s_num]
             if season_filtered:
                 ranked = season_filtered
 
         res_dicts = [r.to_dict() for r in ranked]
         groups = group_results_by_subgroup(res_dicts)
+        if mikan_subgroup_rss:
+            for g in groups:
+                sg_l = str(g.get("subgroup") or "").strip().lower()
+                if sg_l and sg_l in mikan_subgroup_rss:
+                    g["rss_url"] = mikan_subgroup_rss[sg_l]
         return {
             "results": res_dicts,
             "groups": groups,
@@ -314,3 +327,77 @@ class IndexerRegistry:
             "queries": queries,
             "message": "",
         }
+
+    @staticmethod
+    def _fetch_mikan_bangumi_complete(query: str, *, proxy_url: str = "") -> tuple[list[TorrentResult], dict[str, str]]:
+        """Ani-RSS inspired Mikan Bangumi lookup: finds exact bangumiId, subgroup RSS links & full episode table."""
+        import urllib.parse
+        from lxml import html as lxml_html
+        from app.core.http_client import http_request
+        from app.indexers.base import parse_size_bytes
+
+        q = (query or "").strip()
+        if not q:
+            return [], {}
+        mikan_base = "https://mikanani.me"
+        search_url = f"{mikan_base}/Home/Search?searchstr={urllib.parse.quote(q)}"
+        resp = http_request(search_url, proxy_url=proxy_url, timeout=10)
+        doc = lxml_html.fromstring(resp.text())
+        # First matching Bangumi link on Mikan search page
+        bangumi_links = doc.xpath("//a[contains(@href, '/Home/Bangumi/')]/@href")
+        if not bangumi_links:
+            return [], {}
+        bgm_href = bangumi_links[0]
+        bgm_id_m = re.search(r"/Home/Bangumi/(\d+)", bgm_href)
+        if not bgm_id_m:
+            return [], {}
+        mikan_bid = bgm_id_m.group(1)
+
+        page_resp = http_request(f"{mikan_base}/Home/Bangumi/{mikan_bid}", proxy_url=proxy_url, timeout=10)
+        pdoc = lxml_html.fromstring(page_resp.text())
+
+        subgroup_rss: dict[str, str] = {}
+        items: list[TorrentResult] = []
+        # Each subgroup section has <div class="subgroup-text" id="sgid"> followed by <table class="table table-striped tbl-border fadeIn">
+        sg_headers = pdoc.xpath("//div[contains(@class, 'subgroup-text')]")
+        for hdr in sg_headers:
+            sg_id = str(hdr.attrib.get("id") or "").strip()
+            a_texts = [t.strip() for t in hdr.xpath("./a[1]//text()") if t.strip()]
+            sg_name = a_texts[0] if a_texts else ""
+            if not sg_name:
+                raw_txts = [t.strip() for t in hdr.xpath(".//text()") if t.strip() and t.strip() not in ("订阅", "RSS")]
+                sg_name = raw_txts[0] if raw_txts else ""
+            rss_hrefs = hdr.xpath(".//a[contains(@href, '/RSS/Bangumi')]/@href")
+            if sg_name and rss_hrefs:
+                subgroup_rss[sg_name.lower()] = urllib.parse.urljoin(mikan_base, rss_hrefs[0])
+
+            # Following sibling table rows
+            tables = hdr.xpath("following-sibling::table[1]")
+            if not tables:
+                continue
+            for tr in tables[0].xpath(".//tbody/tr"):
+                tds = tr.xpath("./td")
+                if len(tds) < 3:
+                    continue
+                magnet_a = tr.xpath(".//a[contains(@class, 'js-magnet')]/@data-clipboard-text")
+                torrent_a = tr.xpath(".//a[contains(@href, '/Download/')]/@href")
+                title_a = tr.xpath(".//a[contains(@class, 'magnet-link-wrap')]/text()")
+                title = (title_a[0] if title_a else "".join(tds[0].itertext())).strip()
+                if not title:
+                    continue
+                size_txt = "".join(tds[1].itertext()).strip() if len(tds) > 1 else ""
+                dl_url = urllib.parse.urljoin(mikan_base, torrent_a[0]) if torrent_a else ""
+                mag_url = magnet_a[0].strip() if magnet_a else ""
+                items.append(
+                    TorrentResult(
+                        title=title,
+                        download_url=dl_url,
+                        magnet_url=mag_url,
+                        size_bytes=parse_size_bytes(size_txt),
+                        indexer_id=0,
+                        indexer_name="Mikan 番剧页",
+                        category="anime",
+                        subgroup=sg_name,
+                    )
+                )
+        return items, subgroup_rss

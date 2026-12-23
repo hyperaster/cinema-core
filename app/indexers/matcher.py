@@ -9,9 +9,9 @@ from app.indexers.base import TorrentResult
 from app.organizer.parser import extract_season_episode
 
 _RES_PATTERNS = [
-    (re.compile(r"\b(2160p|4K|UHD)\b", re.I), "2160P"),
-    (re.compile(r"\b(1080p|1080i|FHD)\b", re.I), "1080P"),
-    (re.compile(r"\b(720p|HD)\b", re.I), "720P"),
+    (re.compile(r"\b(2160p|4K|UHD|3840[x×]2160)\b", re.I), "2160P"),
+    (re.compile(r"\b(1080p|1080i|FHD|1920[x×]1080)\b", re.I), "1080P"),
+    (re.compile(r"\b(720p|HD|1280[x×]720)\b", re.I), "720P"),
     (re.compile(r"\b(480p|SD)\b", re.I), "480P"),
 ]
 _CODEC_PATTERNS = [
@@ -156,10 +156,12 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
 
     groups: list[dict[str, Any]] = []
     for key, b in buckets.items():
-        # Deduplicate repeated episode mirrors/variants inside the same subgroup (keep highest-scored per episode)
+        # Deduplicate repeated episode mirrors/variants inside the same subgroup, merging best size/res/seeders
         items_raw = b["items"]
         items_raw.sort(
             key=lambda x: (
+                1 if int(x.get("size_bytes") or 0) >= 1024 * 1024 else 0,
+                1 if x.get("resolution") else 0,
                 int(x.get("score") or 0),
                 1 if any(k in str(x.get("title") or "").lower() for k in ("chs", "sc", "简", "zh-hans")) else 0,
                 int(x.get("seeders") or 0),
@@ -168,7 +170,7 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
             reverse=True,
         )
         deduped: list[dict[str, Any]] = []
-        seen_eps: set[tuple[bool, int]] = set()
+        ep_kept: dict[tuple[bool, int], dict[str, Any]] = {}
         pack_kept = 0
         other_kept = 0
         for it in items_raw:
@@ -181,9 +183,18 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
                 deduped.append(it)
             elif isinstance(ep, int) and ep > 0:
                 ep_key = (bool(it.get("is_ova")), ep)
-                if ep_key in seen_eps:
+                existing = ep_kept.get(ep_key)
+                if existing is not None:
+                    # Merge missing real size/resolution/codec from duplicate mirrors so UI stays complete & uniform
+                    if int(existing.get("size_bytes") or 0) < 1024 * 1024 and int(it.get("size_bytes") or 0) >= 1024 * 1024:
+                        existing["size_bytes"] = it["size_bytes"]
+                    if not existing.get("resolution") and it.get("resolution"):
+                        existing["resolution"] = it["resolution"]
+                    if not existing.get("codec") and it.get("codec"):
+                        existing["codec"] = it["codec"]
+                    existing["seeders"] = max(int(existing.get("seeders") or 0), int(it.get("seeders") or 0))
                     continue
-                seen_eps.add(ep_key)
+                ep_kept[ep_key] = it
                 deduped.append(it)
             else:
                 if other_kept >= 4:
@@ -191,7 +202,6 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
                 other_kept += 1
                 deduped.append(it)
 
-        # Sort cleanly: individual episodes ascending, then packs
         deduped.sort(
             key=lambda x: (
                 0 if (isinstance(x.get("episode"), int) and x["episode"] > 0 and not x.get("is_pack")) else 1,
@@ -210,6 +220,7 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
             "max_seeders": b["max_seeders"],
             "resolutions": sorted(b["resolutions"], reverse=True),
             "indexers": sorted(b["indexers"]),
+            "rss_url": "",
             "items": deduped,
         })
 

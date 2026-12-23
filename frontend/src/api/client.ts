@@ -104,6 +104,8 @@ export const cinemaApi = {
   testQb: () => request<{ ok: boolean; message: string }>('/api/settings/test-qb', { method: 'POST' }),
   testTmdb: () => request<{ ok: boolean; message: string }>('/api/settings/test-tmdb', { method: 'POST' }),
   testBgm: () => request<{ ok: boolean; message: string }>('/api/settings/test-bgm', { method: 'POST' }),
+  testMediaServer: () =>
+    request<{ ok: boolean; message: string }>('/api/settings/test-media-server', { method: 'POST' }),
   testNtfy: () => request<{ ok: boolean; message: string }>('/api/settings/test-ntfy', { method: 'POST' }),
 
   // Indexers
@@ -193,16 +195,22 @@ export const cinemaApi = {
     request<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
 
   // Subscriptions
-  listSubscriptions: (params: { media_type?: string; status?: string; anime_kind?: string } = {}) => {
+  listSubscriptions: (params: { media_type?: string; status?: string; anime_kind?: string; include_library?: boolean } = {}) => {
     const qs = new URLSearchParams();
-    for (const [k, v] of Object.entries(params)) {
-      if (v) qs.set(k, v);
-    }
+    if (params.media_type) qs.set('media_type', params.media_type);
+    if (params.status) qs.set('status', params.status);
+    if (params.anime_kind) qs.set('anime_kind', params.anime_kind);
+    if (params.include_library) qs.set('include_library', '1');
     const q = qs.toString();
     return request<{ items: SubscriptionItem[]; stalled_days: number }>(
       `/api/subscriptions${q ? `?${q}` : ''}`,
     );
   },
+  syncLibrarySubscriptions: (mediaType?: string) =>
+    request<{ checked: number; updated: number; resolved_totals: number; in_library: number; media_server_configured: boolean }>(
+      '/api/subscriptions/sync-library',
+      { method: 'POST', body: JSON.stringify({ media_type: mediaType || '' }) },
+    ),
   createSubscription: (payload: SubscriptionPayload) =>
     request<{ item: SubscriptionItem }>('/api/subscriptions', {
       method: 'POST',

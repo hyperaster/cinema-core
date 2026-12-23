@@ -2,7 +2,9 @@
 """Unified discovery, period rankings, seasonal calendar with official posters, and detail service."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+import time
 from typing import Any
 
 from app.db import DataStore
@@ -120,8 +122,26 @@ class DiscoverService:
             return item
         return self.tmdb.get_detail("movie" if mt == "movie" else "tv", item_id)
 
-    def _enrich_items_with_official_posters(self, items: list[dict[str, Any]]) -> None:
+    def _enrich_items_with_official_posters(self, items: list[dict[str, Any]], *, time_budget_sec: float = 3.5) -> None:
         if not items or not self.tmdb.is_configured():
+            return
+
+        # Apply already-cached TMDB posters instantaneously first
+        uncached: list[dict[str, Any]] = []
+        for it in items:
+            bid = str(it.get("bgm_id") or "")
+            if not bid:
+                continue
+            cached = self.store.cache_get(f"tmdb_bgm_poster_v1_{bid}")
+            if isinstance(cached, dict):
+                if cached.get("poster_url"):
+                    it["poster_url"] = cached["poster_url"]
+                if cached.get("tmdb_id") and not it.get("tmdb_id"):
+                    it["tmdb_id"] = cached["tmdb_id"]
+            else:
+                uncached.append(it)
+
+        if not uncached:
             return
 
         def _work(it: dict[str, Any]) -> None:
@@ -142,19 +162,38 @@ class DiscoverService:
             except Exception:
                 pass
 
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            list(pool.map(_work, items))
+        # Fetch within strict time budget so requests never stall/timeout; warm leftovers in background
+        deadline = time.monotonic() + time_budget_sec
+        pool = ThreadPoolExecutor(max_workers=6)
+        futs = [pool.submit(_work, it) for it in uncached]
+        try:
+            for fut in as_completed(futs, timeout=max(0.5, deadline - time.monotonic())):
+                try:
+                    fut.result()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        finally:
+            pool.shutdown(wait=False)
+
+    def get_seasonal_total(self) -> int:
+        """Fast cached count of current seasonal anime for instant KPI display."""
+        try:
+            groups = self.bgm.get_calendar()
+            return sum(len(g.get("items") or []) for g in groups)
+        except Exception:
+            return 0
 
     def get_anime_calendar(self, weekday: int | None = None) -> list[dict[str, Any]]:
         groups = self.bgm.get_calendar()
         if not groups:
             return groups
-        # Enrich the targeted weekday (or all groups if requested) with official TMDB vertical posters
         targets: list[dict[str, Any]] = []
         for g in groups:
             if weekday and g.get("weekday_id") != weekday:
                 continue
             targets.extend(g.get("items") or [])
         if targets:
-            self._enrich_items_with_official_posters(targets)
+            self._enrich_items_with_official_posters(targets, time_budget_sec=3.5)
         return groups

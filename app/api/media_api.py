@@ -27,6 +27,8 @@ def handle_media(
             return 400, {"error": "不支持的媒体频道"}
         st = store.get_settings()
         summary = store.get_media_kpi_summary(mt, stalled_days=int(st.get("stalled_days") or 14))
+        if mt == "anime":
+            summary["seasonal_total"] = discover.get_seasonal_total()
         return 200, {"summary": summary}
 
     if len(parts) == 4 and parts[:2] == ["api", "media"] and parts[3] == "discover" and method == "GET":

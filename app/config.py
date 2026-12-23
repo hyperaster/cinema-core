@@ -46,6 +46,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "sub_poll_minutes": 30,
     "stalled_days": 14,
     "global_exclude_keywords": ["720p", "720P", "CAM", "TS", "HC", "TC"],
+    # Media Server (Emby / Jellyfin) for library presence & episode completeness checks
+    "media_server_type": "emby",  # emby | jellyfin
+    "media_server_url": "",
+    "media_server_api_key": "",
     # Notification (NTFY)
     "ntfy_enabled": False,
     "ntfy_url": "",
@@ -57,6 +61,7 @@ SECRET_SETTING_KEYS = frozenset({
     "tmdb_api_key",
     "bgm_token",
     "qb_password",
+    "media_server_api_key",
     "ntfy_token",
 })
 

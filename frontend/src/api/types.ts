@@ -2,6 +2,7 @@ export type MediaType = 'movie' | 'tv' | 'anime';
 export type AnimeKind = 'tv' | 'movie' | 'ova';
 export type IndexerAdapter = 'rss' | 'torznab' | 'yaml';
 export type DownloaderType = 'qbittorrent' | 'transmission' | 'aria2' | 'deluge';
+export type MediaServerType = 'emby' | 'jellyfin';
 
 export interface UserInfo {
   id: number;
@@ -85,6 +86,7 @@ export interface SubgroupTorrentGroup {
   max_seeders: number;
   resolutions: string[];
   indexers: string[];
+  rss_url?: string;
   items: TorrentResult[];
 }
 
@@ -179,6 +181,7 @@ export interface MediaKpiSummary {
   sub_active: number;
   sub_completed: number;
   sub_stalled: number;
+  seasonal_total?: number;
   anime_kinds: { tv: number; movie: number; ova: number };
 }
 
@@ -258,6 +261,10 @@ export interface SettingsData {
   sub_poll_minutes: number;
   stalled_days: number;
   global_exclude_keywords: string[];
+  media_server_type: MediaServerType;
+  media_server_url: string;
+  media_server_api_key: string;
+  media_server_api_key_set?: boolean;
   ntfy_enabled: boolean;
   ntfy_url: string;
   ntfy_topic: string;
@@ -278,9 +285,20 @@ export interface SystemStatus {
 
 export type SubscriptionStatus = 'ongoing' | 'completed' | 'paused';
 
+export interface SubscriptionLibraryStatus {
+  configured: boolean;
+  in_library: boolean;
+  complete: boolean;
+  item_id?: string;
+  episode_count: number;
+  episodes: number[];
+  missing: number[];
+  summary: string;
+}
+
 export interface SubscriptionItem {
   id: number;
-  media_type: 'tv' | 'anime';
+  media_type: MediaType;
   anime_kind: '' | AnimeKind;
   tmdb_id: string;
   bgm_id: string;
@@ -303,12 +321,13 @@ export interface SubscriptionItem {
   last_checked_at: number;
   is_stalled: boolean;
   days_since_update: number;
+  library_status?: SubscriptionLibraryStatus;
   created_at: number;
   updated_at: number;
 }
 
 export interface SubscriptionPayload {
-  media_type: 'tv' | 'anime';
+  media_type: MediaType;
   anime_kind?: '' | AnimeKind;
   tmdb_id?: string;
   bgm_id?: string;

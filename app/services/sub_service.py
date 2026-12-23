@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Unified subscription polling engine for TV series and Anime (RSS + routed indexers)."""
+"""Unified subscription polling, Movie release monitoring, Emby/Jellyfin library sync, and episode count resolver."""
 from __future__ import annotations
 
 import re
@@ -12,7 +12,9 @@ from app.indexers.base import TorrentResult
 from app.indexers.matcher import filter_and_sort_results
 from app.indexers.registry import IndexerRegistry
 from app.indexers.rss_adapter import RssIndexer
+from app.mediaserver.emby import MediaServerClient
 from app.organizer.parser import extract_season_episode
+from app.services.discover_service import DiscoverService
 from app.services.task_service import TaskService
 
 
@@ -31,16 +33,154 @@ def _matches_rules(text: str, patterns: list[str], *, require_all: bool = False)
 
 
 class SubscriptionService:
-    def __init__(self, store: DataStore, indexers: IndexerRegistry, tasks: TaskService):
+    def __init__(
+        self,
+        store: DataStore,
+        indexers: IndexerRegistry,
+        tasks: TaskService,
+        discover: DiscoverService | None = None,
+        media_server: MediaServerClient | None = None,
+    ):
         self.store = store
         self.indexers = indexers
         self.tasks = tasks
+        self.discover = discover or DiscoverService(store)
+        self.media_server = media_server or MediaServerClient(store)
+
+    def resolve_accurate_total_episodes(self, sub: dict[str, Any]) -> int:
+        """Resolve accurate total_episodes from TMDB season metadata and Bangumi API so '?' never appears."""
+        mt = str(sub.get("media_type") or "").lower()
+        ak = str(sub.get("anime_kind") or "").lower()
+        if mt == "movie" or (mt == "anime" and ak == "movie"):
+            return 1
+        existing = int(sub.get("total_episodes") or 0)
+        if existing > 0:
+            return existing
+
+        season_num = max(1, int(sub.get("season") or 1))
+        tmdb_id = str(sub.get("tmdb_id") or "").strip()
+        bgm_id = str(sub.get("bgm_id") or "").strip()
+
+        # 1. Try TMDB season episode count first (most accurate for multi-season TV & Anime)
+        if tmdb_id and self.discover.tmdb.is_configured():
+            try:
+                detail = self.discover.tmdb.get_detail("tv", tmdb_id)
+                for s in detail.get("seasons") or []:
+                    if int(s.get("season_number") or 0) == season_num and int(s.get("episode_count") or 0) > 0:
+                        return int(s["episode_count"])
+                if len(detail.get("seasons") or []) == 1 and int(detail["seasons"][0].get("episode_count") or 0) > 0:
+                    return int(detail["seasons"][0]["episode_count"])
+            except Exception:
+                pass
+
+        # 2. Try Bangumi subject eps + /v0/episodes count
+        if bgm_id:
+            try:
+                cnt = self.discover.bgm.get_total_episodes(bgm_id)
+                if cnt > 0:
+                    return cnt
+            except Exception:
+                pass
+
+        return 0
+
+    def create_with_enrichment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Create subscription, automatically resolving accurate total_episodes and checking Emby/Jellyfin."""
+        p = dict(payload)
+        if str(p.get("media_type") or "").lower() != "movie" and int(p.get("total_episodes") or 0) <= 0:
+            resolved = self.resolve_accurate_total_episodes(p)
+            if resolved > 0:
+                p["total_episodes"] = resolved
+        created = self.store.create_subscription(p)
+        if self.media_server.is_configured():
+            try:
+                lib = self.media_server.inspect_subscription(created)
+                created["library_status"] = lib
+                patch: dict[str, Any] = {}
+                if lib.get("episode_count", 0) > int(created.get("current_episode") or 0):
+                    patch["current_episode"] = int(lib["episode_count"])
+                if lib.get("complete") and created.get("status") != "completed":
+                    patch["status"] = "completed"
+                    patch["enabled"] = False
+                if patch:
+                    created = self.store.update_subscription(created["id"], patch)
+                    created["library_status"] = lib
+            except Exception:
+                pass
+        return created
+
+    def attach_library_status(self, subs: list[dict[str, Any]], *, force: bool = False) -> list[dict[str, Any]]:
+        """Attach Emby/Jellyfin library presence & completeness info to a list of subscriptions."""
+        if not subs or not self.media_server.is_configured():
+            for s in subs:
+                s["library_status"] = {"configured": False, "in_library": False, "complete": False, "episode_count": 0, "episodes": [], "missing": [], "summary": ""}
+            return subs
+        try:
+            index = self.media_server.fetch_library_index(force=force)
+        except Exception as e:
+            for s in subs:
+                s["library_status"] = {"configured": True, "in_library": False, "complete": False, "episode_count": 0, "episodes": [], "missing": [], "summary": f"媒体库查询失败: {str(e)[:40]}"}
+            return subs
+
+        for s in subs:
+            try:
+                s["library_status"] = self.media_server.inspect_subscription(s, index=index)
+            except Exception:
+                s["library_status"] = {"configured": True, "in_library": False, "complete": False, "episode_count": 0, "episodes": [], "missing": [], "summary": ""}
+        return subs
+
+    def sync_library_progress(self, media_type: str = "") -> dict[str, Any]:
+        """Sync every subscription's progress & total_episodes against Emby/Jellyfin + TMDB/Bangumi."""
+        st = self.store.get_settings()
+        stalled_days = int(st.get("stalled_days") or 14)
+        subs = self.store.list_subscriptions(media_type=media_type, stalled_days=stalled_days)
+        index = self.media_server.fetch_library_index(force=True) if self.media_server.is_configured() else None
+
+        updated_cnt = 0
+        resolved_totals = 0
+        in_library_cnt = 0
+        for s in subs:
+            patch: dict[str, Any] = {}
+            total = int(s.get("total_episodes") or 0)
+            if total <= 0:
+                resolved = self.resolve_accurate_total_episodes(s)
+                if resolved > 0:
+                    total = resolved
+                    patch["total_episodes"] = resolved
+                    resolved_totals += 1
+                    s["total_episodes"] = resolved
+
+            if index is not None:
+                try:
+                    lib = self.media_server.inspect_subscription(s, index=index)
+                    if lib.get("in_library"):
+                        in_library_cnt += 1
+                    lib_eps = int(lib.get("episode_count") or 0)
+                    if lib_eps > int(s.get("current_episode") or 0):
+                        patch["current_episode"] = lib_eps
+                        patch["last_episode_at"] = int(time.time())
+                    if lib.get("complete") and s.get("status") != "completed":
+                        patch["status"] = "completed"
+                        patch["enabled"] = False
+                except Exception:
+                    pass
+
+            if patch:
+                self.store.update_subscription(s["id"], patch)
+                updated_cnt += 1
+
+        return {
+            "checked": len(subs),
+            "updated": updated_cnt,
+            "resolved_totals": resolved_totals,
+            "in_library": in_library_cnt,
+            "media_server_configured": index is not None,
+        }
 
     def _fetch_candidates(self, sub: dict[str, Any]) -> list[TorrentResult]:
         st = self.store.get_settings()
         proxy_url = str(st.get("proxy_url") or "").strip() if st.get("proxy_enabled") else ""
 
-        # Mode A: Dedicated RSS URL (Ani-RSS / Mikan / DMHY subgroup feed)
         if sub.get("rss_url"):
             adapter = RssIndexer(
                 {
@@ -52,21 +192,21 @@ class SubscriptionService:
                 },
                 proxy_url=proxy_url,
             )
-            raw_items = adapter.search("", media_type=sub["media_type"], limit=60)
+            raw_items = adapter.search("", media_type=sub["media_type"], limit=80)
             excludes = st.get("global_exclude_keywords") or []
             return filter_and_sort_results(
                 raw_items,
                 exclude_keywords=excludes if isinstance(excludes, list) else [],
                 prefer_pack=False,
+                default_season=max(1, int(sub.get("season") or 1)),
             )
 
-        # Mode B: Routed channel indexers via bilingual smart search
         res = self.indexers.smart_search_media(
             media_type=sub["media_type"],
             title=sub["title"],
             original_title=sub.get("original_title") or "",
             year=sub.get("year") or "",
-            season=int(sub.get("season") or 1),
+            season=max(1, int(sub.get("season") or 1)),
             anime_kind=sub.get("anime_kind") or "",
         )
         idx_ids = set(sub.get("indexer_ids") or [])
@@ -85,19 +225,111 @@ class SubscriptionService:
             raise ValueError("订阅记录不存在")
 
         now = int(time.time())
+
+        # Resolve missing total_episodes automatically
+        total_ep = int(sub.get("total_episodes") or 0)
+        if total_ep <= 0:
+            resolved = self.resolve_accurate_total_episodes(sub)
+            if resolved > 0:
+                total_ep = resolved
+                sub = self.store.update_subscription(sub_id, {"total_episodes": resolved})
+
+        # Check Emby/Jellyfin library first to avoid duplicate downloads of already-present content
+        lib_eps_set: set[int] = set()
+        if self.media_server.is_configured():
+            try:
+                lib = self.media_server.inspect_subscription(sub)
+                lib_eps_set = set(int(e) for e in (lib.get("episodes") or []))
+                if lib.get("complete"):
+                    updated = self.store.update_subscription(
+                        sub_id,
+                        {
+                            "current_episode": max(int(sub.get("current_episode") or 0), int(lib.get("episode_count") or 0)),
+                            "status": "completed",
+                            "enabled": False,
+                            "last_checked_at": now,
+                        },
+                    )
+                    return {"subscription": updated, "candidates": 0, "dispatched": 0, "tasks": []}
+            except Exception:
+                pass
+
         candidates = self._fetch_candidates(sub)
 
+        # Dedicated Movie release monitoring flow (#9)
+        if sub["media_type"] == "movie":
+            inc_rules = list(sub.get("include_rules") or [])
+            exc_rules = list(sub.get("exclude_rules") or [])
+            best: TorrentResult | None = None
+            for item in candidates:
+                title = item.title or ""
+                if inc_rules and not _matches_rules(title, inc_rules, require_all=True):
+                    continue
+                if exc_rules and _matches_rules(title, exc_rules, require_all=False):
+                    continue
+                # Require valid HD/UHD or active seeders so unverified cams don't trigger false downloads
+                if item.seeders <= 0 and not item.resolution:
+                    continue
+                if best is None or item.score > best.score:
+                    best = item
+
+            if best is None:
+                updated = self.store.update_subscription(sub_id, {"last_checked_at": now})
+                return {"subscription": updated, "candidates": len(candidates), "dispatched": 0, "tasks": []}
+
+            task = self.tasks.create_download_task(
+                {
+                    "media_type": "movie",
+                    "anime_kind": "",
+                    "tmdb_id": sub["tmdb_id"],
+                    "bgm_id": "",
+                    "subscription_id": sub["id"],
+                    "title": sub["title"],
+                    "original_title": sub["original_title"],
+                    "year": sub["year"],
+                    "poster_url": sub["poster_url"],
+                    "season": 0,
+                    "episode": 1,
+                    "episode_offset": 0,
+                    "is_season_pack": False,
+                    "indexer_id": best.indexer_id,
+                    "indexer_name": best.indexer_name,
+                    "torrent_name": best.title,
+                    "download_url": best.download_url,
+                    "magnet_url": best.magnet_url,
+                    "info_hash": best.info_hash,
+                    "size_bytes": best.size_bytes,
+                }
+            )
+            updated = self.store.update_subscription(
+                sub_id,
+                {
+                    "current_episode": 1,
+                    "total_episodes": 1,
+                    "status": "completed",
+                    "enabled": False,
+                    "last_episode_at": now,
+                    "last_checked_at": now,
+                },
+            )
+            if st.get("ntfy_enabled"):
+                send_ntfy(
+                    st,
+                    f"电影出源: {sub['title']}",
+                    f"来源: {best.indexer_name}\n画质: {best.resolution or 'HD'}\n种子: {best.title[:100]}",
+                )
+            return {"subscription": updated, "candidates": len(candidates), "dispatched": 1, "tasks": [task]}
+
+        # TV & Anime episode tracking flow
         subgroup = str(sub.get("subgroup") or "").strip()
         inc_rules = list(sub.get("include_rules") or [])
         exc_rules = list(sub.get("exclude_rules") or [])
         dispatched_eps = self.store.list_dispatched_episodes(sub_id)
         target_season = int(sub.get("season") or 1)
         ep_offset = int(sub.get("episode_offset") or 0)
-        cur_ep = int(sub.get("current_episode") or 0)
-        total_ep = int(sub.get("total_episodes") or 0)
+        cur_ep = max(int(sub.get("current_episode") or 0), len(lib_eps_set))
         is_film_kind = sub["media_type"] == "anime" and sub["anime_kind"] == "movie"
 
-        # Group highest-scored candidate per episode number
         best_by_ep: dict[int, TorrentResult] = {}
         sg_norm = subgroup.lower()
         for item in candidates:
@@ -125,7 +357,9 @@ class SubscriptionService:
                     continue
                 if sub["anime_kind"] != "ova" and s_num != target_season:
                     continue
-                if ep <= cur_ep:
+                if ep in lib_eps_set:
+                    continue
+                if not lib_eps_set and ep <= cur_ep:
                     continue
                 if total_ep > 0 and ep > total_ep:
                     continue
@@ -169,9 +403,10 @@ class SubscriptionService:
                 max_ep = ep
 
         patch: dict[str, Any] = {"last_checked_at": now}
-        if dispatched_tasks:
+        if dispatched_tasks or max_ep > int(sub.get("current_episode") or 0):
             patch["current_episode"] = max_ep
-            patch["last_episode_at"] = now
+            if dispatched_tasks:
+                patch["last_episode_at"] = now
             if is_film_kind or (total_ep > 0 and max_ep >= total_ep):
                 patch["status"] = "completed"
                 patch["enabled"] = False
@@ -182,8 +417,8 @@ class SubscriptionService:
             eps_label = ", ".join(f"E{t['episode']:02d}" for t in dispatched_tasks[:6])
             send_ntfy(
                 st,
-                f"追更命中: {sub['title']}",
-                f"频道: {sub['media_type'].upper()}\n推送集数: {eps_label}\n进度: {updated['current_episode']}/{updated['total_episodes'] or '?'}",
+                f"订阅命中: {sub['title']}",
+                f"频道: {sub['media_type'].upper()}\n字幕组: {subgroup or '默认'}\n推送集数: {eps_label}\n进度: {updated['current_episode']}/{updated['total_episodes'] or '?'}",
             )
 
         return {

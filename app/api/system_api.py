@@ -8,6 +8,7 @@ from app import APP_NAME, APP_VERSION
 from app.config import sanitize_settings_for_client
 from app.core.notify import send_ntfy
 from app.db import DataStore
+from app.mediaserver.emby import MediaServerClient
 from app.organizer.templates import build_template_previews
 from app.services.discover_service import DiscoverService
 from app.services.task_service import TaskService
@@ -20,6 +21,7 @@ def handle_system(
     store: DataStore,
     discover: DiscoverService,
     tasks: TaskService,
+    media_server: MediaServerClient | None = None,
 ) -> tuple[int, dict[str, Any]]:
     if method == "GET" and path == "/api/settings":
         st = store.get_settings()
@@ -48,6 +50,10 @@ def handle_system(
 
     if method == "POST" and path == "/api/settings/test-bgm":
         return 200, discover.bgm.test_connection()
+
+    if method == "POST" and path == "/api/settings/test-media-server":
+        ms = media_server or MediaServerClient(store)
+        return 200, ms.test_connection()
 
     if method == "POST" and path == "/api/settings/test-ntfy":
         st = store.get_settings()

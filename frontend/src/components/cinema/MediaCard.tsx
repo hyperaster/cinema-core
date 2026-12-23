@@ -71,7 +71,7 @@ export function MediaCard({ item, subscribed = false, onSelect }: MediaCardProps
 
         {subscribed && (
           <span className="ef-mono text-[10px] font-extrabold px-1.5 py-[1px] bg-[#00ffa2] text-[#181a1f] absolute top-[6px] right-[6px]">
-            {item.media_type === 'anime' ? '已追番' : '已订阅'}
+            已订阅
           </span>
         )}
 

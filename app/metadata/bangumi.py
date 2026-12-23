@@ -30,7 +30,7 @@ ANIME_TAGS = [
 ]
 
 ANIME_KINDS = [
-    {"id": "", "name": "全部形态"},
+    {"id": "", "name": "全部类型"},
     {"id": "tv", "name": "TV 番剧"},
     {"id": "movie", "name": "剧场版"},
     {"id": "ova", "name": "OVA / 特别篇"},
@@ -72,7 +72,7 @@ class BangumiClient:
             headers["Authorization"] = f"Bearer {tok}"
         proxy_url = (
             str(st.get("proxy_url") or "").strip()
-            if (st.get("proxy_enabled") and st.get("bgm_use_proxy", False))
+            if (st.get("proxy_enabled") and st.get("bgm_use_proxy", True))
             else ""
         )
         return headers, proxy_url
@@ -259,10 +259,39 @@ class BangumiClient:
             })
         return groups
 
+    def get_total_episodes(self, bgm_id: str) -> int:
+        """Fetch accurate main episode count from Bangumi subject + episodes endpoint."""
+        bid = str(bgm_id or "").strip()
+        if not bid:
+            return 0
+        try:
+            raw = self._req("GET", f"/v0/subjects/{bid}", ttl_sec=3600)
+            if isinstance(raw, dict):
+                eps = int(raw.get("eps") or raw.get("total_episodes") or 0)
+                if eps > 0:
+                    return eps
+        except Exception:
+            pass
+        try:
+            ep_data = self._req(
+                "GET",
+                "/v0/episodes",
+                params={"subject_id": bid, "type": 0, "limit": 1, "offset": 0},
+                ttl_sec=3600,
+            )
+            if isinstance(ep_data, dict):
+                return int(ep_data.get("total") or 0)
+        except Exception:
+            pass
+        return 0
+
     def get_detail(self, bgm_id: str) -> dict[str, Any]:
         raw = self._req("GET", f"/v0/subjects/{bgm_id}", ttl_sec=3600)
         item = self._normalize_subject(raw if isinstance(raw, dict) else {})
         eps = int(item.get("eps") or 0)
+        if eps <= 0 and item.get("anime_kind") != "movie":
+            eps = self.get_total_episodes(bgm_id)
+            item["eps"] = eps
         item["seasons"] = [
             {
                 "season_number": 1,

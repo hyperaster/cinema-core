@@ -112,7 +112,7 @@ function CinemaHubWorkspace({
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.1.3'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.3.0'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
