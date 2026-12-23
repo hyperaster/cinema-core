@@ -110,6 +110,14 @@ def render_target_path(
     except Exception as e:
         raise ValueError(f"模板渲染失败 ({tpl_key}): {e}")
 
+    # Always preserve the original file extension (plus subtitle lang tag) automatically;
+    # users no longer need to write {ext} in naming templates.
+    has_ext_token = "{ext}" in tpl or "{raw_ext}" in tpl
+    if not has_ext_token:
+        suffix = f".{full_ext}"
+        if not rendered.lower().endswith(suffix.lower()):
+            rendered = f"{rendered}{suffix}"
+
     if rendered.startswith("/"):
         return os.path.normpath(rendered)
     if not root_dir:

@@ -45,8 +45,12 @@ def import_anirss_entries(store: DataStore, raw_items: Any) -> dict[str, Any]:
         if bm:
             bgm_id = bm.group(1)
 
+        # Prefer Bangumi native season cover over TMDB series poster so discover/detail/subs stay 100% consistent
+        bgm_img = str(entry.get("image") or "").strip()
+        if bgm_img.startswith("http://lain.bgm.tv/"):
+            bgm_img = "https://" + bgm_img[7:]
         poster_path = str(tmdb.get("posterPath") or "")
-        poster_url = f"{TMDB_IMG_BASE}{poster_path}" if poster_path.startswith("/") else ""
+        poster_url = bgm_img or (f"{TMDB_IMG_BASE}{poster_path}" if poster_path.startswith("/") else "")
 
         season = max(1, int(entry.get("season") or 1))
         is_ova = bool(entry.get("ova", False))

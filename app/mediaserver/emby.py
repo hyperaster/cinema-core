@@ -214,10 +214,25 @@ class MediaServerClient:
                 eps.add(int(e_idx))
         return sorted(eps)
 
-    def inspect_subscription(self, sub: dict[str, Any], index: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Inspect Emby/Jellyfin library completeness for a single subscription."""
+    def inspect_subscription(
+        self,
+        sub: dict[str, Any],
+        index: dict[str, Any] | None = None,
+        *,
+        aired_episodes: int = 0,
+    ) -> dict[str, Any]:
+        """Inspect Emby/Jellyfin library completeness for a single subscription, aligned to Bangumi single-season numbering."""
         if not self.is_configured():
-            return {"configured": False, "in_library": False, "complete": False, "episode_count": 0, "episodes": [], "missing": [], "summary": ""}
+            return {
+                "configured": False,
+                "in_library": False,
+                "complete": False,
+                "caught_up": False,
+                "episode_count": 0,
+                "episodes": [],
+                "missing": [],
+                "summary": "",
+            }
 
         idx = index or self.fetch_library_index()
         mt = str(sub.get("media_type") or "").lower()
@@ -231,6 +246,7 @@ class MediaServerClient:
                     "configured": True,
                     "in_library": True,
                     "complete": True,
+                    "caught_up": True,
                     "item_id": str(hit.get("Id") or ""),
                     "episode_count": 1,
                     "episodes": [1],
@@ -241,6 +257,7 @@ class MediaServerClient:
                 "configured": True,
                 "in_library": False,
                 "complete": False,
+                "caught_up": False,
                 "item_id": "",
                 "episode_count": 0,
                 "episodes": [],
@@ -256,25 +273,48 @@ class MediaServerClient:
                 "configured": True,
                 "in_library": False,
                 "complete": False,
+                "caught_up": False,
                 "item_id": "",
                 "episode_count": 0,
                 "episodes": [],
-                "missing": list(range(1, total + 1)) if total > 0 else [],
+                "missing": list(range(1, (min(total, aired_episodes) if aired_episodes > 0 else total) + 1)) if total > 0 else [],
                 "summary": "库内未收录",
             }
 
         sid = str(hit.get("Id") or "")
         eps = self.get_series_season_episodes(sid, target_season)
-        # Fallback: if anime season > 1 is stored as Season 1 in a separate Emby entry (Bangumi ID match)
-        if not eps and target_season > 1 and str(sub.get("bgm_id") or "") and str(hit.get("ProviderIds", {}).get("Bangumi") or "") == str(sub.get("bgm_id")):
-            eps = self.get_series_season_episodes(sid, 1)
+        bgm_id = str(sub.get("bgm_id") or "").strip()
+
+        # Align Emby season/episode numbers with Bangumi single-season numbering (1..total)
+        if not eps and target_season > 1:
+            s1_eps = self.get_series_season_episodes(sid, 1)
+            hit_bgm = str((hit.get("ProviderIds") or {}).get("Bangumi") or "").strip()
+            if bgm_id and hit_bgm == bgm_id:
+                eps = s1_eps
+            elif s1_eps and total > 0 and max(s1_eps) > total:
+                # Emby merged multi-cour/multi-season into Season 1 (e.g. E13..E24 -> align to Bangumi E01..E12)
+                start_ep = (target_season - 1) * total + 1
+                end_ep = target_season * total
+                sliced = [e - start_ep + 1 for e in s1_eps if start_ep <= e <= end_ep]
+                if sliced:
+                    eps = sliced
+
+        # If Emby stored absolute episode numbers inside the season folder (e.g. 13..24 for a 12-ep Bangumi season)
+        if eps and total > 0 and min(eps) > total:
+            base_offset = min(eps) - 1
+            eps = [e - base_offset for e in eps if 1 <= (e - base_offset) <= total]
 
         ep_set = set(eps)
+        caught_up = False
         if total > 0:
-            missing = [e for e in range(1, total + 1) if e not in ep_set]
-            complete = len(missing) == 0 and len(eps) >= total
+            check_limit = min(total, int(aired_episodes)) if int(aired_episodes or 0) > 0 else total
+            complete = all(e in ep_set for e in range(1, total + 1))
+            missing = [e for e in range(1, check_limit + 1) if e not in ep_set]
+            caught_up = (not complete) and (len(missing) == 0) and (len(eps) >= check_limit > 0)
             if complete:
                 summary = f"库内齐全 ({len(eps)}/{total})"
+            elif caught_up:
+                summary = f"追平进度 ({len(eps)}/{total})"
             elif not eps:
                 summary = "库内暂无本季"
             else:
@@ -291,9 +331,11 @@ class MediaServerClient:
             "configured": True,
             "in_library": len(eps) > 0,
             "complete": complete,
+            "caught_up": caught_up,
             "item_id": sid,
             "episode_count": len(eps),
             "episodes": eps,
             "missing": missing,
+            "aired_episodes": int(aired_episodes or 0),
             "summary": summary,
         }

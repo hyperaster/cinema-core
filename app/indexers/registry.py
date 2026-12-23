@@ -300,11 +300,14 @@ class IndexerRegistry:
             filtered_raw.append(r)
 
         excludes = settings.get("global_exclude_keywords") or []
+        is_single_film = mt == "movie" or (mt == "anime" and anime_kind == "movie")
         ranked = filter_and_sort_results(
             filtered_raw if filtered_raw else raw_results,
             exclude_keywords=excludes if isinstance(excludes, list) else [],
             prefer_pack=False,
             default_season=s_num,
+            media_type=mt,
+            sort_by_activity=is_single_film,
         )
 
         # Keep season-matched items when explicit season is parsed (preserve absolute-numbered anime episodes too)

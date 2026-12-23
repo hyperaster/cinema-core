@@ -47,33 +47,45 @@ class SubscriptionService:
         self.discover = discover or DiscoverService(store)
         self.media_server = media_server or MediaServerClient(store)
 
-    def resolve_accurate_total_episodes(self, sub: dict[str, Any]) -> int:
-        """Resolve accurate total_episodes from TMDB season metadata and Bangumi API so '?' never appears."""
+    def resolve_accurate_total_episodes(self, sub: dict[str, Any], *, force_bangumi: bool = False) -> int:
+        """Resolve accurate total_episodes: Bangumi single-season FIRST for anime, TMDB for TV/fallback."""
         mt = str(sub.get("media_type") or "").lower()
         ak = str(sub.get("anime_kind") or "").lower()
         if mt == "movie" or (mt == "anime" and ak == "movie"):
             return 1
         existing = int(sub.get("total_episodes") or 0)
+        bgm_id = str(sub.get("bgm_id") or "").strip()
+
+        # 1. For Anime with Bangumi ID: Bangumi single-season episode count is the authoritative source
+        if mt == "anime" and bgm_id and (force_bangumi or existing <= 0):
+            try:
+                info = self.discover.bgm.get_subject_episode_info(bgm_id)
+                cnt = int(info.get("total") or 0)
+                if cnt > 0:
+                    return cnt
+            except Exception:
+                pass
+
         if existing > 0:
             return existing
 
         season_num = max(1, int(sub.get("season") or 1))
         tmdb_id = str(sub.get("tmdb_id") or "").strip()
-        bgm_id = str(sub.get("bgm_id") or "").strip()
 
-        # 1. Try TMDB season episode count first (most accurate for multi-season TV & Anime)
+        # 2. Try TMDB season episode count (exact season match only when season > 1 to avoid merged-cour mismatch)
         if tmdb_id and self.discover.tmdb.is_configured():
             try:
                 detail = self.discover.tmdb.get_detail("tv", tmdb_id)
-                for s in detail.get("seasons") or []:
+                seasons = detail.get("seasons") or []
+                for s in seasons:
                     if int(s.get("season_number") or 0) == season_num and int(s.get("episode_count") or 0) > 0:
                         return int(s["episode_count"])
-                if len(detail.get("seasons") or []) == 1 and int(detail["seasons"][0].get("episode_count") or 0) > 0:
-                    return int(detail["seasons"][0]["episode_count"])
+                if season_num == 1 and len(seasons) == 1 and int(seasons[0].get("episode_count") or 0) > 0:
+                    return int(seasons[0]["episode_count"])
             except Exception:
                 pass
 
-        # 2. Try Bangumi subject eps + /v0/episodes count
+        # 3. Final Bangumi fallback if not tried yet
         if bgm_id:
             try:
                 cnt = self.discover.bgm.get_total_episodes(bgm_id)
@@ -84,17 +96,29 @@ class SubscriptionService:
 
         return 0
 
+    def _get_aired_episodes(self, sub: dict[str, Any]) -> int:
+        mt = str(sub.get("media_type") or "").lower()
+        bgm_id = str(sub.get("bgm_id") or "").strip()
+        if mt == "anime" and bgm_id:
+            try:
+                info = self.discover.bgm.get_subject_episode_info(bgm_id)
+                return int(info.get("aired") or 0)
+            except Exception:
+                return 0
+        return 0
+
     def create_with_enrichment(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Create subscription, automatically resolving accurate total_episodes and checking Emby/Jellyfin."""
+        """Create subscription, resolving Bangumi-aligned total_episodes & checking Emby/Jellyfin."""
         p = dict(payload)
         if str(p.get("media_type") or "").lower() != "movie" and int(p.get("total_episodes") or 0) <= 0:
-            resolved = self.resolve_accurate_total_episodes(p)
+            resolved = self.resolve_accurate_total_episodes(p, force_bangumi=True)
             if resolved > 0:
                 p["total_episodes"] = resolved
         created = self.store.create_subscription(p)
         if self.media_server.is_configured():
             try:
-                lib = self.media_server.inspect_subscription(created)
+                aired = self._get_aired_episodes(created)
+                lib = self.media_server.inspect_subscription(created, aired_episodes=aired)
                 created["library_status"] = lib
                 patch: dict[str, Any] = {}
                 if lib.get("episode_count", 0) > int(created.get("current_episode") or 0):
@@ -110,31 +134,88 @@ class SubscriptionService:
         return created
 
     def attach_library_status(self, subs: list[dict[str, Any]], *, force: bool = False) -> list[dict[str, Any]]:
-        """Attach Emby/Jellyfin library presence & completeness info to a list of subscriptions."""
+        """Attach Emby/Jellyfin library presence & Bangumi-aligned completeness info to subscriptions."""
+        from concurrent.futures import ThreadPoolExecutor
+
         if not subs or not self.media_server.is_configured():
             for s in subs:
-                s["library_status"] = {"configured": False, "in_library": False, "complete": False, "episode_count": 0, "episodes": [], "missing": [], "summary": ""}
+                s["library_status"] = {
+                    "configured": False,
+                    "in_library": False,
+                    "complete": False,
+                    "caught_up": False,
+                    "episode_count": 0,
+                    "episodes": [],
+                    "missing": [],
+                    "summary": "",
+                }
             return subs
         try:
             index = self.media_server.fetch_library_index(force=force)
         except Exception as e:
             for s in subs:
-                s["library_status"] = {"configured": True, "in_library": False, "complete": False, "episode_count": 0, "episodes": [], "missing": [], "summary": f"媒体库查询失败: {str(e)[:40]}"}
+                s["library_status"] = {
+                    "configured": True,
+                    "in_library": False,
+                    "complete": False,
+                    "caught_up": False,
+                    "episode_count": 0,
+                    "episodes": [],
+                    "missing": [],
+                    "summary": f"媒体库查询失败: {str(e)[:40]}",
+                }
             return subs
+
+        # Pre-fetch Bangumi episode info concurrently (cached 6h) so list loads quickly
+        bgm_ids = list({str(s.get("bgm_id") or "").strip() for s in subs if s.get("media_type") == "anime" and s.get("bgm_id")})
+        aired_map: dict[str, int] = {}
+        if bgm_ids:
+            with ThreadPoolExecutor(max_workers=min(4, len(bgm_ids))) as pool:
+                futs = {pool.submit(self.discover.bgm.get_subject_episode_info, bid): bid for bid in bgm_ids}
+                for fut, bid in futs.items():
+                    try:
+                        aired_map[bid] = int((fut.result() or {}).get("aired") or 0)
+                    except Exception:
+                        aired_map[bid] = 0
 
         for s in subs:
             try:
-                s["library_status"] = self.media_server.inspect_subscription(s, index=index)
+                bid = str(s.get("bgm_id") or "").strip()
+                aired = aired_map.get(bid, 0) if s.get("media_type") == "anime" else 0
+                s["library_status"] = self.media_server.inspect_subscription(s, index=index, aired_episodes=aired)
             except Exception:
-                s["library_status"] = {"configured": True, "in_library": False, "complete": False, "episode_count": 0, "episodes": [], "missing": [], "summary": ""}
+                s["library_status"] = {
+                    "configured": True,
+                    "in_library": False,
+                    "complete": False,
+                    "caught_up": False,
+                    "episode_count": 0,
+                    "episodes": [],
+                    "missing": [],
+                    "summary": "",
+                }
         return subs
 
     def sync_library_progress(self, media_type: str = "") -> dict[str, Any]:
-        """Sync every subscription's progress & total_episodes against Emby/Jellyfin + TMDB/Bangumi."""
+        """Sync every subscription's progress, Bangumi-aligned total_episodes & posters against Emby/Jellyfin."""
+        from concurrent.futures import ThreadPoolExecutor
+
         st = self.store.get_settings()
         stalled_days = int(st.get("stalled_days") or 14)
         subs = self.store.list_subscriptions(media_type=media_type, stalled_days=stalled_days)
         index = self.media_server.fetch_library_index(force=True) if self.media_server.is_configured() else None
+
+        # Pre-fetch Bangumi single-season metadata concurrently so syncing 15+ subs finishes in ~1-2s
+        bgm_ids = list({str(s.get("bgm_id") or "").strip() for s in subs if s.get("media_type") == "anime" and s.get("bgm_id")})
+        bgm_map: dict[str, dict[str, Any]] = {}
+        if bgm_ids:
+            with ThreadPoolExecutor(max_workers=min(6, len(bgm_ids))) as pool:
+                futs = {pool.submit(self.discover.bgm.get_subject_episode_info, bid): bid for bid in bgm_ids}
+                for fut, bid in futs.items():
+                    try:
+                        bgm_map[bid] = fut.result() or {}
+                    except Exception:
+                        bgm_map[bid] = {}
 
         updated_cnt = 0
         resolved_totals = 0
@@ -142,8 +223,25 @@ class SubscriptionService:
         for s in subs:
             patch: dict[str, Any] = {}
             total = int(s.get("total_episodes") or 0)
+            aired = 0
+
+            # Align anime total_episodes and season cover strictly with Bangumi single-season metadata
+            if s.get("media_type") == "anime" and s.get("bgm_id"):
+                bgm_info = bgm_map.get(str(s["bgm_id"])) or {}
+                bgm_total = int(bgm_info.get("total") or 0)
+                aired = int(bgm_info.get("aired") or 0)
+                if bgm_total > 0 and bgm_total != total:
+                    total = bgm_total
+                    patch["total_episodes"] = bgm_total
+                    resolved_totals += 1
+                    s["total_episodes"] = bgm_total
+                bgm_poster = str(bgm_info.get("poster_url") or "")
+                if bgm_poster and "image.tmdb.org" in str(s.get("poster_url") or ""):
+                    patch["poster_url"] = bgm_poster
+                    s["poster_url"] = bgm_poster
+
             if total <= 0:
-                resolved = self.resolve_accurate_total_episodes(s)
+                resolved = self.resolve_accurate_total_episodes(s, force_bangumi=True)
                 if resolved > 0:
                     total = resolved
                     patch["total_episodes"] = resolved
@@ -152,16 +250,18 @@ class SubscriptionService:
 
             if index is not None:
                 try:
-                    lib = self.media_server.inspect_subscription(s, index=index)
+                    lib = self.media_server.inspect_subscription(s, index=index, aired_episodes=aired)
                     if lib.get("in_library"):
                         in_library_cnt += 1
                     lib_eps = int(lib.get("episode_count") or 0)
-                    if lib_eps > int(s.get("current_episode") or 0):
+                    if lib_eps != int(s.get("current_episode") or 0) and lib_eps > 0:
                         patch["current_episode"] = lib_eps
                         patch["last_episode_at"] = int(time.time())
                     if lib.get("complete") and s.get("status") != "completed":
                         patch["status"] = "completed"
                         patch["enabled"] = False
+                    elif not lib.get("complete") and total > 0 and lib_eps < total and s.get("status") == "completed":
+                        patch["status"] = "ongoing" if s.get("enabled") else "paused"
                 except Exception:
                     pass
 

@@ -158,20 +158,21 @@ export const cinemaApi = {
   // Media Channels
   mediaSummary: (mediaType: MediaType) =>
     request<{ summary: MediaKpiSummary }>(`/api/media/${mediaType}/summary`),
-  discoverMedia: (mediaType: MediaType, params: Record<string, string>) => {
+  discoverMedia: (mediaType: MediaType, params: Record<string, string>, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
       if (v !== '') qs.set(k, v);
     }
-    return request<DiscoverResponse>(`/api/media/${mediaType}/discover?${qs.toString()}`);
+    return request<DiscoverResponse>(`/api/media/${mediaType}/discover?${qs.toString()}`, { signal });
   },
   mediaDetail: (mediaType: MediaType, id: string, source = '') =>
     request<{ item: MediaItem }>(
       `/api/media/${mediaType}/detail/${encodeURIComponent(id)}${source ? `?source=${encodeURIComponent(source)}` : ''}`,
     ),
-  animeCalendar: (weekday?: number) =>
+  animeCalendar: (weekday?: number, signal?: AbortSignal) =>
     request<{ groups: AnimeCalendarGroup[]; total: number }>(
       `/api/media/anime/calendar${weekday ? `?weekday=${weekday}` : ''}`,
+      { signal },
     ),
 
   // Tasks & Organize

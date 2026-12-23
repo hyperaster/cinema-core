@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Bangumi API v0 client for Anime discovery, period rankings, seasonal calendar, and TV/Movie/OVA typing."""
+"""Bangumi API v0 client for Anime discovery, region/date sorting, rankings, seasonal calendar, and episode sync."""
 from __future__ import annotations
 
 import datetime
 import hashlib
 import json
+import threading
 from typing import Any
 
 from app.core.http_client import http_request
@@ -36,6 +37,15 @@ ANIME_KINDS = [
     {"id": "ova", "name": "OVA / 特别篇"},
 ]
 
+ANIME_REGIONS = [
+    {"id": "", "name": "全部地区"},
+    {"id": "日本", "name": "日本"},
+    {"id": "中国", "name": "中国"},
+    {"id": "欧美", "name": "欧美"},
+    {"id": "美国", "name": "美国"},
+    {"id": "韩国", "name": "韩国"},
+]
+
 _KIND_TO_TAG = {
     "tv": "TV",
     "movie": "剧场版",
@@ -60,6 +70,20 @@ def map_bgm_platform_to_kind(platform: str, tags: list[str] | None = None) -> st
 class BangumiClient:
     def __init__(self, store: DataStore):
         self.store = store
+        self._sf_guard = threading.Lock()
+        self._sf_locks: dict[str, threading.Lock] = {}
+        # Gate concurrent Bangumi search requests so Bangumi's strict per-IP rate limit never causes timeouts
+        self._search_sem = threading.BoundedSemaphore(2)
+
+    def _get_sf_lock(self, key: str) -> threading.Lock:
+        with self._sf_guard:
+            lk = self._sf_locks.get(key)
+            if lk is None:
+                if len(self._sf_locks) > 256:
+                    self._sf_locks.clear()
+                lk = threading.Lock()
+                self._sf_locks[key] = lk
+            return lk
 
     def _ctx(self) -> tuple[dict[str, str], str]:
         st = self.store.get_settings()
@@ -84,7 +108,8 @@ class BangumiClient:
         *,
         params: dict[str, Any] | None = None,
         json_body: Any = None,
-        ttl_sec: int = 1800,
+        ttl_sec: int = 3600,
+        timeout: int = 22,
     ) -> Any:
         headers, proxy_url = self._ctx()
         ck_raw = f"bgm:{method}:{path}:{json.dumps(params or {}, sort_keys=True)}:{json.dumps(json_body or {}, sort_keys=True)}"
@@ -93,21 +118,44 @@ class BangumiClient:
         if cached is not None:
             return cached
 
-        resp = http_request(
-            f"{BGM_API_BASE}{path}",
-            method=method,
-            params=params,
-            json_body=json_body,
-            headers=headers,
-            proxy_url=proxy_url,
-            timeout=20,
-        )
-        data = resp.json()
-        self.store.cache_set(ck, data, ttl_sec=ttl_sec)
-        return data
+        with self._get_sf_lock(ck):
+            cached2 = self.store.cache_get(ck)
+            if cached2 is not None:
+                return cached2
+            is_search = path.startswith("/v0/search/")
+            try:
+                if is_search:
+                    with self._search_sem:
+                        resp = http_request(
+                            f"{BGM_API_BASE}{path}",
+                            method=method,
+                            params=params,
+                            json_body=json_body,
+                            headers=headers,
+                            proxy_url=proxy_url,
+                            timeout=timeout,
+                        )
+                else:
+                    resp = http_request(
+                        f"{BGM_API_BASE}{path}",
+                        method=method,
+                        params=params,
+                        json_body=json_body,
+                        headers=headers,
+                        proxy_url=proxy_url,
+                        timeout=timeout,
+                    )
+                data = resp.json()
+                self.store.cache_set(ck, data, ttl_sec=ttl_sec)
+                return data
+            except Exception:
+                stale = self.store.cache_get(ck, allow_stale=True)
+                if stale is not None:
+                    return stale
+                raise
 
     def test_connection(self) -> dict[str, Any]:
-        cal = self._req("GET", "/calendar", ttl_sec=300)
+        cal = self._req("GET", "/calendar", ttl_sec=300, timeout=15)
         ok = isinstance(cal, list) and len(cal) > 0
         return {"ok": ok, "message": f"BANGUMI 连通正常，当季放送组 {len(cal)} 组" if ok else "BANGUMI 返回异常"}
 
@@ -153,9 +201,10 @@ class BangumiClient:
         self,
         *,
         chart: str = "discover",
-        period: str = "week",
+        period: str = "all",
         query: str = "",
         tag: str = "",
+        region: str = "",
         anime_kind: str = "",
         year: str = "",
         sort_by: str = "heat",
@@ -168,9 +217,10 @@ class BangumiClient:
         today_str = today.isoformat()
 
         flt: dict[str, Any] = {"type": [2]}
-        sort = sort_by or "heat"
+        api_sort = sort_by or "heat"
+        post_date_order = ""
 
-        # Apply kind and tag filters in both discover and ranking modes
+        # Apply kind, tag, and country/region filters in both discover and ranking modes
         tags: list[str] = []
         if tag.strip():
             tags.append(tag.strip())
@@ -178,57 +228,112 @@ class BangumiClient:
             tags.append(_KIND_TO_TAG[anime_kind])
         if tags:
             flt["tag"] = tags
+        if region.strip():
+            # Bangumi official meta_tags holds normalized region labels (日本/中国/欧美/美国/韩国)
+            flt["meta_tags"] = [region.strip()]
 
         if query.strip():
-            if sort_by == "heat":
-                sort = "match"
+            if api_sort in ("heat", "date_desc", "date_asc"):
+                api_sort = "match"
         elif chart == "ranking":
-            p = (period or "week").lower()
+            p = (period or "all").lower()
             if p == "week":
-                since = (today - datetime.timedelta(days=100)).isoformat()
+                since = (today - datetime.timedelta(days=35)).isoformat()
                 flt["air_date"] = [f">={since}", f"<={today_str}"]
-                sort = "heat"
+                api_sort = "heat"
             elif p == "month":
-                since = (today - datetime.timedelta(days=100)).isoformat()
+                since = (today - datetime.timedelta(days=95)).isoformat()
                 flt["air_date"] = [f">={since}", f"<={today_str}"]
                 flt["rank"] = [">0"]
-                sort = "rank"
+                api_sort = "rank"
             elif p == "year":
                 y_str = year.strip() if year.strip().isdigit() else str(today.year)
+                if int(y_str) > today.year:
+                    y_str = str(today.year)
                 flt["air_date"] = [
                     f">={y_str}-01-01",
                     f"<={today_str}" if y_str == str(today.year) else f"<{int(y_str) + 1}-01-01",
                 ]
                 flt["rank"] = [">0"]
-                sort = "rank"
+                api_sort = "rank"
             else:
-                if year.strip() and year.strip().isdigit():
+                if year.strip().isdigit() and int(year.strip()) <= today.year:
                     y = int(year.strip())
                     flt["air_date"] = [f">={y}-01-01", f"<{y + 1}-01-01"]
                 flt["rank"] = [">0"]
-                sort = "rank"
+                api_sort = "rank"
         else:
-            if year.strip() and year.strip().isdigit():
+            if year.strip().isdigit():
                 y = int(year.strip())
                 flt["air_date"] = [f">={y}-01-01", f"<{y + 1}-01-01"]
-            if sort == "rank":
+
+            if api_sort == "date_desc":
+                # Bangumi v0 search does not accept sort='date'; avoid combining synthetic air_date with meta_tags
+                # (which stalls Bangumi's search cluster) and sort returned items newest-first locally.
+                api_sort = "heat"
+                post_date_order = "desc"
+                if "air_date" not in flt and "meta_tags" not in flt:
+                    since = (today - datetime.timedelta(days=540)).isoformat()
+                    flt["air_date"] = [f">={since}"]
+            elif api_sort == "date_asc":
+                api_sort = "rank"
+                post_date_order = "asc"
+                if "air_date" not in flt and "meta_tags" not in flt:
+                    flt["air_date"] = [">=1960-01-01", "<=2005-12-31"]
+                    flt["rank"] = [">0"]
+            elif api_sort == "rank":
                 flt["rank"] = [">0"]
 
         body: dict[str, Any] = {
             "keyword": query.strip(),
-            "sort": sort,
+            "sort": api_sort,
             "filter": flt,
         }
-        data = self._req(
-            "POST",
-            "/v0/search/subjects",
-            params={"limit": limit, "offset": offset},
-            json_body=body,
-            ttl_sec=900,
-        )
+        try:
+            data = self._req(
+                "POST",
+                "/v0/search/subjects",
+                params={"limit": limit, "offset": offset},
+                json_body=body,
+                ttl_sec=6 * 3600,
+                timeout=22,
+            )
+        except Exception:
+            # If Bangumi's search cluster stalls on combined meta_tags + synthetic air_date range, drop synthetic air_date and retry
+            if post_date_order and not year.strip() and "air_date" in flt:
+                flt_simple = {k: v for k, v in flt.items() if k != "air_date"}
+                data = self._req(
+                    "POST",
+                    "/v0/search/subjects",
+                    params={"limit": limit, "offset": offset},
+                    json_body={"keyword": query.strip(), "sort": "heat", "filter": flt_simple},
+                    ttl_sec=6 * 3600,
+                    timeout=22,
+                )
+            else:
+                raise
         rows = data.get("data") if isinstance(data, dict) else []
+
+        # Fallback if narrow ranking filters with rank>0 returned empty on page 1
+        if not rows and "rank" in flt and page == 1:
+            flt_relaxed = dict(flt)
+            flt_relaxed.pop("rank", None)
+            data = self._req(
+                "POST",
+                "/v0/search/subjects",
+                params={"limit": limit, "offset": offset},
+                json_body={"keyword": query.strip(), "sort": "heat", "filter": flt_relaxed},
+                ttl_sec=1800,
+            )
+            rows = data.get("data") if isinstance(data, dict) else []
+
         total = int(data.get("total") or len(rows)) if isinstance(data, dict) else len(rows)
         items = [self._normalize_subject(r) for r in rows if isinstance(r, dict)]
+        if post_date_order == "desc":
+            items.sort(key=lambda x: x.get("release_date") or "", reverse=True)
+        elif post_date_order == "asc":
+            items.sort(key=lambda x: x.get("release_date") or "9999-99-99")
+
         total_pages = max(1, min(50, (total + limit - 1) // limit))
         return {
             "items": items,
@@ -259,34 +364,96 @@ class BangumiClient:
             })
         return groups
 
-    def get_total_episodes(self, bgm_id: str) -> int:
-        """Fetch accurate main episode count from Bangumi subject + episodes endpoint."""
+    def get_subject_episode_info(self, bgm_id: str) -> dict[str, Any]:
+        """Return Bangumi single-season total_episodes, aired_episodes (<= today), poster_url, and air_date."""
         bid = str(bgm_id or "").strip()
         if not bid:
-            return 0
+            return {"total": 0, "aired": 0, "air_date": "", "poster_url": ""}
+
+        ck = f"bgm_ep_info_v1_{bid}"
+        cached = self.store.cache_get(ck)
+        if isinstance(cached, dict):
+            return cached
+
+        total = 0
+        aired = 0
+        air_date = ""
+        poster_url = ""
+        today = datetime.date.today()
+        today_str = today.isoformat()
+
         try:
-            raw = self._req("GET", f"/v0/subjects/{bid}", ttl_sec=3600)
+            raw = self._req("GET", f"/v0/subjects/{bid}", ttl_sec=6 * 3600, timeout=10)
             if isinstance(raw, dict):
-                eps = int(raw.get("eps") or raw.get("total_episodes") or 0)
-                if eps > 0:
-                    return eps
+                norm = self._normalize_subject(raw)
+                total = int(norm.get("eps") or 0)
+                air_date = str(norm.get("release_date") or "")
+                poster_url = str(norm.get("poster_url") or "")
         except Exception:
             pass
-        try:
-            ep_data = self._req(
-                "GET",
-                "/v0/episodes",
-                params={"subject_id": bid, "type": 0, "limit": 1, "offset": 0},
-                ttl_sec=3600,
-            )
-            if isinstance(ep_data, dict):
-                return int(ep_data.get("total") or 0)
-        except Exception:
-            pass
-        return 0
+
+        # Only call /v0/episodes when total is missing or anime is currently within its airing window
+        need_ep_list = total <= 0
+        if not need_ep_list and len(air_date) >= 10:
+            try:
+                start_d = datetime.date.fromisoformat(air_date[:10])
+                days = (today - start_d).days
+                if 0 <= days < total * 7 + 21:
+                    need_ep_list = True
+            except Exception:
+                pass
+
+        if need_ep_list:
+            try:
+                ep_data = self._req(
+                    "GET",
+                    "/v0/episodes",
+                    params={"subject_id": bid, "type": 0, "limit": 100, "offset": 0},
+                    ttl_sec=6 * 3600,
+                    timeout=5,
+                )
+                if isinstance(ep_data, dict):
+                    ep_total = int(ep_data.get("total") or 0)
+                    if total <= 0 and ep_total > 0:
+                        total = ep_total
+                    rows = ep_data.get("data") or []
+                    aired_rows = [
+                        r for r in rows
+                        if isinstance(r, dict) and str(r.get("airdate") or "") and str(r.get("airdate")) <= today_str
+                    ]
+                    if aired_rows:
+                        aired = len(aired_rows)
+                    elif rows and all(not str(r.get("airdate") or "") for r in rows if isinstance(r, dict)):
+                        aired = total
+            except Exception:
+                pass
+
+        # Fast date-cadence calculation (instant fallback when /v0/episodes is slow or already finished)
+        if aired <= 0 and total > 0 and len(air_date) >= 10:
+            try:
+                start_d = datetime.date.fromisoformat(air_date[:10])
+                days = (today - start_d).days
+                if days < 0:
+                    aired = 0
+                elif days >= total * 7 + 21:
+                    aired = total
+                else:
+                    aired = min(total, max(1, days // 7 + 1))
+            except Exception:
+                aired = total
+        elif aired <= 0 and total > 0:
+            aired = total
+
+        info = {"total": total, "aired": aired, "air_date": air_date, "poster_url": poster_url}
+        if total > 0 or poster_url:
+            self.store.cache_set(ck, info, ttl_sec=6 * 3600)
+        return info
+
+    def get_total_episodes(self, bgm_id: str) -> int:
+        return int(self.get_subject_episode_info(bgm_id).get("total") or 0)
 
     def get_detail(self, bgm_id: str) -> dict[str, Any]:
-        raw = self._req("GET", f"/v0/subjects/{bgm_id}", ttl_sec=3600)
+        raw = self._req("GET", f"/v0/subjects/{bgm_id}", ttl_sec=3600, timeout=15)
         item = self._normalize_subject(raw if isinstance(raw, dict) else {})
         eps = int(item.get("eps") or 0)
         if eps <= 0 and item.get("anime_kind") != "movie":

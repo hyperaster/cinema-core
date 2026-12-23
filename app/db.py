@@ -954,14 +954,16 @@ class DataStore:
 
     # ---- Metadata Cache ----
 
-    def cache_get(self, key: str) -> Optional[Any]:
+    def cache_get(self, key: str, *, allow_stale: bool = False) -> Optional[Any]:
         now = _now()
         with self._conn() as con:
             row = con.execute(
                 "SELECT payload_json, expires_at FROM metadata_cache WHERE cache_key = ?",
                 (key,),
             ).fetchone()
-            if not row or int(row["expires_at"]) < now:
+            if not row:
+                return None
+            if not allow_stale and int(row["expires_at"]) < now:
                 return None
             try:
                 return json.loads(row["payload_json"])
@@ -976,5 +978,5 @@ class DataStore:
                 "ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json, expires_at=excluded.expires_at",
                 (key, json.dumps(payload, ensure_ascii=False), exp),
             )
-            # Prune expired rows opportunistically
-            con.execute("DELETE FROM metadata_cache WHERE expires_at < ?", (_now() - 3600,))
+            # Keep stale entries up to 7 days for fallback when upstream APIs briefly time out
+            con.execute("DELETE FROM metadata_cache WHERE expires_at < ?", (_now() - 7 * 86400,))

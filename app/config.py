@@ -39,9 +39,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "dir_movie": f"{LIBRARY_DIR}/Movies",
     "dir_tv": f"{LIBRARY_DIR}/TV",
     "dir_anime": f"{LIBRARY_DIR}/Anime",
-    "tpl_movie": "{year}-{original_title}.{ext}",
-    "tpl_series": "{year}-{original_title}/S{season:02d}E{episode:02d}.{ext}",
-    "tpl_ova": "{year}-{original_title}/S00E{episode:02d}.{ext}",
+    "tpl_movie": "{year}-{original_title}",
+    "tpl_series": "{year}-{original_title}/S{season:02d}E{episode:02d}",
+    "tpl_ova": "{year}-{original_title}/S00E{episode:02d}",
     # Subscription & stalled detection (Phase 2 ready)
     "sub_poll_minutes": 30,
     "stalled_days": 14,

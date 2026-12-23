@@ -70,6 +70,7 @@ export interface TorrentResult {
   resolution: string;
   codec: string;
   is_pack: boolean;
+  pack_label?: string;
   season?: number | null;
   episode?: number | null;
   is_ova?: boolean;
@@ -132,6 +133,8 @@ export interface MediaItem {
   tags?: string[];
   genres?: string[];
   status?: string;
+  release_status?: 'unreleased' | 'theatrical' | 'available';
+  in_library?: boolean;
   is_completed?: boolean;
   runtime?: number;
   number_of_episodes?: number;
@@ -289,6 +292,7 @@ export interface SubscriptionLibraryStatus {
   configured: boolean;
   in_library: boolean;
   complete: boolean;
+  caught_up?: boolean;
   item_id?: string;
   episode_count: number;
   episodes: number[];

@@ -33,6 +33,8 @@ class PosterThumbCache:
         os.makedirs(self.cache_dir, exist_ok=True)
         self._locks_guard = threading.Lock()
         self._key_locks: dict[str, threading.Lock] = {}
+        # Limit concurrent upstream poster downloads so they never saturate proxy / starve discover APIs
+        self._fetch_sem = threading.BoundedSemaphore(4)
 
     def _get_lock(self, key: str) -> threading.Lock:
         with self._locks_guard:
@@ -79,17 +81,15 @@ class PosterThumbCache:
 
             last_err: Exception | None = None
             raw_body: bytes | None = None
-            for cand in self._candidate_fetch_urls(url, thumb):
-                for _attempt in range(2):
+            with self._fetch_sem:
+                for cand in self._candidate_fetch_urls(url, thumb):
                     try:
-                        resp = http_request(cand, proxy_url=proxy_url, timeout=18)
+                        resp = http_request(cand, proxy_url=proxy_url, timeout=14)
                         if resp.body:
                             raw_body = resp.body
                             break
                     except Exception as e:
                         last_err = e
-                if raw_body:
-                    break
             if not raw_body:
                 raise last_err or RuntimeError("海报拉取失败")
 

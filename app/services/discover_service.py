@@ -1,29 +1,59 @@
 # -*- coding: utf-8 -*-
-"""Unified discovery, period rankings, seasonal calendar with official posters, and detail service."""
+"""Unified discovery, conflict-free rankings, seasonal calendar (100% Bangumi posters), and release status enrichment."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import threading
-import time
+import datetime
+import re
 from typing import Any
 
 from app.db import DataStore
-from app.metadata.bangumi import ANIME_KINDS, ANIME_TAGS, BangumiClient
+from app.mediaserver.emby import MediaServerClient
+from app.metadata.bangumi import ANIME_KINDS, ANIME_REGIONS, ANIME_TAGS, BangumiClient
 from app.metadata.tmdb import MOVIE_GENRES, REGIONS, TV_GENRES, TmdbClient
 
 RANKING_PERIODS = [
+    {"id": "all", "name": "历史"},
     {"id": "week", "name": "本周"},
     {"id": "month", "name": "本月"},
     {"id": "year", "name": "本年"},
-    {"id": "all", "name": "历史"},
 ]
 
 
+def _norm_title(s: str) -> str:
+    return re.sub(r"[\s\-_·:：!！?？.,，。'\"「」『』【】\[\]()（）]+", "", (s or "").lower())
+
+
+def compute_release_status(item: dict[str, Any], media_type: str) -> str:
+    """Classify item release availability from release_date: unreleased | theatrical | available."""
+    date_str = str(item.get("release_date") or "").strip()
+    if len(date_str) < 4:
+        return "unreleased"
+    today = datetime.date.today()
+    try:
+        if len(date_str) >= 10:
+            rel_d = datetime.date.fromisoformat(date_str[:10])
+        elif len(date_str) >= 7:
+            rel_d = datetime.date(int(date_str[:4]), int(date_str[5:7]), 1)
+        else:
+            rel_d = datetime.date(int(date_str[:4]), 1, 1)
+    except Exception:
+        return "available"
+
+    if rel_d > today:
+        return "unreleased"
+    if media_type == "movie" or item.get("anime_kind") == "movie":
+        # Movies released within the last 45 days are typically still in theatrical window (no HD web/BD rip yet)
+        if (today - rel_d).days <= 45:
+            return "theatrical"
+    return "available"
+
+
 class DiscoverService:
-    def __init__(self, store: DataStore):
+    def __init__(self, store: DataStore, media_server: MediaServerClient | None = None):
         self.store = store
         self.tmdb = TmdbClient(store)
         self.bgm = BangumiClient(store)
+        self.media_server = media_server or MediaServerClient(store)
 
     def get_filter_options(self, media_type: str) -> dict[str, Any]:
         if media_type == "movie":
@@ -59,6 +89,7 @@ class DiscoverService:
         return {
             "tags": ANIME_TAGS,
             "kinds": ANIME_KINDS,
+            "regions": ANIME_REGIONS,
             "charts": [
                 {"id": "discover", "name": "分类筛选"},
                 {"id": "seasonal", "name": "当季新番"},
@@ -67,10 +98,52 @@ class DiscoverService:
             "periods": RANKING_PERIODS,
             "sorts": [
                 {"id": "heat", "name": "热度优先"},
+                {"id": "date_desc", "name": "最新播出"},
+                {"id": "date_asc", "name": "最早播出"},
                 {"id": "rank", "name": "排名优先"},
                 {"id": "score", "name": "评分优先"},
             ],
         }
+
+    def _enrich_cards_metadata(self, items: list[dict[str, Any]], media_type: str) -> None:
+        """Attach release_status and cached Emby/Jellyfin in_library flags to cards in <2ms."""
+        if not items:
+            return
+        lib_idx = None
+        if self.media_server.is_configured():
+            try:
+                lib_idx = self.media_server.fetch_library_index(force=False)
+            except Exception:
+                lib_idx = None
+
+        for it in items:
+            it["release_status"] = compute_release_status(it, media_type)
+            in_lib = False
+            if lib_idx:
+                tid = str(it.get("tmdb_id") or "").strip()
+                bid = str(it.get("bgm_id") or "").strip()
+                is_film = media_type == "movie" or it.get("anime_kind") == "movie"
+                if is_film:
+                    if tid and tid in lib_idx["movies_by_tmdb"]:
+                        in_lib = True
+                    else:
+                        for nm in (it.get("title"), it.get("original_title")):
+                            nt = _norm_title(str(nm or ""))
+                            if nt and nt in lib_idx["movies_by_title"]:
+                                in_lib = True
+                                break
+                else:
+                    if tid and tid in lib_idx["series_by_tmdb"]:
+                        in_lib = True
+                    elif bid and bid in lib_idx["series_by_bgm"]:
+                        in_lib = True
+                    else:
+                        for nm in (it.get("title"), it.get("original_title")):
+                            nt = _norm_title(str(nm or ""))
+                            if nt and nt in lib_idx["series_by_title"]:
+                                in_lib = True
+                                break
+            it["in_library"] = in_lib
 
     def discover(self, media_type: str, params: dict[str, str]) -> dict[str, Any]:
         mt = media_type.lower()
@@ -79,7 +152,7 @@ class DiscoverService:
             res = self.tmdb.discover_or_chart(
                 mt,
                 chart=params.get("chart") or "discover",
-                period=params.get("period") or "week",
+                period=params.get("period") or "all",
                 query=params.get("q") or "",
                 genre=params.get("genre") or "",
                 region=params.get("region") or "",
@@ -88,94 +161,35 @@ class DiscoverService:
                 sort_by=params.get("sort_by") or "popularity.desc",
                 page=page,
             )
+            self._enrich_cards_metadata(res.get("items") or [], mt)
             res["filters"] = self.get_filter_options(mt)
             return res
 
         res = self.bgm.discover_or_chart(
             chart=params.get("chart") or "discover",
-            period=params.get("period") or "week",
+            period=params.get("period") or "all",
             query=params.get("q") or "",
             tag=params.get("tag") or "",
+            region=params.get("region") or "",
             anime_kind=params.get("anime_kind") or "",
             year=params.get("year") or "",
             sort_by=params.get("sort_by") or "heat",
             page=page,
         )
+        self._enrich_cards_metadata(res.get("items") or [], "anime")
         res["filters"] = self.get_filter_options("anime")
         return res
 
     def get_detail(self, media_type: str, item_id: str, source: str = "") -> dict[str, Any]:
         mt = media_type.lower()
+        # Anime consistently uses native Bangumi season covers everywhere (no TMDB poster overwrite)
         if source == "bangumi" or (mt == "anime" and source != "tmdb"):
             item = self.bgm.get_detail(item_id)
-            if self.tmdb.is_configured():
-                matched = self.tmdb.find_official_anime_poster(
-                    bgm_id=str(item.get("bgm_id") or item_id),
-                    title=str(item.get("title") or ""),
-                    original_title=str(item.get("original_title") or ""),
-                    anime_kind=str(item.get("anime_kind") or "tv"),
-                )
-                if matched.get("poster_url"):
-                    item["poster_url"] = matched["poster_url"]
-                if matched.get("tmdb_id") and not item.get("tmdb_id"):
-                    item["tmdb_id"] = matched["tmdb_id"]
+            item["release_status"] = compute_release_status(item, "anime")
             return item
-        return self.tmdb.get_detail("movie" if mt == "movie" else "tv", item_id)
-
-    def _enrich_items_with_official_posters(self, items: list[dict[str, Any]], *, time_budget_sec: float = 3.5) -> None:
-        if not items or not self.tmdb.is_configured():
-            return
-
-        # Apply already-cached TMDB posters instantaneously first
-        uncached: list[dict[str, Any]] = []
-        for it in items:
-            bid = str(it.get("bgm_id") or "")
-            if not bid:
-                continue
-            cached = self.store.cache_get(f"tmdb_bgm_poster_v1_{bid}")
-            if isinstance(cached, dict):
-                if cached.get("poster_url"):
-                    it["poster_url"] = cached["poster_url"]
-                if cached.get("tmdb_id") and not it.get("tmdb_id"):
-                    it["tmdb_id"] = cached["tmdb_id"]
-            else:
-                uncached.append(it)
-
-        if not uncached:
-            return
-
-        def _work(it: dict[str, Any]) -> None:
-            bid = str(it.get("bgm_id") or "")
-            if not bid:
-                return
-            try:
-                matched = self.tmdb.find_official_anime_poster(
-                    bgm_id=bid,
-                    title=str(it.get("title") or ""),
-                    original_title=str(it.get("original_title") or ""),
-                    anime_kind=str(it.get("anime_kind") or "tv"),
-                )
-                if matched.get("poster_url"):
-                    it["poster_url"] = matched["poster_url"]
-                if matched.get("tmdb_id") and not it.get("tmdb_id"):
-                    it["tmdb_id"] = matched["tmdb_id"]
-            except Exception:
-                pass
-
-        # Fetch within strict time budget so requests never stall/timeout; warm leftovers in background
-        deadline = time.monotonic() + time_budget_sec
-        pool = ThreadPoolExecutor(max_workers=6)
-        futs = [pool.submit(_work, it) for it in uncached]
-        try:
-            for fut in as_completed(futs, timeout=max(0.5, deadline - time.monotonic())):
-                try:
-                    fut.result()
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        finally:
-            pool.shutdown(wait=False)
+        item = self.tmdb.get_detail("movie" if mt == "movie" else "tv", item_id)
+        item["release_status"] = compute_release_status(item, mt)
+        return item
 
     def get_seasonal_total(self) -> int:
         """Fast cached count of current seasonal anime for instant KPI display."""
@@ -189,11 +203,8 @@ class DiscoverService:
         groups = self.bgm.get_calendar()
         if not groups:
             return groups
-        targets: list[dict[str, Any]] = []
         for g in groups:
             if weekday and g.get("weekday_id") != weekday:
                 continue
-            targets.extend(g.get("items") or [])
-        if targets:
-            self._enrich_items_with_official_posters(targets, time_budget_sec=3.5)
+            self._enrich_cards_metadata(g.get("items") or [], "anime")
         return groups

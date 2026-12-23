@@ -43,8 +43,8 @@ class AppContext:
         self.auth = AuthService(self.store)
         self.thumbs = PosterThumbCache(data_dir)
         self.indexers = IndexerRegistry(self.store)
-        self.discover = DiscoverService(self.store)
         self.media_server = MediaServerClient(self.store)
+        self.discover = DiscoverService(self.store, self.media_server)
         self.tasks = TaskService(self.store)
         self.subs = SubscriptionService(self.store, self.indexers, self.tasks, self.discover, self.media_server)
 
@@ -66,7 +66,9 @@ def make_handler(ctx: AppContext):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store" if content_type.startswith("application/json") else "public, max-age=86400")
+            has_cc = bool(extra_headers and any(k.lower() == "cache-control" for k in extra_headers))
+            if not has_cc:
+                self.send_header("Cache-Control", "no-store" if content_type.startswith("application/json") else "public, max-age=86400")
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -192,7 +194,8 @@ def make_handler(ctx: AppContext):
             ctype = mimetypes.guess_type(candidate)[0] or "application/octet-stream"
             with open(candidate, "rb") as f:
                 raw = f.read()
-            cache = "no-cache" if candidate.endswith("index.html") else "public, max-age=31536000, immutable"
+            is_hashed_asset = rel.startswith("assets/")
+            cache = "public, max-age=31536000, immutable" if is_hashed_asset else "no-cache, must-revalidate"
             self._send_bytes(200, raw, ctype, {"Cache-Control": cache})
 
         def do_GET(self) -> None:

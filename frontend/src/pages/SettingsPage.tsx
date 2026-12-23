@@ -54,7 +54,6 @@ const TEMPLATE_VARIABLES: Array<{
   { token: '{resolution}', label: '视频分辨率', desc: '自动识别清晰度标识', sample: '2160P / 1080P', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{codec}', label: '视频编码', desc: '自动识别编码格式', sample: 'HEVC / AV1 / H264', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{subgroup}', label: '字幕组 / 发布组', desc: '来源字幕组或压制组名称', sample: 'ANi / LoliHouse', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{ext}', label: '完整扩展名', desc: '含字幕语言后缀的文件扩展名', sample: 'mkv / sc.ass', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{tmdb_id}', label: 'TMDB ID', desc: 'TMDB 媒体条目数字编号', sample: '157336', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{bgm_id}', label: 'BANGUMI ID', desc: 'BANGUMI 番剧条目数字编号', sample: '400602', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{imdb_id}', label: 'IMDB ID', desc: 'IMDB 影片条目编号（若可用）', sample: 'tt0816692', scopes: ['tpl_movie', 'tpl_series'] },
@@ -927,7 +926,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
       >
         <div className="flex flex-col gap-2.5">
           <div className="text-[12px] text-[var(--text-2)]">
-            点击任意变量卡片即可将其直接插入当前命名模板输入框。
+            点击任意变量卡片即可直接插入当前命名模板输入框；文件扩展名及字幕语言后缀自动沿用原下载文件，无需手写。
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[420px] overflow-y-auto pr-1">
             {TEMPLATE_VARIABLES.filter(v => !varPickerTarget || v.scopes.includes(varPickerTarget)).map(v => (

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cinemaApi } from '../../api/client';
 import type {
   AnimeCalendarGroup,
   DiscoverFiltersMeta,
+  DiscoverResponse,
   MediaItem,
   MediaKpiSummary,
   MediaType,
@@ -12,7 +13,6 @@ import { Button, Dropdown, HeroBanner, KpiCard, Panel, useToast } from '../endfi
 import { MediaCard } from './MediaCard';
 import { MediaDetailModal } from './MediaDetailModal';
 import { SubscriptionsPanel } from './SubscriptionsPanel';
-import { TaskPanel } from './TaskPanel';
 
 interface MediaChannelPageProps {
   mediaType: MediaType;
@@ -43,7 +43,7 @@ const CHANNEL_META: Record<
   },
 };
 
-type SubTab = 'discover' | 'subs' | 'tasks';
+type SubTab = 'discover' | 'subs';
 
 const MIN_RATINGS = [
   { value: '', label: '全部评分' },
@@ -59,6 +59,27 @@ const DEFAULT_PERIODS = [
   { id: 'month', name: '本月榜' },
   { id: 'year', name: '本年榜' },
 ];
+
+const DISCOVER_CACHE_TTL_MS = 5 * 60 * 1000;
+const DISCOVER_CACHE = new Map<string, { ts: number; data: DiscoverResponse }>();
+
+function cacheGet(key: string): DiscoverResponse | null {
+  const hit = DISCOVER_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > DISCOVER_CACHE_TTL_MS) {
+    DISCOVER_CACHE.delete(key);
+    return null;
+  }
+  return hit.data;
+}
+
+function cacheSet(key: string, data: DiscoverResponse): void {
+  if (DISCOVER_CACHE.size >= 80) {
+    const firstKey = DISCOVER_CACHE.keys().next().value;
+    if (firstKey) DISCOVER_CACHE.delete(firstKey);
+  }
+  DISCOVER_CACHE.set(key, { ts: Date.now(), data });
+}
 
 function getTodayWeekdayId(): number {
   const d = new Date().getDay();
@@ -86,20 +107,28 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   const { toast } = useToast();
   const meta = CHANNEL_META[mediaType];
   const todayWeekday = useMemo(() => getTodayWeekdayId(), []);
+  const currentYear = useMemo(() => new Date().getFullYear(), []);
 
-  // Dynamically build year list from live runtime clock (never hardcoded at build time)
-  const yearOptions = useMemo(() => {
-    const cur = new Date().getFullYear();
+  // Discover allows curYear + 1 (for upcoming movie monitoring); Ranking strictly caps at curYear
+  const discoverYearOptions = useMemo(() => {
     const out = [{ value: '', label: '全部年份' }];
-    for (let y = cur + 1; y >= 1990; y -= 1) {
+    for (let y = currentYear + 1; y >= 1990; y -= 1) {
       out.push({ value: String(y), label: `${y} 年` });
     }
     return out;
-  }, []);
+  }, [currentYear]);
+
+  const rankingYearOptions = useMemo(() => {
+    const out = [{ value: '', label: '全部年份' }];
+    for (let y = currentYear; y >= 1990; y -= 1) {
+      out.push({ value: String(y), label: `${y} 年` });
+    }
+    return out;
+  }, [currentYear]);
 
   const [subTab, setSubTab] = useState<SubTab>('discover');
   const [summary, setSummary] = useState<MediaKpiSummary | null>(null);
-  const [taskRefresh, setTaskRefresh] = useState(0);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   // Discover state (Ranking defaults to 'all' / 历史榜, unhighlighted until changed)
   const [chart, setChart] = useState('discover');
@@ -122,7 +151,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState('');
 
-  // Seasonal calendar state (integrated inside Anime Discover -> 当季新番, Mon-Sun only)
+  // Seasonal calendar state (Mon-Sun only, no 全周)
   const [calendar, setCalendar] = useState<AnimeCalendarGroup[]>([]);
   const [calLoading, setCalLoading] = useState(false);
   const [selectedWeekday, setSelectedWeekday] = useState<number>(todayWeekday);
@@ -131,6 +160,9 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
   const [subsList, setSubsList] = useState<SubscriptionItem[]>([]);
   const [subbedKeys, setSubbedKeys] = useState<Set<string>>(new Set());
+
+  const discoverAbortRef = useRef<AbortController | null>(null);
+  const calendarAbortRef = useRef<AbortController | null>(null);
 
   const loadSummary = useCallback(async () => {
     try {
@@ -156,47 +188,83 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
     return Boolean(it.title && subbedKeys.has(`title:${it.title.toLowerCase()}`));
   };
 
-  const loadDiscover = useCallback(async () => {
-    if (mediaType === 'anime' && chart === 'seasonal' && !committedQuery) return;
-    setLoading(true);
-    setLoadErr('');
-    try {
-      const res = await cinemaApi.discoverMedia(mediaType, {
-        chart,
-        period,
-        q: committedQuery,
-        genre,
-        region,
-        tag,
-        anime_kind: animeKind,
-        year,
-        min_rating: minRating,
-        sort_by: sortBy,
-        page: String(page),
-      });
-      setItems(res.items);
-      setTotalPages(res.total_pages);
-      setTotalResults(res.total_results);
-      setFiltersMeta(res.filters);
-    } catch (e) {
-      setItems([]);
-      setLoadErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, [mediaType, chart, period, committedQuery, genre, region, tag, animeKind, year, minRating, sortBy, page]);
+  const discoverParams = useMemo(
+    () => ({
+      chart,
+      period,
+      q: committedQuery,
+      genre,
+      region,
+      tag,
+      anime_kind: animeKind,
+      year,
+      min_rating: minRating,
+      sort_by: sortBy,
+      page: String(page),
+    }),
+    [chart, period, committedQuery, genre, region, tag, animeKind, year, minRating, sortBy, page],
+  );
+
+  const loadDiscover = useCallback(
+    async (bypassCache = false) => {
+      if (mediaType === 'anime' && chart === 'seasonal' && !committedQuery) return;
+      const cacheKey = `${mediaType}:${JSON.stringify(discoverParams)}`;
+      if (!bypassCache) {
+        const cached = cacheGet(cacheKey);
+        if (cached) {
+          discoverAbortRef.current?.abort();
+          setItems(cached.items);
+          setTotalPages(cached.total_pages);
+          setTotalResults(cached.total_results);
+          setFiltersMeta(cached.filters);
+          setLoadErr('');
+          setLoading(false);
+          return;
+        }
+      }
+
+      discoverAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      discoverAbortRef.current = ctrl;
+
+      setLoading(true);
+      setLoadErr('');
+      try {
+        const res = await cinemaApi.discoverMedia(mediaType, discoverParams, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        cacheSet(cacheKey, res);
+        setItems(res.items);
+        setTotalPages(res.total_pages);
+        setTotalResults(res.total_results);
+        setFiltersMeta(res.filters);
+      } catch (e) {
+        if (ctrl.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
+        setItems([]);
+        setLoadErr(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (!ctrl.signal.aborted) setLoading(false);
+      }
+    },
+    [mediaType, chart, committedQuery, discoverParams],
+  );
 
   const loadCalendar = useCallback(
     async (wd: number) => {
       if (mediaType !== 'anime') return;
+      calendarAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      calendarAbortRef.current = ctrl;
+
       setCalLoading(true);
       try {
-        const res = await cinemaApi.animeCalendar(wd);
+        const res = await cinemaApi.animeCalendar(wd, ctrl.signal);
+        if (ctrl.signal.aborted) return;
         setCalendar(res.groups);
       } catch (e) {
+        if (ctrl.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
         toast(e instanceof Error ? e.message : String(e));
       } finally {
-        setCalLoading(false);
+        if (!ctrl.signal.aborted) setCalLoading(false);
       }
     },
     [mediaType, toast],
@@ -204,17 +272,32 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
 
   useEffect(() => {
     void loadSummary();
-  }, [loadSummary, taskRefresh]);
+  }, [loadSummary, refreshTick]);
+
+  // Debounce rapid filter switches (200ms) while aborting stale requests so clicks never pile up
+  useEffect(() => {
+    if (subTab !== 'discover') return;
+    if (mediaType === 'anime' && chart === 'seasonal' && !committedQuery) {
+      void loadCalendar(selectedWeekday);
+      return;
+    }
+    const cacheKey = `${mediaType}:${JSON.stringify(discoverParams)}`;
+    if (cacheGet(cacheKey)) {
+      void loadDiscover(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void loadDiscover(false);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [subTab, mediaType, chart, committedQuery, selectedWeekday, discoverParams, loadDiscover, loadCalendar]);
 
   useEffect(() => {
-    if (subTab === 'discover') {
-      if (mediaType === 'anime' && chart === 'seasonal' && !committedQuery) {
-        void loadCalendar(selectedWeekday);
-      } else {
-        void loadDiscover();
-      }
-    }
-  }, [subTab, mediaType, chart, committedQuery, selectedWeekday, loadDiscover, loadCalendar]);
+    return () => {
+      discoverAbortRef.current?.abort();
+      calendarAbortRef.current?.abort();
+    };
+  }, []);
 
   const resetFilters = () => {
     setPeriod('all');
@@ -227,6 +310,47 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
     setYear('');
     setMinRating('');
     setSortBy(mediaType === 'anime' ? 'heat' : 'popularity.desc');
+    setPage(1);
+  };
+
+  // Mutual exclusion handlers (方案 A): eliminate empty filter conflicts
+  const handleSelectChart = (nextChart: string) => {
+    setChart(nextChart);
+    setCommittedQuery('');
+    setQuery('');
+    if (nextChart === 'ranking') {
+      if (year && Number(year) > currentYear) setYear('');
+      if ((period === 'week' || period === 'month') && year) setYear('');
+    }
+    setPage(1);
+  };
+
+  const handleSelectYear = (nextYear: string) => {
+    setYear(nextYear);
+    if (nextYear) {
+      if (chart === 'ranking' && (period === 'week' || period === 'month')) {
+        setPeriod('year');
+      }
+      if (chart === 'discover' && sortBy === 'recent') {
+        setSortBy('popularity.desc');
+      }
+    }
+    setPage(1);
+  };
+
+  const handleSelectPeriod = (nextPeriod: string) => {
+    setPeriod(nextPeriod);
+    if (nextPeriod === 'week' || nextPeriod === 'month') {
+      setYear('');
+    }
+    setPage(1);
+  };
+
+  const handleSelectSort = (nextSort: string) => {
+    setSortBy(nextSort);
+    if (nextSort === 'recent') {
+      setYear('');
+    }
     setPage(1);
   };
 
@@ -268,15 +392,13 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
     [totalPages],
   );
 
-  // Unified 3 tabs across Movie, TV, Anime: 分类发现 | 我的订阅 | 下载整理
+  // Streamlined 2 tabs across Movie, TV, Anime: 分类发现 | 我的订阅 (downloads auto-organize in background)
   const subTabOptions = useMemo(() => {
-    const taskCnt = (summary?.downloading ?? 0) + (summary?.pending_organize ?? 0);
     const subCnt = (summary?.sub_active ?? 0) + (summary?.sub_completed ?? 0);
     const stalledCnt = summary?.sub_stalled ?? 0;
     return [
       { id: 'discover' as SubTab, label: '分类发现', badge: '' },
       { id: 'subs' as SubTab, label: '我的订阅', badge: summary && subCnt > 0 ? String(subCnt) : '', warn: stalledCnt > 0 },
-      { id: 'tasks' as SubTab, label: '下载整理', badge: summary && taskCnt > 0 ? String(taskCnt) : '' },
     ];
   }, [summary]);
 
@@ -293,23 +415,20 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   }, [activeCalendarGroup, selectedWeekday, todayWeekday]);
 
   const seasonalCountDisplay = summary ? (summary.seasonal_total ?? 0) : '—';
+  const activeYearOptions = chart === 'ranking' ? rankingYearOptions : discoverYearOptions;
 
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner kicker={meta.kicker} title={meta.title} desc={meta.subtitle} />
 
-      {/* 4-cell alternating white/green Endfield KPI Cards (use '—' before initial summary loads to prevent number jump) */}
+      {/* 4-cell alternating white/green Endfield KPI Cards */}
       {mediaType === 'movie' ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
             <KpiCard label="SUBSCRIPTIONS // 电影订阅" value={summary ? summary.sub_active : '—'} sub="持续监控出源的新片数" />
           </div>
-          <div className="cursor-pointer" onClick={() => setSubTab('tasks')}>
-            <KpiCard label="ORGANIZED // 累计入库" value={summary ? summary.organized : '—'} sub="已按电影模板迁移入库" accentGreen />
-          </div>
-          <div className="cursor-pointer" onClick={() => setSubTab('tasks')}>
-            <KpiCard label="DOWNLOADING // 进行中" value={summary ? (summary.downloading + summary.pending_organize) : '—'} sub="下载与待整理任务" />
-          </div>
+          <KpiCard label="ORGANIZED // 累计入库" value={summary ? summary.organized : '—'} sub="已按电影模板迁移入库" accentGreen />
+          <KpiCard label="DOWNLOADING // 后台任务" value={summary ? (summary.downloading + summary.pending_organize) : '—'} sub="后台下载与自动整理中" />
           <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub="已启用且覆盖电影分类" accentGreen />
         </div>
       ) : mediaType === 'tv' ? (
@@ -323,9 +442,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
             <KpiCard label="STALLED // 疑似停更" value={summary ? summary.sub_stalled : '—'} sub="超过阈值未检出新集" />
           </div>
-          <div className="cursor-pointer" onClick={() => setSubTab('tasks')}>
-            <KpiCard label="ORGANIZED // 下载入库" value={summary ? summary.organized : '—'} sub={summary ? `可用剧集索引 ${summary.indexers} 个` : '正在同步状态'} accentGreen />
-          </div>
+          <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已累计自动入库 ${summary.organized} 集` : '正在同步状态'} accentGreen />
         </div>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -355,9 +472,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
             <KpiCard label="STALLED // 疑似停更" value={summary ? summary.sub_stalled : '—'} sub="超过阈值未检出新话" />
           </div>
-          <div className="cursor-pointer" onClick={() => setSubTab('tasks')}>
-            <KpiCard label="ORGANIZED // 下载入库" value={summary ? summary.organized : '—'} sub={summary ? `可用动画索引 ${summary.indexers} 个` : '正在同步状态'} accentGreen />
-          </div>
+          <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已累计自动入库 ${summary.organized} 集` : '正在同步状态'} accentGreen />
         </div>
       )}
 
@@ -472,12 +587,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                     <button
                       key={c.value}
                       type="button"
-                      onClick={() => {
-                        setChart(c.value);
-                        setCommittedQuery('');
-                        setQuery('');
-                        setPage(1);
-                      }}
+                      onClick={() => handleSelectChart(c.value)}
                       className={chipCls(chart === c.value && !committedQuery)}
                     >
                       {c.label}
@@ -502,6 +612,19 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                           value={animeKind}
                           onChange={v => {
                             setAnimeKind(v);
+                            setPage(1);
+                          }}
+                        />
+                        <Dropdown
+                          size="sm"
+                          active={Boolean(region)}
+                          options={(filtersMeta?.regions || [{ id: '', name: '全部地区' }]).map(r => ({
+                            value: r.id,
+                            label: r.name,
+                          }))}
+                          value={region}
+                          onChange={v => {
+                            setRegion(v);
                             setPage(1);
                           }}
                         />
@@ -563,35 +686,26 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                     <Dropdown
                       size="sm"
                       active={Boolean(year)}
-                      options={yearOptions}
+                      options={activeYearOptions}
                       value={year}
-                      onChange={v => {
-                        setYear(v);
-                        setPage(1);
-                      }}
+                      onChange={handleSelectYear}
                     />
 
-                    {/* Ranking: Period dropdown (default 历史榜 not yellow; other periods highlight yellow) */}
+                    {/* Ranking: Period dropdown (default 历史榜 unhighlighted; other periods highlight yellow) */}
                     {chart === 'ranking' ? (
                       <Dropdown
                         size="sm"
                         active={period !== 'all'}
                         options={periodOptions}
                         value={period}
-                        onChange={v => {
-                          setPeriod(v);
-                          setPage(1);
-                        }}
+                        onChange={handleSelectPeriod}
                       />
                     ) : (
                       <Dropdown
                         size="sm"
                         options={(filtersMeta?.sorts || []).map(s => ({ value: s.id, label: s.name }))}
                         value={sortBy}
-                        onChange={v => {
-                          setSortBy(v);
-                          setPage(1);
-                        }}
+                        onChange={handleSelectSort}
                       />
                     )}
 
@@ -606,7 +720,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                 </div>
               )}
 
-              {/* Seasonal Anime weekday selector bar (Mon-Sun only, no 全周) */}
+              {/* Seasonal Anime weekday selector bar (Mon-Sun only) */}
               {isSeasonalView && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
                   <div className="flex flex-wrap items-center gap-1">
@@ -648,7 +762,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
               {isSeasonalView ? (
                 calLoading && !activeCalendarGroup ? (
                   <div className="min-h-[380px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
-                    正在拉取当季新番表与官方海报...
+                    正在拉取当季新番放送表...
                   </div>
                 ) : !activeCalendarGroup || activeCalendarGroup.items.length === 0 ? (
                   <div className="min-h-[260px] grid place-items-center text-[13px] text-[var(--text-3)]">
@@ -677,7 +791,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                     <Button size="sm" variant="accent" onClick={onGoSettings}>
                       前往系统设置
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => void loadDiscover()}>
+                    <Button size="sm" variant="outline" onClick={() => void loadDiscover(true)}>
                       ↻ 重试加载
                     </Button>
                   </div>
@@ -758,19 +872,8 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
         <div className="cm-anim-view">
           <SubscriptionsPanel
             mediaType={mediaType}
-            refreshSignal={taskRefresh}
-            onChanged={() => setTaskRefresh(n => n + 1)}
-          />
-        </div>
-      )}
-
-      {/* SubView 3: Bound Download & Organize Tasks */}
-      {subTab === 'tasks' && (
-        <div className="cm-anim-view">
-          <TaskPanel
-            mediaType={mediaType}
-            refreshSignal={taskRefresh}
-            onChanged={() => setTaskRefresh(n => n + 1)}
+            refreshSignal={refreshTick}
+            onChanged={() => setRefreshTick(n => n + 1)}
           />
         </div>
       )}
@@ -781,11 +884,10 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
         existingSubs={subsList}
         onClose={() => setSelectedItem(null)}
         onTaskCreated={() => {
-          setTaskRefresh(n => n + 1);
-          setSubTab('tasks');
+          setRefreshTick(n => n + 1);
         }}
         onSubscribed={() => {
-          setTaskRefresh(n => n + 1);
+          setRefreshTick(n => n + 1);
         }}
       />
     </section>

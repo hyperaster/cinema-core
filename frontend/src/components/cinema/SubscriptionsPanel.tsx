@@ -259,7 +259,7 @@ export function SubscriptionsPanel({
                         {lib?.configured && lib.summary && (
                           <span
                             className={`px-1.5 py-0.5 border font-bold ${
-                              lib.complete
+                              lib.complete || lib.caught_up
                                 ? 'bg-[var(--ok-bg)] text-[var(--ok)] border-[var(--ok)]/50'
                                 : lib.in_library
                                   ? 'bg-[var(--warn-bg)] text-[var(--warn)] border-[var(--warn)]/50'

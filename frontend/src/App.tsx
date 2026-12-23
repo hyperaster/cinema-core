@@ -72,6 +72,13 @@ function CinemaHubWorkspace({
     document.title = `${nav?.cn ?? ''} · CINEMA HUB`;
   }, [activeTab]);
 
+  useEffect(() => {
+    const fav = document.getElementById('ef-favicon') as HTMLLinkElement | null;
+    if (fav) {
+      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.3.1' : '/icons/icon-dark-256.png?v=0.3.1';
+    }
+  }, [theme]);
+
   const routeHash = activeTab === 'movies' ? '' : `#/${activeTab}`;
 
   const handleExternalHash = useCallback((hash: string) => {
@@ -112,8 +119,10 @@ function CinemaHubWorkspace({
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.3.0'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.3.1'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
+      brandIconLight="/icons/icon-light-256.png?v=0.3.1"
+      brandIconDark="/icons/icon-dark-256.png?v=0.3.1"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
       onSelectTab={id => {

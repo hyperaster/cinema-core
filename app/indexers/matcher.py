@@ -1,29 +1,41 @@
 # -*- coding: utf-8 -*-
-"""Torrent title metadata enrichment, relevance scoring, episode parsing, and subgroup grouping."""
+"""Torrent title metadata enrichment, activity/relevance sorting, episode/pack parsing, and subgroup grouping."""
 from __future__ import annotations
 
 import re
 from typing import Any, Iterable
 
 from app.indexers.base import TorrentResult
-from app.organizer.parser import extract_season_episode
+from app.organizer.parser import detect_pack_info, extract_season_episode
 
+# Explicit pixel heights checked BEFORE loose keywords (so '1080p.UHD.BluRay' -> 1080P, not 2160P).
+# Uses (?<![A-Za-z0-9]) instead of \b so underscore-delimited tags like _1080p_ or Ma10p_1080p match cleanly.
 _RES_PATTERNS = [
-    (re.compile(r"\b(2160p|4K|UHD|3840[x×]2160)\b", re.I), "2160P"),
-    (re.compile(r"\b(1080p|1080i|FHD|1920[x×]1080)\b", re.I), "1080P"),
-    (re.compile(r"\b(720p|HD|1280[x×]720)\b", re.I), "720P"),
-    (re.compile(r"\b(480p|SD)\b", re.I), "480P"),
+    (re.compile(r"(?<![A-Za-z0-9])(2160p|3840[x×]2160)(?![A-Za-z0-9])", re.I), "2160P"),
+    (re.compile(r"(?<![A-Za-z0-9])(1080p|1080i|1920[x×]1080)(?![A-Za-z0-9])", re.I), "1080P"),
+    (re.compile(r"(?<![A-Za-z0-9])(720p|1280[x×]720)(?![A-Za-z0-9])", re.I), "720P"),
+    (re.compile(r"(?<![A-Za-z0-9])(480p|576p|848[x×]480)(?![A-Za-z0-9])", re.I), "480P"),
+    (re.compile(r"(?<![A-Za-z0-9])(4K|UHD)(?![A-Za-z0-9])", re.I), "2160P"),
+    (re.compile(r"(?<![A-Za-z0-9])(FHD)(?![A-Za-z0-9])", re.I), "1080P"),
+]
+_SOURCE_RES_FALLBACK = [
+    (re.compile(r"(?<![A-Za-z0-9])(REMUX|Blu-?Ray|BDRip|BDMV|WEB-?DL|WEBRip)(?![A-Za-z0-9])", re.I), "HD"),
+    (re.compile(r"(?<![A-Za-z0-9])(DVDRip|HDTV)(?![A-Za-z0-9])", re.I), "SD"),
 ]
 _CODEC_PATTERNS = [
-    (re.compile(r"\b(AV1)\b", re.I), "AV1"),
-    (re.compile(r"\b(HEVC|H\.?265|x265)\b", re.I), "HEVC"),
-    (re.compile(r"\b(AVC|H\.?264|x264)\b", re.I), "H264"),
+    (re.compile(r"(?<![A-Za-z0-9])(AV1)(?![A-Za-z0-9])", re.I), "AV1"),
+    (re.compile(r"(?<![A-Za-z0-9])(HEVC|H\.?265|x265)(?![A-Za-z0-9])", re.I), "HEVC"),
+    (re.compile(r"(?<![A-Za-z0-9])(AVC|H\.?264|x264)(?![A-Za-z0-9])", re.I), "H264"),
 ]
 _SUBGROUP_RE = re.compile(r"^\s*(?:\[([^\]\[\r\n]{1,42})\]|【([^】\r\n]{1,42})】)")
 _RELEASE_SUFFIX_RE = re.compile(r"-([A-Za-z0-9]{2,18})(?:\.[A-Za-z0-9]{2,4})?$")
-_BAD_SUBGROUP_RE = re.compile(r"^(?:1080p|2160p|720p|480p|4K|HEVC|x265|x264|H\.?264|H\.?265|BD|BDRip|WebRip|WEB-?DL|RAW|MP4|MKV|NEW|\d+月新番)$", re.I)
-_PACK_RE = re.compile(
-    r"(合集|全集|全\d+[集话話]|Complete|Season\s*\d+|S\d{1,2}\s*-\s*S?\d{1,2}|\b0?1\s*[-~]\s*\d{2}\b|BDRip.*Box|BD-?BOX)",
+_BAD_SUBGROUP_RE = re.compile(
+    r"^(?:1080p|2160p|720p|480p|4K|HEVC|x265|x264|H\.?264|H\.?265|BD|BDRip|WebRip|WEB-?DL|RAW|MP4|MKV|NEW|\d+月新番)$",
+    re.I,
+)
+_SEASON_PACK_HINT_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:BDRip|BDMV|Season\s*\d+|S\d{1,2}|Complete|Batch|Collection)(?![A-Za-z0-9])|"
+    r"(?:第[一二三四五六七八九十\d]+[季期部])",
     re.I,
 )
 _HASH_MAGNET_RE = re.compile(r"btih:([A-Fa-f0-9]{40}|[A-Z2-7]{32})", re.I)
@@ -36,14 +48,12 @@ def extract_subgroup_name(title: str) -> str:
         cand = (m.group(1) or m.group(2) or "").strip()
         if cand and not _BAD_SUBGROUP_RE.match(cand):
             return cand
-        # Some anime titles have [1月新番][字幕组] -> try second bracket
         rest = t[m.end():].lstrip()
         m2 = _SUBGROUP_RE.match(rest)
         if m2:
             cand2 = (m2.group(1) or m2.group(2) or "").strip()
             if cand2 and not _BAD_SUBGROUP_RE.match(cand2):
                 return cand2
-    # Fallback for western TV/Movie release groups like ...1080p.WEB-DL-FLUX
     m_end = _RELEASE_SUFFIX_RE.search(t)
     if m_end:
         cand = m_end.group(1).strip()
@@ -52,13 +62,24 @@ def extract_subgroup_name(title: str) -> str:
     return ""
 
 
-def enrich_result(item: TorrentResult, *, prefer_pack: bool = False, default_season: int = 1) -> TorrentResult:
+def enrich_result(
+    item: TorrentResult,
+    *,
+    prefer_pack: bool = False,
+    default_season: int = 1,
+    media_type: str = "",
+) -> TorrentResult:
     t = item.title or ""
     if not item.resolution:
         for pat, label in _RES_PATTERNS:
             if pat.search(t):
                 item.resolution = label
                 break
+        if not item.resolution and media_type == "movie":
+            for pat, label in _SOURCE_RES_FALLBACK:
+                if pat.search(t):
+                    item.resolution = label
+                    break
     if not item.codec:
         for pat, label in _CODEC_PATTERNS:
             if pat.search(t):
@@ -66,17 +87,26 @@ def enrich_result(item: TorrentResult, *, prefer_pack: bool = False, default_sea
                 break
     if not item.subgroup:
         item.subgroup = extract_subgroup_name(t)
-    if not item.is_pack and _PACK_RE.search(t):
-        item.is_pack = True
     if not item.info_hash and item.magnet_url:
         hm = _HASH_MAGNET_RE.search(item.magnet_url)
         if hm:
             item.info_hash = hm.group(1).lower()
 
-    s_num, ep_num, is_ova = extract_season_episode(t, default_season=default_season)
+    is_pack, _pack_label = detect_pack_info(t)
+    if is_pack:
+        item.is_pack = True
+
+    s_num, ep_num, is_ova = extract_season_episode(t, default_season=default_season, ignore_packs=True)
     item.season = s_num
-    item.episode = ep_num
     item.is_ova = is_ova
+
+    # For TV/Anime: large un-numbered releases with season/BD hints (e.g. 3.5GB S2 pack) are packs, not single eps
+    if media_type in ("anime", "tv") and not item.is_pack and ep_num is None and not is_ova:
+        if item.size_bytes >= 2_400_000_000 or (item.size_bytes >= 1_500_000_000 and _SEASON_PACK_HINT_RE.search(t)):
+            item.is_pack = True
+
+    # Packs must NEVER carry a single episode number
+    item.episode = None if item.is_pack else ep_num
 
     score = 0
     if item.resolution == "2160P":
@@ -100,12 +130,19 @@ def filter_and_sort_results(
     exclude_keywords: list[str] | None = None,
     prefer_pack: bool = False,
     default_season: int = 1,
+    media_type: str = "",
+    sort_by_activity: bool = False,
 ) -> list[TorrentResult]:
     excludes = [k.strip() for k in (exclude_keywords or []) if k and k.strip()]
     out: list[TorrentResult] = []
     seen: set[str] = set()
     for raw in items:
-        item = enrich_result(raw, prefer_pack=prefer_pack, default_season=default_season)
+        item = enrich_result(
+            raw,
+            prefer_pack=prefer_pack,
+            default_season=default_season,
+            media_type=media_type,
+        )
         if excludes and any(
             re.search(re.escape(kw), item.title, re.I) for kw in excludes
         ):
@@ -119,12 +156,26 @@ def filter_and_sort_results(
             continue
         seen.add(dedup_key)
         out.append(item)
-    out.sort(key=lambda r: (r.score, r.seeders, r.published_at), reverse=True)
+
+    if sort_by_activity:
+        # Movies: sort strictly by torrent activity (seeders + leechers), then resolution quality, then freshness
+        res_rank = {"2160P": 4, "1080P": 3, "720P": 2, "HD": 2, "480P": 1, "SD": 1}
+        out.sort(
+            key=lambda r: (
+                int(r.seeders or 0),
+                int(r.leechers or 0),
+                res_rank.get(r.resolution, 0),
+                int(r.published_at or 0),
+            ),
+            reverse=True,
+        )
+    else:
+        out.sort(key=lambda r: (r.score, r.seeders, r.published_at), reverse=True)
     return out
 
 
 def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group torrent results by subgroup/release group, sorting episodes cleanly inside each group."""
+    """Group torrent results by subgroup/release group, sorting episodes and packs cleanly inside each group."""
     buckets: dict[str, dict[str, Any]] = {}
     for r in results:
         raw_sg = str(r.get("subgroup") or "").strip()
@@ -142,11 +193,13 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
                 "indexers": set(),
             }
         b = buckets[key]
-        b["items"].append(r)
         if r.get("is_pack"):
+            _, plabel = detect_pack_info(str(r.get("title") or ""))
+            r["pack_label"] = f"合集 {plabel}" if plabel and plabel != "合集" and not plabel.startswith("全") else (plabel or "合集")
             b["pack_count"] += 1
+        b["items"].append(r)
         ep = r.get("episode")
-        if isinstance(ep, int) and ep > 0:
+        if not r.get("is_pack") and isinstance(ep, int) and ep > 0:
             b["episode_numbers"].add(ep)
         b["max_seeders"] = max(b["max_seeders"], int(r.get("seeders") or 0))
         if r.get("resolution"):
@@ -156,7 +209,6 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
 
     groups: list[dict[str, Any]] = []
     for key, b in buckets.items():
-        # Deduplicate repeated episode mirrors/variants inside the same subgroup, merging best size/res/seeders
         items_raw = b["items"]
         items_raw.sort(
             key=lambda x: (
@@ -171,21 +223,29 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
         )
         deduped: list[dict[str, Any]] = []
         ep_kept: dict[tuple[bool, int], dict[str, Any]] = {}
-        pack_kept = 0
+        pack_kept: dict[str, dict[str, Any]] = {}
         other_kept = 0
         for it in items_raw:
             is_pack = bool(it.get("is_pack"))
             ep = it.get("episode")
             if is_pack:
-                if pack_kept >= 3:
+                pk = str(it.get("pack_label") or "合集")
+                if pk in pack_kept:
+                    existing = pack_kept[pk]
+                    if int(existing.get("size_bytes") or 0) < 1024 * 1024 and int(it.get("size_bytes") or 0) >= 1024 * 1024:
+                        existing["size_bytes"] = it["size_bytes"]
+                    if not existing.get("resolution") and it.get("resolution"):
+                        existing["resolution"] = it["resolution"]
+                    existing["seeders"] = max(int(existing.get("seeders") or 0), int(it.get("seeders") or 0))
                     continue
-                pack_kept += 1
+                if len(pack_kept) >= 4:
+                    continue
+                pack_kept[pk] = it
                 deduped.append(it)
             elif isinstance(ep, int) and ep > 0:
                 ep_key = (bool(it.get("is_ova")), ep)
                 existing = ep_kept.get(ep_key)
                 if existing is not None:
-                    # Merge missing real size/resolution/codec from duplicate mirrors so UI stays complete & uniform
                     if int(existing.get("size_bytes") or 0) < 1024 * 1024 and int(it.get("size_bytes") or 0) >= 1024 * 1024:
                         existing["size_bytes"] = it["size_bytes"]
                     if not existing.get("resolution") and it.get("resolution"):
@@ -197,15 +257,15 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
                 ep_kept[ep_key] = it
                 deduped.append(it)
             else:
-                if other_kept >= 4:
+                if other_kept >= 3:
                     continue
                 other_kept += 1
                 deduped.append(it)
 
         deduped.sort(
             key=lambda x: (
-                0 if (isinstance(x.get("episode"), int) and x["episode"] > 0 and not x.get("is_pack")) else 1,
-                int(x["episode"]) if isinstance(x.get("episode"), int) else 99999,
+                0 if (isinstance(x.get("episode"), int) and x["episode"] > 0 and not x.get("is_pack")) else (1 if x.get("is_pack") else 2),
+                int(x["episode"]) if (isinstance(x.get("episode"), int) and not x.get("is_pack")) else 99999,
                 -int(x.get("score") or 0),
                 -int(x.get("seeders") or 0),
             )
@@ -216,7 +276,7 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
             "is_named": key != "__other__",
             "count": len(deduped),
             "episode_count": len(b["episode_numbers"]),
-            "pack_count": pack_kept,
+            "pack_count": len(pack_kept),
             "max_seeders": b["max_seeders"],
             "resolutions": sorted(b["resolutions"], reverse=True),
             "indexers": sorted(b["indexers"]),
@@ -224,11 +284,11 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
             "items": deduped,
         })
 
-    # Named subgroups first, then by episode coverage + item count + seeders
     groups.sort(
         key=lambda g: (
             1 if g["is_named"] else 0,
             g["episode_count"],
+            g["pack_count"],
             g["count"],
             g["max_seeders"],
         ),

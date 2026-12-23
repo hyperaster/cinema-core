@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""TMDB v3 metadata, discovery, period rankings with filters, and official poster matching client."""
+"""TMDB v3 metadata, discovery, conflict-free period rankings, and detail client."""
 from __future__ import annotations
 
 import datetime
 import hashlib
 import json
-import re
+import threading
 from typing import Any
 
 from app.core.http_client import http_request
@@ -65,12 +65,6 @@ REGIONS = [
     {"id": "DE", "name": "德国"},
 ]
 
-_SEASON_SUFFIX_RE = re.compile(
-    r"(?:\s*(?:第[一二三四五六七八九十0-9]+[季期部]|Season\s*\d+|S\d{1,2}|Part\s*\d+|"
-    r"第\d+クール|第\d+部分|II|III|IV|特别篇|特別篇|OVA|OAD|剧场版|劇場版)\s*)+$",
-    re.I,
-)
-
 
 class TmdbError(RuntimeError):
     pass
@@ -79,6 +73,18 @@ class TmdbError(RuntimeError):
 class TmdbClient:
     def __init__(self, store: DataStore):
         self.store = store
+        self._sf_guard = threading.Lock()
+        self._sf_locks: dict[str, threading.Lock] = {}
+
+    def _get_sf_lock(self, key: str) -> threading.Lock:
+        with self._sf_guard:
+            lk = self._sf_locks.get(key)
+            if lk is None:
+                if len(self._sf_locks) > 256:
+                    self._sf_locks.clear()
+                lk = threading.Lock()
+                self._sf_locks[key] = lk
+            return lk
 
     def is_configured(self) -> bool:
         st = self.store.get_settings()
@@ -97,7 +103,7 @@ class TmdbClient:
         )
         return api_key, lang, proxy_url
 
-    def _get(self, path: str, params: dict[str, Any] | None = None, ttl_sec: int = 1800) -> dict[str, Any]:
+    def _get(self, path: str, params: dict[str, Any] | None = None, ttl_sec: int = 3600) -> dict[str, Any]:
         api_key, lang, proxy_url = self._ctx()
         q = dict(params or {})
         q.setdefault("language", lang)
@@ -107,23 +113,34 @@ class TmdbClient:
         if cached is not None:
             return cached
 
-        headers: dict[str, str] = {"Accept": "application/json"}
-        if len(api_key) > 64 and "." in api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        else:
-            q["api_key"] = api_key
+        with self._get_sf_lock(ck):
+            cached2 = self.store.cache_get(ck)
+            if cached2 is not None:
+                return cached2
 
-        resp = http_request(
-            f"{TMDB_API_BASE}{path}",
-            params=q,
-            headers=headers,
-            proxy_url=proxy_url,
-            timeout=20,
-        )
-        data = resp.json()
-        if isinstance(data, dict):
-            self.store.cache_set(ck, data, ttl_sec=ttl_sec)
-        return data
+            headers: dict[str, str] = {"Accept": "application/json"}
+            if len(api_key) > 64 and "." in api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            else:
+                q["api_key"] = api_key
+
+            try:
+                resp = http_request(
+                    f"{TMDB_API_BASE}{path}",
+                    params=q,
+                    headers=headers,
+                    proxy_url=proxy_url,
+                    timeout=18,
+                )
+                data = resp.json()
+                if isinstance(data, dict):
+                    self.store.cache_set(ck, data, ttl_sec=ttl_sec)
+                return data
+            except Exception:
+                stale = self.store.cache_get(ck, allow_stale=True)
+                if isinstance(stale, dict):
+                    return stale
+                raise
 
     def test_connection(self) -> dict[str, Any]:
         data = self._get("/configuration", ttl_sec=60)
@@ -161,7 +178,7 @@ class TmdbClient:
         media_type: str,
         *,
         chart: str = "discover",
-        period: str = "week",
+        period: str = "all",
         query: str = "",
         genre: str = "",
         region: str = "",
@@ -175,6 +192,7 @@ class TmdbClient:
         today = datetime.date.today()
         today_str = today.isoformat()
         date_field = "primary_release_date" if is_movie else "first_air_date"
+        ep_discover = "/discover/movie" if is_movie else "/discover/tv"
 
         def _apply_common_filters(p: dict[str, Any]) -> None:
             if not is_movie:
@@ -185,7 +203,16 @@ class TmdbClient:
                 p["with_origin_country"] = region
             if min_rating:
                 p["vote_average.gte"] = min_rating
-                p.setdefault("vote_count.gte", 15)
+                p.setdefault("vote_count.gte", 10)
+
+        def _fetch_with_vote_fallback(params: dict[str, Any]) -> dict[str, Any]:
+            data = self._get(ep_discover, params)
+            rows = data.get("results") or []
+            if not rows and int(params.get("vote_count.gte") or 0) > 5 and page == 1:
+                relaxed = dict(params)
+                relaxed["vote_count.gte"] = 3
+                data = self._get(ep_discover, relaxed)
+            return data
 
         if query.strip():
             ep = "/search/movie" if is_movie else "/search/tv"
@@ -194,9 +221,10 @@ class TmdbClient:
                 params["year" if is_movie else "first_air_date_year"] = year.strip()
             data = self._get(ep, params, ttl_sec=600)
         elif chart == "ranking":
-            p = (period or "week").lower()
-            has_extra = bool(genre or region or min_rating or year)
-            if p == "week" and not has_extra:
+            p = (period or "all").lower()
+            narrow_filter = bool(genre or region or min_rating or year)
+            # Rolling windows (week/month) are mutually exclusive with past years
+            if p == "week" and not (genre or region or min_rating):
                 data = self._get(f"/trending/{'movie' if is_movie else 'tv'}/week", {"page": page})
             elif p == "week":
                 week_ago = (today - datetime.timedelta(days=14)).isoformat()
@@ -207,9 +235,7 @@ class TmdbClient:
                     f"{date_field}.lte": today_str,
                 }
                 _apply_common_filters(params)
-                if year:
-                    params["primary_release_year" if is_movie else "first_air_date_year"] = year
-                data = self._get(f"/discover/{'movie' if is_movie else 'tv'}", params)
+                data = _fetch_with_vote_fallback(params)
             elif p == "month":
                 month_ago = (today - datetime.timedelta(days=30)).isoformat()
                 params = {
@@ -219,32 +245,35 @@ class TmdbClient:
                     f"{date_field}.lte": today_str,
                 }
                 _apply_common_filters(params)
-                data = self._get(f"/discover/{'movie' if is_movie else 'tv'}", params)
+                data = _fetch_with_vote_fallback(params)
             elif p == "year":
                 target_year = year.strip() if year.strip().isdigit() else str(today.year)
+                if int(target_year) > today.year:
+                    target_year = str(today.year)
+                min_votes = 20 if (genre or region or min_rating) else (80 if is_movie else 30)
                 params = {
                     "page": page,
                     "sort_by": "vote_average.desc",
-                    "vote_count.gte": 120 if is_movie else 40,
+                    "vote_count.gte": min_votes,
                     f"{date_field}.gte": f"{target_year}-01-01",
                     f"{date_field}.lte": f"{target_year}-12-31" if target_year != str(today.year) else today_str,
                 }
                 _apply_common_filters(params)
-                data = self._get(f"/discover/{'movie' if is_movie else 'tv'}", params)
+                data = _fetch_with_vote_fallback(params)
             else:
+                # 历史榜: dynamically relax vote_count threshold when region/genre/year/rating filters narrow the pool
+                min_votes = 40 if narrow_filter else (1000 if is_movie else 250)
                 params = {
                     "page": page,
                     "sort_by": "vote_average.desc",
-                    "vote_count.gte": 1200 if is_movie else 300,
+                    "vote_count.gte": min_votes,
                 }
                 _apply_common_filters(params)
-                if year:
-                    params["primary_release_year" if is_movie else "first_air_date_year"] = year
-                data = self._get(f"/discover/{'movie' if is_movie else 'tv'}", params)
+                if year.strip().isdigit() and int(year.strip()) <= today.year:
+                    params["primary_release_year" if is_movie else "first_air_date_year"] = year.strip()
+                data = _fetch_with_vote_fallback(params)
         else:
-            ep = "/discover/movie" if is_movie else "/discover/tv"
             if sort_by == "recent":
-                # Recent releases / currently airing window with full filter support
                 recent_start = (today - datetime.timedelta(days=45)).isoformat()
                 recent_end = (today + datetime.timedelta(days=7)).isoformat()
                 params = {
@@ -252,22 +281,21 @@ class TmdbClient:
                     "sort_by": f"{date_field}.desc",
                     f"{date_field}.gte": recent_start,
                     f"{date_field}.lte": recent_end,
-                    "vote_count.gte": 5 if is_movie else 3,
+                    "vote_count.gte": 3 if is_movie else 2,
                 }
             else:
                 params = {
                     "page": page,
                     "sort_by": sort_by or "popularity.desc",
-                    "vote_count.gte": 20 if sort_by == "vote_average.desc" else 0,
+                    "vote_count.gte": 15 if sort_by == "vote_average.desc" else 0,
                 }
             _apply_common_filters(params)
             if year and sort_by != "recent":
                 params["primary_release_year" if is_movie else "first_air_date_year"] = year
-            data = self._get(ep, params)
+            data = _fetch_with_vote_fallback(params)
 
         raw_rows = [r for r in (data.get("results") or []) if isinstance(r, dict)]
         if not is_movie and not query.strip():
-            # Strictly keep animation, variety, talk, and news shows out of TV drama channel
             raw_rows = [
                 r for r in raw_rows
                 if not (TV_EXCLUDED_GENRE_IDS & set(int(g) for g in (r.get("genre_ids") or []) if str(g).isdigit()))
@@ -280,56 +308,6 @@ class TmdbClient:
             "total_pages": min(50, int(data.get("total_pages") or 1)),
             "total_results": int(data.get("total_results") or len(items)),
         }
-
-    def find_official_anime_poster(
-        self,
-        *,
-        bgm_id: str,
-        title: str,
-        original_title: str,
-        anime_kind: str = "tv",
-    ) -> dict[str, str]:
-        """Resolve an official vertical 2:3 TMDB poster for a Bangumi seasonal anime (cached 7 days)."""
-        if not self.is_configured():
-            return {}
-        ck = f"tmdb_bgm_poster_v1_{bgm_id}"
-        cached = self.store.cache_get(ck)
-        if isinstance(cached, dict):
-            return cached
-
-        candidates_q: list[str] = []
-        for raw_t in (original_title, title):
-            t = (raw_t or "").strip()
-            if not t:
-                continue
-            if t not in candidates_q:
-                candidates_q.append(t)
-            cleaned = _SEASON_SUFFIX_RE.sub("", t).strip(" -：:·")
-            if cleaned and len(cleaned) >= 2 and cleaned not in candidates_q:
-                candidates_q.append(cleaned)
-
-        ep = "/search/movie" if anime_kind == "movie" else "/search/tv"
-        result: dict[str, str] = {}
-        for q in candidates_q[:3]:
-            try:
-                data = self._get(ep, {"query": q, "page": 1}, ttl_sec=86400)
-            except Exception:
-                continue
-            rows = [r for r in (data.get("results") or []) if isinstance(r, dict) and r.get("poster_path")]
-            if not rows:
-                continue
-            anim_rows = [r for r in rows if 16 in (r.get("genre_ids") or [])]
-            pick = anim_rows[0] if anim_rows else rows[0]
-            poster_path = str(pick.get("poster_path") or "")
-            if poster_path:
-                result = {
-                    "poster_url": f"{TMDB_IMG_BASE}{poster_path}",
-                    "tmdb_id": str(pick.get("id") or ""),
-                }
-                break
-
-        self.store.cache_set(ck, result, ttl_sec=7 * 86400)
-        return result
 
     def get_detail(self, media_type: str, tmdb_id: str) -> dict[str, Any]:
         is_movie = media_type == "movie"

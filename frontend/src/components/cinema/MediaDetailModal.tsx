@@ -416,18 +416,24 @@ export function MediaDetailModal({
                         <span className="px-1.5 py-0.5 bg-[var(--surface-3)] text-[var(--text)] border border-[var(--border)]">
                           {tor.indexer_name || 'INDEXER'}
                         </span>
-                        {tor.resolution && (
-                          <span className="px-1.5 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] font-extrabold">
-                            {tor.resolution}
-                          </span>
-                        )}
+                        <span
+                          className={`px-1.5 py-0.5 font-extrabold ${
+                            tor.resolution
+                              ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)]'
+                              : 'bg-[var(--surface)] text-[var(--text-3)] border border-[var(--border)]'
+                          }`}
+                        >
+                          {tor.resolution || '未知画质'}
+                        </span>
                         {tor.codec && (
                           <span className="px-1.5 py-0.5 bg-[var(--surface)] text-[var(--text-2)] border border-[var(--border)]">
                             {tor.codec}
                           </span>
                         )}
                         {sz && <span className="text-[var(--text-2)]">{sz}</span>}
-                        {tor.seeders > 0 && <span className="text-[var(--ok)]">SEEDS {tor.seeders}</span>}
+                        <span className={tor.seeders > 0 ? 'text-[var(--ok)] font-bold' : 'text-[var(--text-3)]'}>
+                          活跃做种 {tor.seeders}
+                        </span>
                       </div>
                     </div>
                     <Button
@@ -496,12 +502,12 @@ export function MediaDetailModal({
                         const key = tor.info_hash || tor.download_url || tor.magnet_url || `${tor.title}-${idx}`;
                         const busy = pushingKey === key;
                         const epLabel = tor.is_pack
-                          ? '合集'
+                          ? (tor.pack_label || '合集')
                           : tor.is_ova
                             ? `OVA${tor.episode ? ` ${String(tor.episode).padStart(2, '0')}` : ''}`
                             : tor.episode && tor.episode > 0
                               ? `E${String(tor.episode).padStart(2, '0')}`
-                              : `#${idx + 1}`;
+                              : '资源';
                         const sz = fmtSize(tor.size_bytes);
                         const metaParts = [tor.resolution, sz].filter(Boolean).join(' · ');
                         return (
