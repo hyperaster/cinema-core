@@ -1,0 +1,153 @@
+# -*- coding: utf-8 -*-
+"""Universal RSS / Atom adapter (compatible with Mikan, DMHY, Nyaa RSS and custom feeds)."""
+from __future__ import annotations
+
+import urllib.parse
+from lxml import etree
+
+from app.core.http_client import http_request
+from app.indexers.base import (
+    BaseIndexer,
+    IndexerError,
+    TorrentResult,
+    parse_int,
+    parse_pub_timestamp,
+    parse_size_bytes,
+)
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+
+def _child_text(elem: etree._Element, names: tuple[str, ...]) -> str:
+    for child in elem:
+        if not isinstance(child.tag, str):
+            continue
+        if _local(child.tag) in names and child.text:
+            return child.text.strip()
+    return ""
+
+
+class RssIndexer(BaseIndexer):
+    """Generic RSS/Atom feed indexer supporting {query} URL templates or local keyword filtering."""
+
+    def search(self, query: str, media_type: str = "", limit: int = 50) -> list[TorrentResult]:
+        raw_url = str(self.config.get("rss_url") or self.config.get("base_url") or "").strip()
+        if not raw_url:
+            raise IndexerError("RSS 索引器未配置订阅地址")
+
+        q = (query or "").strip()
+        q_enc = urllib.parse.quote(q)
+        has_placeholder = ("{query}" in raw_url) or ("{query_encoded}" in raw_url)
+        url = raw_url.replace("{query_encoded}", q_enc).replace("{query}", q_enc)
+
+        resp = http_request(url, proxy_url=self.proxy_url, timeout=self.timeout)
+        try:
+            parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
+            root = etree.fromstring(resp.body, parser=parser)
+        except Exception as e:
+            raise IndexerError(f"RSS XML 解析失败: {e}")
+        if root is None:
+            raise IndexerError("RSS 响应内容为空")
+
+        results: list[TorrentResult] = []
+        items = root.xpath(".//*[local-name()='item' or local-name()='entry']")
+        tokens = [tok.lower() for tok in q.split() if tok] if (q and not has_placeholder) else []
+
+        for node in items:
+            title = _child_text(node, ("title",))
+            if not title:
+                continue
+            if tokens and not all(tok in title.lower() for tok in tokens):
+                continue
+
+            download_url = ""
+            magnet_url = ""
+            details_url = _child_text(node, ("link", "guid"))
+            size_bytes = 0
+            seeders = 0
+            leechers = 0
+            info_hash = ""
+            pub_raw = _child_text(node, ("pubdate", "published", "updated"))
+
+            for child in node:
+                if not isinstance(child.tag, str):
+                    continue
+                lname = _local(child.tag)
+                if lname == "enclosure":
+                    href = (child.attrib.get("url") or "").strip()
+                    if href.startswith("magnet:"):
+                        magnet_url = href
+                    elif href:
+                        download_url = href
+                    if child.attrib.get("length"):
+                        size_bytes = max(size_bytes, parse_size_bytes(child.attrib["length"]))
+                elif lname == "link":
+                    href = (child.attrib.get("href") or (child.text or "")).strip()
+                    rel = (child.attrib.get("rel") or "").lower()
+                    ltype = (child.attrib.get("type") or "").lower()
+                    if href.startswith("magnet:"):
+                        magnet_url = href
+                    elif "bittorrent" in ltype or href.lower().endswith(".torrent"):
+                        download_url = href
+                    elif rel in ("", "alternate") and not details_url:
+                        details_url = href
+                elif lname == "torrent":
+                    # Mikan-style <torrent><contentLength>...</contentLength><pubDate>...</pubDate></torrent>
+                    cl = _child_text(child, ("contentlength", "size"))
+                    if cl:
+                        size_bytes = max(size_bytes, parse_size_bytes(cl))
+                    tp = _child_text(child, ("pubdate",))
+                    if tp and not pub_raw:
+                        pub_raw = tp
+                elif lname == "seeders" and child.text:
+                    seeders = parse_int(child.text)
+                elif lname == "leechers" and child.text:
+                    leechers = parse_int(child.text)
+                elif lname == "size" and child.text:
+                    size_bytes = max(size_bytes, parse_size_bytes(child.text))
+                elif lname == "infohash" and child.text:
+                    info_hash = child.text.strip().lower()
+                elif lname == "attr":
+                    aname = (child.attrib.get("name") or "").lower()
+                    aval = (child.attrib.get("value") or "").strip()
+                    if aname == "size":
+                        size_bytes = max(size_bytes, parse_size_bytes(aval))
+                    elif aname == "seeders":
+                        seeders = parse_int(aval)
+                    elif aname == "peers":
+                        leechers = max(0, parse_int(aval) - seeders)
+                    elif aname == "infohash":
+                        info_hash = aval.lower()
+                    elif aname == "magneturl":
+                        magnet_url = aval
+
+            if not download_url and details_url.lower().endswith(".torrent"):
+                download_url = details_url
+            if not download_url and not magnet_url:
+                if details_url.startswith("magnet:"):
+                    magnet_url = details_url
+                elif details_url:
+                    download_url = details_url
+
+            results.append(
+                TorrentResult(
+                    title=title,
+                    download_url=download_url,
+                    magnet_url=magnet_url,
+                    info_hash=info_hash,
+                    details_url=details_url,
+                    size_bytes=size_bytes,
+                    seeders=seeders,
+                    leechers=leechers,
+                    published_at=parse_pub_timestamp(pub_raw),
+                    indexer_id=int(self.config.get("id") or 0),
+                    indexer_name=str(self.config.get("name") or ""),
+                    category=media_type,
+                )
+            )
+            if len(results) >= limit:
+                break
+
+        return results

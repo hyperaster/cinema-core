@@ -1,0 +1,10 @@
+.git
+.gitignore
+frontend/node_modules
+web/
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+assets/

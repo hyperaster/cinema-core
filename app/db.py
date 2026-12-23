@@ -1,0 +1,958 @@
+# -*- coding: utf-8 -*-
+"""SQLite data layer with versioned schema migrations for CINEMA HUB."""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional
+
+from app.config import DEFAULT_SETTINGS, SECRET_SETTING_KEYS
+
+SCHEMA_VERSION = 1
+
+_MIGRATION_V1 = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    is_admin INTEGER NOT NULL DEFAULT 1,
+    token_version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS indexers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    adapter_type TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    categories_json TEXT NOT NULL DEFAULT '["movie","tv","anime"]',
+    base_url TEXT NOT NULL DEFAULT '',
+    api_key TEXT NOT NULL DEFAULT '',
+    rss_url TEXT NOT NULL DEFAULT '',
+    yaml_content TEXT NOT NULL DEFAULT '',
+    use_proxy INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 50,
+    timeout_sec INTEGER NOT NULL DEFAULT 20,
+    last_status TEXT NOT NULL DEFAULT 'idle',
+    last_error TEXT NOT NULL DEFAULT '',
+    last_latency_ms INTEGER NOT NULL DEFAULT 0,
+    last_checked_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    media_type TEXT NOT NULL,
+    anime_kind TEXT NOT NULL DEFAULT 'tv',
+    tmdb_id TEXT NOT NULL DEFAULT '',
+    bgm_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    original_title TEXT NOT NULL DEFAULT '',
+    year TEXT NOT NULL DEFAULT '',
+    poster_url TEXT NOT NULL DEFAULT '',
+    season INTEGER NOT NULL DEFAULT 1,
+    total_episodes INTEGER NOT NULL DEFAULT 0,
+    current_episode INTEGER NOT NULL DEFAULT 0,
+    episode_offset INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'ongoing',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    indexer_ids_json TEXT NOT NULL DEFAULT '[]',
+    rss_url TEXT NOT NULL DEFAULT '',
+    subgroup TEXT NOT NULL DEFAULT '',
+    include_rules_json TEXT NOT NULL DEFAULT '[]',
+    exclude_rules_json TEXT NOT NULL DEFAULT '[]',
+    last_episode_at INTEGER NOT NULL DEFAULT 0,
+    last_checked_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS download_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    torrent_hash TEXT NOT NULL DEFAULT '',
+    torrent_tag TEXT NOT NULL DEFAULT '',
+    torrent_name TEXT NOT NULL DEFAULT '',
+    media_type TEXT NOT NULL,
+    anime_kind TEXT NOT NULL DEFAULT '',
+    tmdb_id TEXT NOT NULL DEFAULT '',
+    bgm_id TEXT NOT NULL DEFAULT '',
+    subscription_id INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    original_title TEXT NOT NULL DEFAULT '',
+    year TEXT NOT NULL DEFAULT '',
+    poster_url TEXT NOT NULL DEFAULT '',
+    season INTEGER NOT NULL DEFAULT 1,
+    episode INTEGER NOT NULL DEFAULT 0,
+    episode_offset INTEGER NOT NULL DEFAULT 0,
+    is_season_pack INTEGER NOT NULL DEFAULT 0,
+    indexer_id INTEGER NOT NULL DEFAULT 0,
+    indexer_name TEXT NOT NULL DEFAULT '',
+    download_url TEXT NOT NULL DEFAULT '',
+    save_path TEXT NOT NULL DEFAULT '',
+    target_path TEXT NOT NULL DEFAULT '',
+    organize_mode TEXT NOT NULL DEFAULT 'hardlink',
+    status TEXT NOT NULL DEFAULT 'queued',
+    progress REAL NOT NULL DEFAULT 0.0,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    error_msg TEXT NOT NULL DEFAULT '',
+    files_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS organize_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL DEFAULT 0,
+    media_type TEXT NOT NULL,
+    anime_kind TEXT NOT NULL DEFAULT '',
+    src_path TEXT NOT NULL,
+    dst_path TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    status TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS metadata_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON download_tasks(status);
+CREATE INDEX IF NOT EXISTS idx_tasks_media ON download_tasks(media_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_subs_media ON subscriptions(media_type, status);
+CREATE INDEX IF NOT EXISTS idx_logs_created ON organize_logs(created_at DESC);
+"""
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+class DataStore:
+    """Thread-safe SQLite store with versioned migrations and clean domain accessors."""
+
+    def __init__(self, data_dir: str):
+        self.data_dir = os.path.abspath(data_dir)
+        os.makedirs(self.data_dir, exist_ok=True)
+        self.db_path = os.path.join(self.data_dir, "cinema.db")
+        self._lock = threading.RLock()
+        self._init_db()
+
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            con = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
+            con.row_factory = sqlite3.Row
+            try:
+                con.execute("PRAGMA journal_mode=WAL;")
+                con.execute("PRAGMA foreign_keys=ON;")
+                yield con
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+            finally:
+                con.close()
+
+    def _init_db(self) -> None:
+        with self._conn() as con:
+            con.executescript(_MIGRATION_V1)
+            row = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+            if not row:
+                con.execute(
+                    "INSERT INTO meta(key, value) VALUES ('schema_version', ?)",
+                    (str(SCHEMA_VERSION),),
+                )
+            sec = con.execute("SELECT value FROM meta WHERE key='jwt_secret'").fetchone()
+            if not sec:
+                con.execute(
+                    "INSERT INTO meta(key, value) VALUES ('jwt_secret', ?)",
+                    (secrets.token_hex(32),),
+                )
+
+    # ---- Auth / User (Single-admin model) ----
+
+    def get_jwt_secret(self) -> str:
+        with self._conn() as con:
+            row = con.execute("SELECT value FROM meta WHERE key='jwt_secret'").fetchone()
+            return str(row["value"]) if row else ""
+
+    def has_any_user(self) -> bool:
+        with self._conn() as con:
+            row = con.execute("SELECT COUNT(1) AS c FROM users").fetchone()
+            return bool(row and int(row["c"]) > 0)
+
+    def create_initial_admin(self, username: str, password_hash: str) -> dict[str, Any]:
+        uname = username.strip()
+        if not uname or " " in uname or len(uname) < 2 or len(uname) > 48:
+            raise ValueError("管理员账号长度需为 2 至 48 位且不含空格")
+        now = _now()
+        with self._conn() as con:
+            row = con.execute("SELECT COUNT(1) AS c FROM users").fetchone()
+            if row and int(row["c"]) > 0:
+                raise ValueError("管理员账号已存在，请直接登录")
+            cur = con.execute(
+                "INSERT INTO users(username, password_hash, is_admin, token_version, created_at, updated_at) "
+                "VALUES (?, ?, 1, 1, ?, ?)",
+                (uname, password_hash, now, now),
+            )
+            uid = int(cur.lastrowid)
+        return self.get_user_by_id(uid) or {}
+
+    def get_user_by_id(self, uid: int, include_secrets: bool = False) -> Optional[dict[str, Any]]:
+        with self._conn() as con:
+            row = con.execute("SELECT * FROM users WHERE id = ?", (int(uid),)).fetchone()
+            if not row:
+                return None
+            return self._row_to_user(row, include_secrets)
+
+    def get_user_by_username(self, username: str, include_secrets: bool = False) -> Optional[dict[str, Any]]:
+        with self._conn() as con:
+            row = con.execute("SELECT * FROM users WHERE username = ?", (username.strip(),)).fetchone()
+            if not row:
+                return None
+            return self._row_to_user(row, include_secrets)
+
+    def update_username(self, uid: int, new_username: str) -> dict[str, Any]:
+        uname = new_username.strip()
+        if not uname or " " in uname or len(uname) < 2 or len(uname) > 48:
+            raise ValueError("账号长度需为 2 至 48 位且不含空格")
+        now = _now()
+        with self._conn() as con:
+            con.execute(
+                "UPDATE users SET username = ?, updated_at = ? WHERE id = ?",
+                (uname, now, int(uid)),
+            )
+        return self.get_user_by_id(uid) or {}
+
+    def update_password(self, uid: int, new_hash: str) -> dict[str, Any]:
+        now = _now()
+        with self._conn() as con:
+            con.execute(
+                "UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?",
+                (new_hash, now, int(uid)),
+            )
+        return self.get_user_by_id(uid, include_secrets=True) or {}
+
+    def bump_token_version(self, uid: int) -> None:
+        with self._conn() as con:
+            con.execute(
+                "UPDATE users SET token_version = token_version + 1, updated_at = ? WHERE id = ?",
+                (_now(), int(uid)),
+            )
+
+    @staticmethod
+    def _row_to_user(row: sqlite3.Row, include_secrets: bool) -> dict[str, Any]:
+        d = {
+            "id": int(row["id"]),
+            "username": str(row["username"]),
+            "is_admin": bool(row["is_admin"]),
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+        if include_secrets:
+            d["password_hash"] = str(row["password_hash"])
+            d["token_version"] = int(row["token_version"])
+        return d
+
+    # ---- Settings ----
+
+    def get_settings(self) -> dict[str, Any]:
+        out = dict(DEFAULT_SETTINGS)
+        with self._conn() as con:
+            for row in con.execute("SELECT key, value_json FROM settings"):
+                try:
+                    out[str(row["key"])] = json.loads(row["value_json"])
+                except Exception:
+                    pass
+        return out
+
+    def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        current = self.get_settings()
+        now = _now()
+        with self._conn() as con:
+            for key, val in patch.items():
+                if key not in DEFAULT_SETTINGS:
+                    continue
+                # Preserve existing secret when client sends empty string unless explicitly cleared via clear_<key>
+                if key in SECRET_SETTING_KEYS and val == "" and not patch.get(f"clear_{key}"):
+                    continue
+                current[key] = val
+                con.execute(
+                    "INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                    (key, json.dumps(val, ensure_ascii=False), now),
+                )
+            for key in SECRET_SETTING_KEYS:
+                if patch.get(f"clear_{key}"):
+                    current[key] = ""
+                    con.execute(
+                        "INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                        (key, json.dumps(""), now),
+                    )
+        return current
+
+    # ---- Indexers ----
+
+    def list_indexers(self, include_secrets: bool = False) -> list[dict[str, Any]]:
+        with self._conn() as con:
+            rows = con.execute(
+                "SELECT * FROM indexers ORDER BY priority ASC, id ASC"
+            ).fetchall()
+            return [self._row_to_indexer(r, include_secrets) for r in rows]
+
+    def get_indexer(self, indexer_id: int, include_secrets: bool = False) -> Optional[dict[str, Any]]:
+        with self._conn() as con:
+            row = con.execute("SELECT * FROM indexers WHERE id = ?", (int(indexer_id),)).fetchone()
+            return self._row_to_indexer(row, include_secrets) if row else None
+
+    def create_indexer(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ValueError("索引器名称不能为空")
+        adapter = str(payload.get("adapter_type") or "").strip().lower()
+        if adapter not in ("yaml", "rss", "torznab"):
+            raise ValueError("索引器类型仅支持 yaml / rss / torznab")
+        cats = self._normalize_categories(payload.get("categories"))
+        now = _now()
+        with self._conn() as con:
+            try:
+                cur = con.execute(
+                    "INSERT INTO indexers(name, adapter_type, enabled, categories_json, base_url, api_key, rss_url, "
+                    "yaml_content, use_proxy, priority, timeout_sec, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        name,
+                        adapter,
+                        1 if payload.get("enabled", True) else 0,
+                        json.dumps(cats),
+                        str(payload.get("base_url") or "").strip(),
+                        str(payload.get("api_key") or "").strip(),
+                        str(payload.get("rss_url") or "").strip(),
+                        str(payload.get("yaml_content") or ""),
+                        1 if payload.get("use_proxy", False) else 0,
+                        int(payload.get("priority", 50)),
+                        max(5, min(90, int(payload.get("timeout_sec", 20)))),
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                raise ValueError(f"索引器名称「{name}」已存在")
+            idx_id = int(cur.lastrowid)
+        return self.get_indexer(idx_id) or {}
+
+    def update_indexer(self, indexer_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        existing = self.get_indexer(indexer_id, include_secrets=True)
+        if not existing:
+            raise ValueError("索引器不存在")
+        name = str(payload.get("name", existing["name"])).strip()
+        if not name:
+            raise ValueError("索引器名称不能为空")
+        adapter = str(payload.get("adapter_type", existing["adapter_type"])).strip().lower()
+        if adapter not in ("yaml", "rss", "torznab"):
+            raise ValueError("索引器类型仅支持 yaml / rss / torznab")
+        cats = self._normalize_categories(payload.get("categories", existing["categories"]))
+        api_key = existing["api_key"]
+        if "api_key" in payload:
+            raw_key = str(payload["api_key"] or "").strip()
+            if raw_key or payload.get("clear_api_key"):
+                api_key = "" if payload.get("clear_api_key") else raw_key
+        now = _now()
+        with self._conn() as con:
+            try:
+                con.execute(
+                    "UPDATE indexers SET name=?, adapter_type=?, enabled=?, categories_json=?, base_url=?, "
+                    "api_key=?, rss_url=?, yaml_content=?, use_proxy=?, priority=?, timeout_sec=?, updated_at=? "
+                    "WHERE id=?",
+                    (
+                        name,
+                        adapter,
+                        1 if payload.get("enabled", existing["enabled"]) else 0,
+                        json.dumps(cats),
+                        str(payload.get("base_url", existing["base_url"]) or "").strip(),
+                        api_key,
+                        str(payload.get("rss_url", existing["rss_url"]) or "").strip(),
+                        str(payload.get("yaml_content", existing["yaml_content"]) or ""),
+                        1 if payload.get("use_proxy", existing["use_proxy"]) else 0,
+                        int(payload.get("priority", existing["priority"])),
+                        max(5, min(90, int(payload.get("timeout_sec", existing["timeout_sec"])))),
+                        now,
+                        int(indexer_id),
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                raise ValueError(f"索引器名称「{name}」已被占用")
+        return self.get_indexer(indexer_id) or {}
+
+    def delete_indexer(self, indexer_id: int) -> bool:
+        with self._conn() as con:
+            cur = con.execute("DELETE FROM indexers WHERE id = ?", (int(indexer_id),))
+            return cur.rowcount > 0
+
+    def update_indexer_health(self, indexer_id: int, status: str, latency_ms: int, error: str = "") -> None:
+        with self._conn() as con:
+            con.execute(
+                "UPDATE indexers SET last_status=?, last_latency_ms=?, last_error=?, last_checked_at=? WHERE id=?",
+                (status, int(latency_ms), error[:500], _now(), int(indexer_id)),
+            )
+
+    @staticmethod
+    def _normalize_categories(raw: Any) -> list[str]:
+        valid = ("movie", "tv", "anime")
+        if isinstance(raw, list):
+            out = [c for c in valid if c in raw]
+            return out or list(valid)
+        return list(valid)
+
+    @staticmethod
+    def _row_to_indexer(row: sqlite3.Row, include_secrets: bool) -> dict[str, Any]:
+        try:
+            cats = json.loads(row["categories_json"])
+        except Exception:
+            cats = ["movie", "tv", "anime"]
+        d = {
+            "id": int(row["id"]),
+            "name": str(row["name"]),
+            "adapter_type": str(row["adapter_type"]),
+            "enabled": bool(row["enabled"]),
+            "categories": cats,
+            "base_url": str(row["base_url"]),
+            "api_key_set": bool(row["api_key"]),
+            "api_key": str(row["api_key"]) if include_secrets else "",
+            "rss_url": str(row["rss_url"]),
+            "yaml_content": str(row["yaml_content"]),
+            "use_proxy": bool(row["use_proxy"]),
+            "priority": int(row["priority"]),
+            "timeout_sec": int(row["timeout_sec"]),
+            "last_status": str(row["last_status"]),
+            "last_error": str(row["last_error"]),
+            "last_latency_ms": int(row["last_latency_ms"]),
+            "last_checked_at": int(row["last_checked_at"]),
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+        return d
+
+    # ---- Download Tasks ----
+
+    def create_task(self, payload: dict[str, Any]) -> dict[str, Any]:
+        now = _now()
+        with self._conn() as con:
+            cur = con.execute(
+                "INSERT INTO download_tasks("
+                "torrent_hash, torrent_tag, torrent_name, media_type, anime_kind, tmdb_id, bgm_id, "
+                "subscription_id, title, original_title, year, poster_url, season, episode, episode_offset, "
+                "is_season_pack, indexer_id, indexer_name, download_url, save_path, target_path, "
+                "organize_mode, status, progress, size_bytes, error_msg, files_json, created_at, updated_at"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(payload.get("torrent_hash") or ""),
+                    str(payload.get("torrent_tag") or ""),
+                    str(payload.get("torrent_name") or ""),
+                    str(payload.get("media_type") or "movie"),
+                    str(payload.get("anime_kind") or ""),
+                    str(payload.get("tmdb_id") or ""),
+                    str(payload.get("bgm_id") or ""),
+                    int(payload.get("subscription_id") or 0),
+                    str(payload.get("title") or ""),
+                    str(payload.get("original_title") or ""),
+                    str(payload.get("year") or ""),
+                    str(payload.get("poster_url") or ""),
+                    int(payload.get("season") or 1),
+                    int(payload.get("episode") or 0),
+                    int(payload.get("episode_offset") or 0),
+                    1 if payload.get("is_season_pack") else 0,
+                    int(payload.get("indexer_id") or 0),
+                    str(payload.get("indexer_name") or ""),
+                    str(payload.get("download_url") or ""),
+                    str(payload.get("save_path") or ""),
+                    str(payload.get("target_path") or ""),
+                    str(payload.get("organize_mode") or "hardlink"),
+                    str(payload.get("status") or "queued"),
+                    float(payload.get("progress") or 0.0),
+                    int(payload.get("size_bytes") or 0),
+                    str(payload.get("error_msg") or ""),
+                    json.dumps(payload.get("files") or [], ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            tid = int(cur.lastrowid)
+        return self.get_task(tid) or {}
+
+    def get_task(self, task_id: int) -> Optional[dict[str, Any]]:
+        with self._conn() as con:
+            row = con.execute("SELECT * FROM download_tasks WHERE id = ?", (int(task_id),)).fetchone()
+            return self._row_to_task(row) if row else None
+
+    def list_tasks(self, media_type: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        with self._conn() as con:
+            if media_type:
+                rows = con.execute(
+                    "SELECT * FROM download_tasks WHERE media_type = ? ORDER BY created_at DESC LIMIT ?",
+                    (media_type, int(limit)),
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT * FROM download_tasks ORDER BY created_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [self._row_to_task(r) for r in rows]
+
+    def list_active_tasks(self) -> list[dict[str, Any]]:
+        with self._conn() as con:
+            rows = con.execute(
+                "SELECT * FROM download_tasks WHERE status IN ('queued', 'downloading') ORDER BY id ASC"
+            ).fetchall()
+            return [self._row_to_task(r) for r in rows]
+
+    def update_task(self, task_id: int, **fields: Any) -> Optional[dict[str, Any]]:
+        allowed = {
+            "torrent_hash", "torrent_tag", "torrent_name", "save_path", "target_path",
+            "status", "progress", "size_bytes", "error_msg", "files_json", "season",
+            "episode", "episode_offset", "anime_kind", "title", "original_title", "year",
+            "organize_mode",
+        }
+        sets: list[str] = []
+        vals: list[Any] = []
+        for k, v in fields.items():
+            if k == "files":
+                sets.append("files_json = ?")
+                vals.append(json.dumps(v, ensure_ascii=False))
+            elif k in allowed:
+                sets.append(f"{k} = ?")
+                vals.append(v)
+        if not sets:
+            return self.get_task(task_id)
+        sets.append("updated_at = ?")
+        vals.append(_now())
+        vals.append(int(task_id))
+        with self._conn() as con:
+            con.execute(f"UPDATE download_tasks SET {', '.join(sets)} WHERE id = ?", vals)
+        return self.get_task(task_id)
+
+    def delete_task(self, task_id: int) -> bool:
+        with self._conn() as con:
+            cur = con.execute("DELETE FROM download_tasks WHERE id = ?", (int(task_id),))
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            files = json.loads(row["files_json"])
+        except Exception:
+            files = []
+        return {
+            "id": int(row["id"]),
+            "torrent_hash": str(row["torrent_hash"]),
+            "torrent_tag": str(row["torrent_tag"]),
+            "torrent_name": str(row["torrent_name"]),
+            "media_type": str(row["media_type"]),
+            "anime_kind": str(row["anime_kind"]),
+            "tmdb_id": str(row["tmdb_id"]),
+            "bgm_id": str(row["bgm_id"]),
+            "subscription_id": int(row["subscription_id"]),
+            "title": str(row["title"]),
+            "original_title": str(row["original_title"]),
+            "year": str(row["year"]),
+            "poster_url": str(row["poster_url"]),
+            "season": int(row["season"]),
+            "episode": int(row["episode"]),
+            "episode_offset": int(row["episode_offset"]),
+            "is_season_pack": bool(row["is_season_pack"]),
+            "indexer_id": int(row["indexer_id"]),
+            "indexer_name": str(row["indexer_name"]),
+            "download_url": str(row["download_url"]),
+            "save_path": str(row["save_path"]),
+            "target_path": str(row["target_path"]),
+            "organize_mode": str(row["organize_mode"]),
+            "status": str(row["status"]),
+            "progress": float(row["progress"]),
+            "size_bytes": int(row["size_bytes"]),
+            "error_msg": str(row["error_msg"]),
+            "files": files,
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+
+    # ---- Organize Logs ----
+
+    def add_organize_log(
+        self,
+        task_id: int,
+        media_type: str,
+        anime_kind: str,
+        src_path: str,
+        dst_path: str,
+        mode: str,
+        status: str,
+        message: str = "",
+    ) -> None:
+        with self._conn() as con:
+            con.execute(
+                "INSERT INTO organize_logs(task_id, media_type, anime_kind, src_path, dst_path, mode, status, message, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (int(task_id), media_type, anime_kind, src_path, dst_path, mode, status, message[:500], _now()),
+            )
+
+    def list_organize_logs(self, media_type: str = "", limit: int = 80) -> list[dict[str, Any]]:
+        with self._conn() as con:
+            if media_type:
+                rows = con.execute(
+                    "SELECT * FROM organize_logs WHERE media_type = ? ORDER BY created_at DESC LIMIT ?",
+                    (media_type, int(limit)),
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT * FROM organize_logs ORDER BY created_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ---- Subscriptions CRUD & Stalled Detection ----
+
+    def list_subscriptions(
+        self,
+        media_type: str = "",
+        *,
+        status_filter: str = "",
+        anime_kind: str = "",
+        stalled_days: int = 14,
+    ) -> list[dict[str, Any]]:
+        now = _now()
+        cutoff = now - max(1, int(stalled_days)) * 86400
+        sql = "SELECT * FROM subscriptions WHERE 1=1"
+        params: list[Any] = []
+        if media_type:
+            sql += " AND media_type = ?"
+            params.append(media_type)
+        if anime_kind:
+            sql += " AND anime_kind = ?"
+            params.append(anime_kind)
+        if status_filter in ("ongoing", "completed", "paused"):
+            sql += " AND status = ?"
+            params.append(status_filter)
+        sql += " ORDER BY enabled DESC, updated_at DESC, id DESC"
+        with self._conn() as con:
+            rows = con.execute(sql, params).fetchall()
+            items = [self._row_to_sub(r, now, cutoff) for r in rows]
+        if status_filter == "stalled":
+            items = [i for i in items if i["is_stalled"]]
+        return items
+
+    def get_subscription(self, sub_id: int, stalled_days: int = 14) -> Optional[dict[str, Any]]:
+        now = _now()
+        cutoff = now - max(1, int(stalled_days)) * 86400
+        with self._conn() as con:
+            row = con.execute("SELECT * FROM subscriptions WHERE id = ?", (int(sub_id),)).fetchone()
+            return self._row_to_sub(row, now, cutoff) if row else None
+
+    def find_existing_subscription(
+        self,
+        media_type: str,
+        *,
+        tmdb_id: str = "",
+        bgm_id: str = "",
+        title: str = "",
+        season: int = 1,
+    ) -> Optional[dict[str, Any]]:
+        with self._conn() as con:
+            if tmdb_id:
+                row = con.execute(
+                    "SELECT * FROM subscriptions WHERE media_type=? AND tmdb_id=? AND season=?",
+                    (media_type, str(tmdb_id), int(season)),
+                ).fetchone()
+                if row:
+                    return self._row_to_sub(row, _now(), _now())
+            if bgm_id:
+                row = con.execute(
+                    "SELECT * FROM subscriptions WHERE media_type=? AND bgm_id=? AND season=?",
+                    (media_type, str(bgm_id), int(season)),
+                ).fetchone()
+                if row:
+                    return self._row_to_sub(row, _now(), _now())
+            if title:
+                row = con.execute(
+                    "SELECT * FROM subscriptions WHERE media_type=? AND title=? AND season=?",
+                    (media_type, title.strip(), int(season)),
+                ).fetchone()
+                if row:
+                    return self._row_to_sub(row, _now(), _now())
+        return None
+
+    def create_subscription(self, payload: dict[str, Any]) -> dict[str, Any]:
+        media_type = str(payload.get("media_type") or "").strip().lower()
+        if media_type not in ("tv", "anime"):
+            raise ValueError("仅电视剧与动画片支持订阅功能")
+        title = str(payload.get("title") or "").strip()
+        if not title:
+            raise ValueError("订阅作品标题不能为空")
+        anime_kind = str(payload.get("anime_kind") or ("tv" if media_type == "anime" else "")).strip().lower()
+        if media_type == "anime" and anime_kind not in ("tv", "movie", "ova"):
+            anime_kind = "tv"
+        status = str(payload.get("status") or "ongoing").strip().lower()
+        if status not in ("ongoing", "completed", "paused"):
+            status = "ongoing"
+        now = _now()
+        with self._conn() as con:
+            cur = con.execute(
+                "INSERT INTO subscriptions("
+                "media_type, anime_kind, tmdb_id, bgm_id, title, original_title, year, poster_url, "
+                "season, total_episodes, current_episode, episode_offset, status, enabled, "
+                "indexer_ids_json, rss_url, subgroup, include_rules_json, exclude_rules_json, "
+                "last_episode_at, last_checked_at, created_at, updated_at"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    media_type,
+                    anime_kind,
+                    str(payload.get("tmdb_id") or "").strip(),
+                    str(payload.get("bgm_id") or "").strip(),
+                    title,
+                    str(payload.get("original_title") or title).strip(),
+                    str(payload.get("year") or "").strip(),
+                    str(payload.get("poster_url") or "").strip(),
+                    max(0, int(payload.get("season", 1))),
+                    max(0, int(payload.get("total_episodes", 0))),
+                    max(0, int(payload.get("current_episode", 0))),
+                    int(payload.get("episode_offset", 0)),
+                    status,
+                    1 if payload.get("enabled", True) else 0,
+                    json.dumps([int(x) for x in (payload.get("indexer_ids") or []) if str(x).isdigit()]),
+                    str(payload.get("rss_url") or "").strip(),
+                    str(payload.get("subgroup") or "").strip(),
+                    json.dumps([str(x).strip() for x in (payload.get("include_rules") or []) if str(x).strip()], ensure_ascii=False),
+                    json.dumps([str(x).strip() for x in (payload.get("exclude_rules") or []) if str(x).strip()], ensure_ascii=False),
+                    int(payload.get("last_episode_at") or 0),
+                    0,
+                    now,
+                    now,
+                ),
+            )
+            sid = int(cur.lastrowid)
+        return self.get_subscription(sid) or {}
+
+    def update_subscription(self, sub_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+        existing = self.get_subscription(sub_id)
+        if not existing:
+            raise ValueError("订阅记录不存在")
+        sets: list[str] = []
+        vals: list[Any] = []
+        mapping = {
+            "anime_kind": lambda v: str(v or "tv").strip().lower(),
+            "tmdb_id": lambda v: str(v or "").strip(),
+            "bgm_id": lambda v: str(v or "").strip(),
+            "title": lambda v: str(v or "").strip(),
+            "original_title": lambda v: str(v or "").strip(),
+            "year": lambda v: str(v or "").strip(),
+            "poster_url": lambda v: str(v or "").strip(),
+            "season": lambda v: max(0, int(v)),
+            "total_episodes": lambda v: max(0, int(v)),
+            "current_episode": lambda v: max(0, int(v)),
+            "episode_offset": lambda v: int(v),
+            "status": lambda v: str(v) if str(v) in ("ongoing", "completed", "paused") else existing["status"],
+            "enabled": lambda v: 1 if v else 0,
+            "rss_url": lambda v: str(v or "").strip(),
+            "subgroup": lambda v: str(v or "").strip(),
+            "last_episode_at": lambda v: int(v),
+            "last_checked_at": lambda v: int(v),
+        }
+        for k, conv in mapping.items():
+            if k in payload:
+                sets.append(f"{k} = ?")
+                vals.append(conv(payload[k]))
+        if "indexer_ids" in payload:
+            sets.append("indexer_ids_json = ?")
+            vals.append(json.dumps([int(x) for x in (payload["indexer_ids"] or []) if str(x).isdigit()]))
+        if "include_rules" in payload:
+            sets.append("include_rules_json = ?")
+            vals.append(json.dumps([str(x).strip() for x in (payload["include_rules"] or []) if str(x).strip()], ensure_ascii=False))
+        if "exclude_rules" in payload:
+            sets.append("exclude_rules_json = ?")
+            vals.append(json.dumps([str(x).strip() for x in (payload["exclude_rules"] or []) if str(x).strip()], ensure_ascii=False))
+        if not sets:
+            return existing
+        sets.append("updated_at = ?")
+        vals.append(_now())
+        vals.append(int(sub_id))
+        with self._conn() as con:
+            con.execute(f"UPDATE subscriptions SET {', '.join(sets)} WHERE id = ?", vals)
+        return self.get_subscription(sub_id) or {}
+
+    def delete_subscription(self, sub_id: int) -> bool:
+        with self._conn() as con:
+            cur = con.execute("DELETE FROM subscriptions WHERE id = ?", (int(sub_id),))
+            return cur.rowcount > 0
+
+    def list_dispatched_episodes(self, sub_id: int) -> set[tuple[int, int]]:
+        with self._conn() as con:
+            rows = con.execute(
+                "SELECT season, episode FROM download_tasks WHERE subscription_id = ? AND status != 'failed'",
+                (int(sub_id),),
+            ).fetchall()
+            return {(int(r["season"]), int(r["episode"])) for r in rows}
+
+    def list_due_subscriptions(self, poll_minutes: int = 30) -> list[dict[str, Any]]:
+        now = _now()
+        due_before = now - max(5, int(poll_minutes)) * 60
+        with self._conn() as con:
+            rows = con.execute(
+                "SELECT * FROM subscriptions WHERE enabled = 1 AND status = 'ongoing' AND last_checked_at <= ? ORDER BY last_checked_at ASC",
+                (due_before,),
+            ).fetchall()
+            return [self._row_to_sub(r, now, now) for r in rows]
+
+    @staticmethod
+    def _row_to_sub(row: sqlite3.Row, now: int, cutoff: int) -> dict[str, Any]:
+        def _jlist(raw: Any) -> list[Any]:
+            try:
+                v = json.loads(raw)
+                return v if isinstance(v, list) else []
+            except Exception:
+                return []
+
+        enabled = bool(row["enabled"])
+        status = str(row["status"])
+        total_ep = int(row["total_episodes"])
+        cur_ep = int(row["current_episode"])
+        last_ep_at = int(row["last_episode_at"])
+        created_at = int(row["created_at"])
+        ref_ts = last_ep_at if last_ep_at > 0 else created_at
+        unfinished = (total_ep == 0) or (cur_ep < total_ep)
+        is_stalled = bool(enabled and status == "ongoing" and unfinished and ref_ts > 0 and ref_ts < cutoff)
+        days_since = max(0, (now - ref_ts) // 86400) if ref_ts > 0 else 0
+
+        return {
+            "id": int(row["id"]),
+            "media_type": str(row["media_type"]),
+            "anime_kind": str(row["anime_kind"]),
+            "tmdb_id": str(row["tmdb_id"]),
+            "bgm_id": str(row["bgm_id"]),
+            "title": str(row["title"]),
+            "original_title": str(row["original_title"]),
+            "year": str(row["year"]),
+            "poster_url": str(row["poster_url"]),
+            "season": int(row["season"]),
+            "total_episodes": total_ep,
+            "current_episode": cur_ep,
+            "episode_offset": int(row["episode_offset"]),
+            "status": status,
+            "enabled": enabled,
+            "indexer_ids": _jlist(row["indexer_ids_json"]),
+            "rss_url": str(row["rss_url"]),
+            "subgroup": str(row["subgroup"]),
+            "include_rules": _jlist(row["include_rules_json"]),
+            "exclude_rules": _jlist(row["exclude_rules_json"]),
+            "last_episode_at": last_ep_at,
+            "last_checked_at": int(row["last_checked_at"]),
+            "is_stalled": is_stalled,
+            "days_since_update": days_since,
+            "created_at": created_at,
+            "updated_at": int(row["updated_at"]),
+        }
+
+    def get_media_kpi_summary(self, media_type: str, stalled_days: int = 14) -> dict[str, Any]:
+        cutoff = _now() - max(1, int(stalled_days)) * 86400
+        with self._conn() as con:
+            t_active = con.execute(
+                "SELECT COUNT(1) FROM download_tasks WHERE media_type=? AND status IN ('queued','downloading')",
+                (media_type,),
+            ).fetchone()[0]
+            t_pending = con.execute(
+                "SELECT COUNT(1) FROM download_tasks WHERE media_type=? AND status IN ('organizing','manual','failed')",
+                (media_type,),
+            ).fetchone()[0]
+            t_done = con.execute(
+                "SELECT COUNT(1) FROM download_tasks WHERE media_type=? AND status='organized'",
+                (media_type,),
+            ).fetchone()[0]
+            idx_rows = con.execute("SELECT enabled, categories_json FROM indexers").fetchall()
+            idx_count = 0
+            for r in idx_rows:
+                if not r["enabled"]:
+                    continue
+                try:
+                    if media_type in json.loads(r["categories_json"]):
+                        idx_count += 1
+                except Exception:
+                    pass
+            sub_active = con.execute(
+                "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND enabled=1 AND status='ongoing'",
+                (media_type,),
+            ).fetchone()[0]
+            sub_completed = con.execute(
+                "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND status='completed'",
+                (media_type,),
+            ).fetchone()[0]
+            sub_stalled = con.execute(
+                "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND enabled=1 AND status='ongoing' "
+                "AND (total_episodes = 0 OR current_episode < total_episodes) "
+                "AND ((last_episode_at > 0 AND last_episode_at < ?) OR (last_episode_at = 0 AND created_at < ?))",
+                (media_type, cutoff, cutoff),
+            ).fetchone()[0]
+            anime_kinds = {"tv": 0, "movie": 0, "ova": 0}
+            if media_type == "anime":
+                for row in con.execute(
+                    "SELECT anime_kind, COUNT(1) AS c FROM subscriptions WHERE media_type='anime' GROUP BY anime_kind"
+                ).fetchall():
+                    k = str(row["anime_kind"] or "tv")
+                    if k in anime_kinds:
+                        anime_kinds[k] = int(row["c"])
+            return {
+                "downloading": int(t_active),
+                "pending_organize": int(t_pending),
+                "organized": int(t_done),
+                "indexers": int(idx_count),
+                "sub_active": int(sub_active),
+                "sub_completed": int(sub_completed),
+                "sub_stalled": int(sub_stalled),
+                "anime_kinds": anime_kinds,
+            }
+
+    # ---- Metadata Cache ----
+
+    def cache_get(self, key: str) -> Optional[Any]:
+        now = _now()
+        with self._conn() as con:
+            row = con.execute(
+                "SELECT payload_json, expires_at FROM metadata_cache WHERE cache_key = ?",
+                (key,),
+            ).fetchone()
+            if not row or int(row["expires_at"]) < now:
+                return None
+            try:
+                return json.loads(row["payload_json"])
+            except Exception:
+                return None
+
+    def cache_set(self, key: str, payload: Any, ttl_sec: int = 1800) -> None:
+        exp = _now() + max(60, int(ttl_sec))
+        with self._conn() as con:
+            con.execute(
+                "INSERT INTO metadata_cache(cache_key, payload_json, expires_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json, expires_at=excluded.expires_at",
+                (key, json.dumps(payload, ensure_ascii=False), exp),
+            )
+            # Prune expired rows opportunistically
+            con.execute("DELETE FROM metadata_cache WHERE expires_at < ?", (_now() - 3600,))

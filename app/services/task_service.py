@@ -1,0 +1,197 @@
+# -*- coding: utf-8 -*-
+"""Task service: Ani-RSS metadata-bound download creation, qBittorrent polling, and unified organizing."""
+from __future__ import annotations
+
+import os
+import re
+import uuid
+from typing import Any
+
+from app.core.http_client import http_request
+from app.core.notify import send_ntfy
+from app.db import DataStore
+from app.downloader.qbittorrent import DownloaderError, QBittorrentClient, map_remote_path_to_local
+from app.organizer.engine import OrganizerEngine
+from app.organizer.templates import sanitize_segment
+
+_MAGNET_HASH_RE = re.compile(r"btih:([A-Fa-f0-9]{40})", re.I)
+
+
+class TaskService:
+    def __init__(self, store: DataStore):
+        self.store = store
+        self.organizer = OrganizerEngine(store)
+
+    def _qb(self) -> QBittorrentClient:
+        st = self.store.get_settings()
+        return QBittorrentClient(
+            base_url=str(st.get("qb_url") or ""),
+            username=str(st.get("qb_username") or ""),
+            password=str(st.get("qb_password") or ""),
+        )
+
+    def test_qb(self) -> dict[str, Any]:
+        return self._qb().test()
+
+    def create_download_task(self, payload: dict[str, Any]) -> dict[str, Any]:
+        st = self.store.get_settings()
+        media_type = str(payload.get("media_type") or "movie").lower()
+        if media_type not in ("movie", "tv", "anime"):
+            raise ValueError("不支持的媒体类型")
+        anime_kind = str(payload.get("anime_kind") or ("tv" if media_type == "anime" else "")).lower()
+        title = str(payload.get("title") or "").strip()
+        if not title:
+            raise ValueError("作品标题不能为空")
+        download_url = str(payload.get("download_url") or "").strip()
+        magnet_url = str(payload.get("magnet_url") or "").strip()
+        source_link = magnet_url or download_url
+        if not source_link:
+            raise ValueError("缺少有效的种子或磁力链接")
+
+        tag = f"cmhub-{uuid.uuid4().hex[:10]}"
+        info_hash = str(payload.get("info_hash") or "").strip().lower()
+        if not info_hash and source_link.startswith("magnet:"):
+            m = _MAGNET_HASH_RE.search(source_link)
+            if m:
+                info_hash = m.group(1).lower()
+
+        # Dedicated subdirectory under /DOWNLOADS so each bound task stays isolated
+        qb_remote_root = str(st.get("qb_remote_root") or "/DOWNLOADS").rstrip("/")
+        qb_save_root = str(st.get("qb_save_root") or "/DOWNLOADS").rstrip("/")
+        safe_dir = sanitize_segment(f"{media_type}_{title}_{tag[-6:]}")[:90]
+        remote_save_path = f"{qb_remote_root}/{safe_dir}"
+        local_save_path = f"{qb_save_root}/{safe_dir}"
+
+        qb = self._qb()
+        torrent_bytes: bytes | None = None
+        if not source_link.startswith("magnet:"):
+            # Pre-fetch .torrent through optional proxy so qBittorrent doesn't need proxy access
+            proxy_url = str(st.get("proxy_url") or "").strip() if st.get("proxy_enabled") else ""
+            try:
+                resp = http_request(source_link, proxy_url=proxy_url, timeout=20)
+                if resp.body and resp.body.startswith(b"d"):
+                    torrent_bytes = resp.body
+            except Exception:
+                torrent_bytes = None
+
+        qb.add_torrent(
+            urls="" if torrent_bytes else source_link,
+            torrent_bytes=torrent_bytes,
+            save_path=remote_save_path,
+            category=str(st.get("qb_category") or "cinema-hub"),
+            tags=tag,
+        )
+
+        task = self.store.create_task(
+            {
+                "torrent_hash": info_hash,
+                "torrent_tag": tag,
+                "torrent_name": str(payload.get("torrent_name") or title),
+                "media_type": media_type,
+                "anime_kind": anime_kind,
+                "tmdb_id": str(payload.get("tmdb_id") or ""),
+                "bgm_id": str(payload.get("bgm_id") or ""),
+                "subscription_id": int(payload.get("subscription_id") or 0),
+                "title": title,
+                "original_title": str(payload.get("original_title") or title),
+                "year": str(payload.get("year") or ""),
+                "poster_url": str(payload.get("poster_url") or ""),
+                "season": int(payload.get("season") or 1),
+                "episode": int(payload.get("episode") or 0),
+                "episode_offset": int(payload.get("episode_offset") or 0),
+                "is_season_pack": bool(payload.get("is_season_pack", False)),
+                "indexer_id": int(payload.get("indexer_id") or 0),
+                "indexer_name": str(payload.get("indexer_name") or ""),
+                "download_url": source_link,
+                "save_path": local_save_path,
+                "organize_mode": str(payload.get("organize_mode") or st.get("organize_mode") or "hardlink"),
+                "status": "downloading",
+                "size_bytes": int(payload.get("size_bytes") or 0),
+            }
+        )
+        return task
+
+    def sync_and_organize_active_tasks(self) -> dict[str, Any]:
+        """Poll qBittorrent for active tasks, update progress, and organize finished downloads."""
+        active = self.store.list_active_tasks()
+        if not active:
+            return {"checked": 0, "organized": 0}
+        st = self.store.get_settings()
+        if not str(st.get("qb_url") or "").strip():
+            return {"checked": 0, "organized": 0}
+
+        qb = self._qb()
+        qb_remote_root = str(st.get("qb_remote_root") or "/DOWNLOADS")
+        qb_save_root = str(st.get("qb_save_root") or "/DOWNLOADS")
+        organized_count = 0
+
+        for task in active:
+            try:
+                torrents = []
+                if task["torrent_hash"]:
+                    torrents = qb.list_torrents(hashes=task["torrent_hash"])
+                if not torrents and task["torrent_tag"]:
+                    torrents = qb.list_torrents(tag=task["torrent_tag"])
+                if not torrents:
+                    continue
+                tor = torrents[0]
+                thash = str(tor.get("hash") or task["torrent_hash"])
+                prog = round(float(tor.get("progress") or 0.0) * 100.0, 1)
+                size_b = int(tor.get("size") or task["size_bytes"] or 0)
+                content_path = str(tor.get("content_path") or tor.get("save_path") or "")
+                local_path = map_remote_path_to_local(content_path, qb_remote_root, qb_save_root) or task["save_path"]
+                state = str(tor.get("state") or "")
+
+                self.store.update_task(
+                    task["id"],
+                    torrent_hash=thash,
+                    progress=prog,
+                    size_bytes=size_b,
+                    save_path=local_path,
+                )
+
+                is_done = float(tor.get("progress") or 0.0) >= 0.9999 or state in (
+                    "uploading", "stalledUP", "pausedUP", "stoppedUP", "queuedUP", "forcedUP", "checkingUP"
+                )
+                if is_done:
+                    self.run_organize_for_task(task["id"], override_source=local_path)
+                    organized_count += 1
+            except DownloaderError:
+                break
+            except Exception as e:
+                self.store.update_task(task["id"], error_msg=str(e)[:400])
+
+        return {"checked": len(active), "organized": organized_count}
+
+    def run_organize_for_task(self, task_id: int, *, override_source: str = "") -> dict[str, Any]:
+        task = self.store.get_task(task_id)
+        if not task:
+            raise ValueError("下载任务不存在")
+        src = override_source or task["save_path"]
+        self.store.update_task(task_id, status="organizing", error_msg="")
+        try:
+            res = self.organizer.organize_task(task, src)
+            new_status = "organized" if res["ok"] else ("manual" if res["partial"] else "failed")
+            err = f"有 {len(res['unmatched'])} 个文件未识别集号，需手动核对" if res["unmatched"] else ""
+            updated = self.store.update_task(
+                task_id,
+                status=new_status,
+                progress=100.0,
+                target_path=res["target_path"],
+                files=res["files"],
+                error_msg=err,
+            )
+            st = self.store.get_settings()
+            if new_status == "organized" and st.get("ntfy_enabled"):
+                send_ntfy(
+                    st,
+                    f"整理入库: {task['title']}",
+                    f"分类: {task['media_type'].upper()}\n文件数: {len(res['files'])}\n目标: {res['target_path']}",
+                )
+            return {"task": updated, "result": res}
+        except Exception as e:
+            self.store.add_organize_log(
+                task_id, task["media_type"], task["anime_kind"], src, "", task["organize_mode"], "error", str(e)
+            )
+            self.store.update_task(task_id, status="failed", error_msg=str(e)[:400])
+            raise

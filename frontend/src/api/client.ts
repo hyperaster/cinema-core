@@ -1,0 +1,218 @@
+import type {
+  AnimeCalendarGroup,
+  AuthMeResponse,
+  DiscoverResponse,
+  DownloadTask,
+  IndexerItem,
+  IndexerPayload,
+  IndexerSearchResponse,
+  MediaItem,
+  MediaKpiSummary,
+  MediaType,
+  OrganizeLog,
+  SettingsData,
+  SubscriptionItem,
+  SubscriptionPayload,
+  SystemStatus,
+} from './types';
+
+let onAuthRequired: ((setupRequired: boolean) => void) | null = null;
+
+export function setOnAuthRequired(cb: ((setupRequired: boolean) => void) | null) {
+  onAuthRequired = cb;
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+    ...init,
+  });
+
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      throw new Error(`响应格式异常 (${res.status})`);
+    }
+  }
+
+  if (res.status === 401) {
+    if (onAuthRequired && !url.startsWith('/api/auth/login')) {
+      onAuthRequired(Boolean(data.setup_required));
+    }
+    throw new Error(String(data.error || '请先登录'));
+  }
+
+  if (!res.ok) {
+    throw new Error(String(data.error || `请求失败 (${res.status})`));
+  }
+
+  return data as unknown as T;
+}
+
+export function posterProxyUrl(rawUrl: string, thumb = true): string {
+  if (!rawUrl) return '';
+  return `/api/poster?url=${encodeURIComponent(rawUrl)}&thumb=${thumb ? '1' : '0'}`;
+}
+
+export const cinemaApi = {
+  // Auth
+  authStatus: () => request<{ setup_required: boolean }>('/api/auth/status'),
+  authMe: () => request<AuthMeResponse>('/api/auth/me'),
+  authSetup: (username: string, password: string) =>
+    request<AuthMeResponse>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  authLogin: (username: string, password: string) =>
+    request<AuthMeResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  authLogout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  changeUsername: (username: string) =>
+    request<AuthMeResponse>('/api/auth/username', {
+      method: 'POST',
+      body: JSON.stringify({ username }),
+    }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<AuthMeResponse>('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+
+  // System & Settings
+  systemStatus: () => request<SystemStatus>('/api/system/status'),
+  getSettings: () => request<{ settings: SettingsData; previews: Record<string, string> }>('/api/settings'),
+  saveSettings: (payload: Partial<SettingsData> & Record<string, unknown>) =>
+    request<{ settings: SettingsData; previews: Record<string, string> }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  previewTemplates: (payload: Record<string, string>) =>
+    request<{ previews: Record<string, string> }>('/api/settings/preview-templates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testQb: () => request<{ ok: boolean; message: string }>('/api/settings/test-qb', { method: 'POST' }),
+  testTmdb: () => request<{ ok: boolean; message: string }>('/api/settings/test-tmdb', { method: 'POST' }),
+  testBgm: () => request<{ ok: boolean; message: string }>('/api/settings/test-bgm', { method: 'POST' }),
+  testNtfy: () => request<{ ok: boolean; message: string }>('/api/settings/test-ntfy', { method: 'POST' }),
+
+  // Indexers
+  listIndexers: () => request<{ items: IndexerItem[] }>('/api/indexers'),
+  getYamlSpec: () => request<{ spec: string }>('/api/indexers/yaml-spec'),
+  createIndexer: (payload: IndexerPayload) =>
+    request<{ item: IndexerItem }>('/api/indexers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateIndexer: (id: number, payload: Partial<IndexerPayload>) =>
+    request<{ item: IndexerItem }>(`/api/indexers/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteIndexer: (id: number) =>
+    request<{ ok: boolean }>(`/api/indexers/${id}`, { method: 'DELETE' }),
+  testIndexer: (id: number) =>
+    request<{ ok: boolean; latency_ms: number; sample_count: number; message: string }>(
+      `/api/indexers/${id}/test`,
+      { method: 'POST' },
+    ),
+  testIndexerDraft: (payload: IndexerPayload) =>
+    request<{ ok: boolean; latency_ms: number; sample_count: number; message: string }>(
+      '/api/indexers/test-draft',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  searchIndexers: (body: {
+    query: string;
+    media_type?: MediaType | '';
+    indexer_ids?: number[];
+    prefer_pack?: boolean;
+  }) =>
+    request<IndexerSearchResponse>('/api/indexers/search', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Media Channels
+  mediaSummary: (mediaType: MediaType) =>
+    request<{ summary: MediaKpiSummary }>(`/api/media/${mediaType}/summary`),
+  discoverMedia: (mediaType: MediaType, params: Record<string, string>) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== '') qs.set(k, v);
+    }
+    return request<DiscoverResponse>(`/api/media/${mediaType}/discover?${qs.toString()}`);
+  },
+  mediaDetail: (mediaType: MediaType, id: string, source = '') =>
+    request<{ item: MediaItem }>(
+      `/api/media/${mediaType}/detail/${encodeURIComponent(id)}${source ? `?source=${encodeURIComponent(source)}` : ''}`,
+    ),
+  animeCalendar: () => request<{ groups: AnimeCalendarGroup[]; total: number }>('/api/media/anime/calendar'),
+
+  // Tasks & Organize
+  listTasks: (mediaType?: MediaType) =>
+    request<{ tasks: DownloadTask[]; logs: OrganizeLog[] }>(
+      `/api/tasks${mediaType ? `?media_type=${mediaType}` : ''}`,
+    ),
+  createTask: (payload: Record<string, unknown>) =>
+    request<{ task: DownloadTask }>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  syncTasks: () =>
+    request<{ checked: number; organized: number }>('/api/tasks/sync', { method: 'POST' }),
+  organizeTask: (taskId: number, payload: Record<string, unknown> = {}) =>
+    request<{ task: DownloadTask }>(`/api/tasks/${taskId}/organize`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteTask: (taskId: number) =>
+    request<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
+
+  // Subscriptions
+  listSubscriptions: (params: { media_type?: string; status?: string; anime_kind?: string } = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v) qs.set(k, v);
+    }
+    const q = qs.toString();
+    return request<{ items: SubscriptionItem[]; stalled_days: number }>(
+      `/api/subscriptions${q ? `?${q}` : ''}`,
+    );
+  },
+  createSubscription: (payload: SubscriptionPayload) =>
+    request<{ item: SubscriptionItem }>('/api/subscriptions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSubscription: (id: number, payload: Partial<SubscriptionPayload>) =>
+    request<{ item: SubscriptionItem }>(`/api/subscriptions/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteSubscription: (id: number) =>
+    request<{ ok: boolean }>(`/api/subscriptions/${id}`, { method: 'DELETE' }),
+  checkSubscription: (id: number) =>
+    request<{ subscription: SubscriptionItem; candidates: number; dispatched: number }>(
+      `/api/subscriptions/${id}/check`,
+      { method: 'POST' },
+    ),
+  checkAllSubscriptions: (mediaType?: string) =>
+    request<{ checked: number; dispatched: number; errors: Array<{ id: number; title: string; error: string }> }>(
+      '/api/subscriptions/check-all',
+      { method: 'POST', body: JSON.stringify({ media_type: mediaType || '' }) },
+    ),
+  importAnirss: (items: unknown[]) =>
+    request<{ imported: number; skipped: number; total: number }>(
+      '/api/subscriptions/import-anirss',
+      { method: 'POST', body: JSON.stringify({ items }) },
+    ),
+};

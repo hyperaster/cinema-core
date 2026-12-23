@@ -1,0 +1,71 @@
+# -*- coding: utf-8 -*-
+"""Runtime environment configuration and default settings for CINEMA HUB."""
+from __future__ import annotations
+
+import os
+from typing import Any
+
+HOST = os.environ.get("CM_HOST", "0.0.0.0")
+PORT = int(os.environ.get("CM_PORT", "11040"))
+DATA_DIR = os.environ.get("CM_DATA_DIR", "/data")
+WEB_DIR = os.environ.get("CM_WEB_DIR", "/app/web")
+DOWNLOADS_DIR = os.environ.get("CM_DOWNLOADS_DIR", "/DOWNLOADS")
+LIBRARY_DIR = os.environ.get("CM_LIBRARY_DIR", "/LIBRARY")
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    # Proxy
+    "proxy_enabled": False,
+    "proxy_url": "",
+    # Metadata providers
+    "tmdb_api_key": "",
+    "tmdb_language": "zh-CN",
+    "tmdb_use_proxy": True,
+    "bgm_token": "",
+    "bgm_use_proxy": True,
+    # Downloader (qBittorrent)
+    "qb_url": "",
+    "qb_username": "",
+    "qb_password": "",
+    "qb_category": "cinema-hub",
+    "qb_save_root": DOWNLOADS_DIR,
+    "qb_remote_root": DOWNLOADS_DIR,
+    "qb_poll_interval_sec": 30,
+    # Unified Organizer
+    "organize_mode": "hardlink",  # hardlink | move | copy
+    "organize_fallback_copy": True,
+    "organize_overwrite": False,
+    "organize_keep_subtitles": True,
+    "organize_min_video_mb": 40,
+    # 5 unified path & rename templates
+    "tpl_movie": f"{LIBRARY_DIR}/Movies/{{year}}-{{original_title}}.{{ext}}",
+    "tpl_tv": f"{LIBRARY_DIR}/TV/{{year}}-{{original_title}}/S{{season:02d}}E{{episode:02d}}.{{ext}}",
+    "tpl_anime_tv": f"{LIBRARY_DIR}/Anime/{{year}}-{{original_title}}/S{{season:02d}}E{{episode:02d}}.{{ext}}",
+    "tpl_anime_movie": f"{LIBRARY_DIR}/Movies/{{year}}-{{original_title}}.{{ext}}",
+    "tpl_anime_ova": f"{LIBRARY_DIR}/Anime/{{year}}-{{original_title}}/S00E{{episode:02d}}.{{ext}}",
+    # Subscription & stalled detection (Phase 2 ready)
+    "sub_poll_minutes": 30,
+    "stalled_days": 14,
+    "global_exclude_keywords": ["720p", "720P", "CAM", "TS", "HC", "TC"],
+    # Notification (NTFY)
+    "ntfy_enabled": False,
+    "ntfy_url": "",
+    "ntfy_topic": "",
+    "ntfy_token": "",
+}
+
+SECRET_SETTING_KEYS = frozenset({
+    "tmdb_api_key",
+    "bgm_token",
+    "qb_password",
+    "ntfy_token",
+})
+
+
+def sanitize_settings_for_client(settings: dict[str, Any]) -> dict[str, Any]:
+    """Return settings with secret fields masked if populated."""
+    out = dict(settings)
+    for key in SECRET_SETTING_KEYS:
+        val = str(out.get(key) or "")
+        out[f"{key}_set"] = bool(val)
+        out[key] = ""
+    return out

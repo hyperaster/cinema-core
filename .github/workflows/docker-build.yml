@@ -1,0 +1,175 @@
+name: Build and Push Cinema Core
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional release tag (e.g. v0.1.0)
+        required: false
+        default: v0.1.0
+
+concurrency:
+  group: cinema-core-docker-build
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Typecheck & build React + TS + Tailwind frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: cinema-core:smoke
+
+      - name: Smoke test container (Auth + Indexers + Subscriptions + Organizer + Vite SPA + SIGTERM)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/cm-data /tmp/cm-dl /tmp/cm-lib && chmod 777 /tmp/cm-data /tmp/cm-dl /tmp/cm-lib
+          docker run -d --name cm-smoke -p 11040:11040 \
+            -v /tmp/cm-data:/data \
+            -v /tmp/cm-dl:/DOWNLOADS \
+            -v /tmp/cm-lib:/LIBRARY \
+            cinema-core:smoke
+          trap 'docker logs cm-smoke || true; docker rm -f cm-smoke || true' EXIT
+          for i in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:11040/api/health && break
+            sleep 1
+          done
+          echo ""
+          python3 - <<'PY'
+          import http.cookiejar, json, re, urllib.error, urllib.request
+          base = 'http://127.0.0.1:11040'
+          jar = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+          def req(m, p, body=None):
+              hdrs = {}
+              data = json.dumps(body).encode('utf-8') if body is not None else None
+              if data is not None:
+                  hdrs['Content-Type'] = 'application/json'
+              r = urllib.request.Request(base + p, data=data, headers=hdrs, method=m)
+              try:
+                  with opener.open(r, timeout=15) as resp:
+                      return resp.status, resp.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+
+          # 1. Verify SPA & icons
+          st, raw = req('GET', '/')
+          html = raw.decode('utf-8')
+          assert st == 200 and 'CINEMA HUB' in html
+          assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
+          assert len(assets) >= 2, f'Missing Vite assets: {html}'
+          for a in assets + ['/icons/icon-dark-256.png', '/icons/icon-light-256.png', '/assets/prts-mask.png']:
+              st, b = req('GET', a)
+              assert st == 200 and len(b) > 100, f'Asset {a} failed'
+
+          # 2. Health & auth guard
+          st, raw = req('GET', '/api/health')
+          h = json.loads(raw)
+          assert st == 200 and h['ok'] is True and h['version'] == '0.1.0'
+          st, raw = req('GET', '/api/settings')
+          assert st == 401 and json.loads(raw)['setup_required'] is True
+
+          # 3. Initial admin setup
+          st, raw = req('POST', '/api/auth/setup', {'username': 'operator', 'password': 'strongpassword123'})
+          assert st == 200, f'Setup failed: {st} {raw}'
+
+          # 4. Indexers CRUD + YAML spec
+          st, raw = req('GET', '/api/indexers/yaml-spec')
+          assert st == 200 and 'base_url' in json.loads(raw)['spec']
+          st, raw = req('POST', '/api/indexers', {
+              'name': 'SmokeRSS',
+              'adapter_type': 'rss',
+              'enabled': True,
+              'categories': ['anime'],
+              'rss_url': 'https://example.org/rss?q={query}',
+              'base_url': '',
+              'yaml_content': '',
+              'use_proxy': False,
+              'priority': 10,
+              'timeout_sec': 15,
+          })
+          assert st == 200, f'Create indexer failed: {st} {raw}'
+          idx_id = json.loads(raw)['item']['id']
+          st, _ = req('DELETE', f'/api/indexers/{idx_id}')
+          assert st == 200
+
+          # 5. Subscriptions CRUD + Ani-RSS import
+          st, raw = req('POST', '/api/subscriptions/import-anirss', {
+              'items': [
+                  {
+                      'title': 'Smoke Anime (2026)',
+                      'jpTitle': 'Smoke Anime JP',
+                      'season': 1,
+                      'ova': False,
+                      'enable': True,
+                      'subgroup': 'SubTeam',
+                      'totalEpisodeNumber': 12,
+                      'currentEpisodeNumber': 3,
+                      'url': 'https://example.org/feed.xml',
+                  }
+              ]
+          })
+          assert st == 200 and json.loads(raw)['imported'] == 1, f'Import failed: {st} {raw}'
+          st, raw = req('GET', '/api/subscriptions?media_type=anime')
+          subs = json.loads(raw)['items']
+          assert st == 200 and len(subs) == 1
+          st, _ = req('DELETE', f"/api/subscriptions/{subs[0]['id']}")
+          assert st == 200
+
+          # 6. Settings & template preview
+          st, raw = req('GET', '/api/settings')
+          s = json.loads(raw)
+          assert st == 200 and 'tpl_anime_ova' in s['previews']
+          print('[OK] Cinema Core container smoke test passed!')
+          PY
+          docker stop cm-smoke
+          code=$(docker inspect -f '{{.State.ExitCode}}' cm-smoke)
+          test "$code" -eq 0
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:${{ inputs.tag || 'v0.1.0' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

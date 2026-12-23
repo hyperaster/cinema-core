@@ -1,0 +1,14 @@
+services:
+  cinema-hub:
+    image: hyperastra/cinema-core:latest
+    container_name: cinema-hub
+    restart: unless-stopped
+    ports:
+      - "11040:11040"
+    environment:
+      - TZ=Asia/Shanghai
+      - CM_PORT=11040
+    volumes:
+      - ./data:/data
+      - /path/to/downloads:/DOWNLOADS
+      - /path/to/library:/LIBRARY

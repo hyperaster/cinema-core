@@ -1,0 +1,304 @@
+export type MediaType = 'movie' | 'tv' | 'anime';
+export type AnimeKind = 'tv' | 'movie' | 'ova';
+export type IndexerAdapter = 'rss' | 'torznab' | 'yaml';
+
+export interface UserInfo {
+  id: number;
+  username: string;
+  is_admin: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AuthMeResponse {
+  user: UserInfo;
+}
+
+export interface IndexerItem {
+  id: number;
+  name: string;
+  adapter_type: IndexerAdapter;
+  enabled: boolean;
+  categories: MediaType[];
+  base_url: string;
+  api_key_set: boolean;
+  api_key?: string;
+  rss_url: string;
+  yaml_content: string;
+  use_proxy: boolean;
+  priority: number;
+  timeout_sec: number;
+  last_status: string;
+  last_error: string;
+  last_latency_ms: number;
+  last_checked_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface IndexerPayload {
+  name: string;
+  adapter_type: IndexerAdapter;
+  enabled: boolean;
+  categories: MediaType[];
+  base_url: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  rss_url: string;
+  yaml_content: string;
+  use_proxy: boolean;
+  priority: number;
+  timeout_sec: number;
+}
+
+export interface TorrentResult {
+  title: string;
+  download_url: string;
+  magnet_url: string;
+  info_hash: string;
+  details_url: string;
+  size_bytes: number;
+  seeders: number;
+  leechers: number;
+  published_at: number;
+  indexer_id: number;
+  indexer_name: string;
+  category: string;
+  subgroup: string;
+  resolution: string;
+  codec: string;
+  is_pack: boolean;
+  score: number;
+}
+
+export interface IndexerSearchStat {
+  indexer_id: number;
+  indexer_name: string;
+  ok: boolean;
+  count: number;
+  latency_ms: number;
+  error: string;
+}
+
+export interface IndexerSearchResponse {
+  results: TorrentResult[];
+  stats: IndexerSearchStat[];
+  message: string;
+}
+
+export interface MediaItem {
+  source: 'tmdb' | 'bangumi';
+  media_type: MediaType;
+  anime_kind: '' | AnimeKind;
+  tmdb_id: string;
+  bgm_id: string;
+  title: string;
+  original_title: string;
+  year: string;
+  release_date: string;
+  rating: number;
+  rank?: number;
+  overview: string;
+  poster_url: string;
+  eps?: number;
+  platform?: string;
+  tags?: string[];
+  genres?: string[];
+  status?: string;
+  is_completed?: boolean;
+  runtime?: number;
+  number_of_episodes?: number;
+  seasons?: Array<{
+    season_number: number;
+    name: string;
+    episode_count: number;
+    air_date: string;
+  }>;
+}
+
+export interface FilterChoice {
+  id: string;
+  name: string;
+}
+
+export interface DiscoverFiltersMeta {
+  genres?: FilterChoice[];
+  regions?: FilterChoice[];
+  tags?: FilterChoice[];
+  kinds?: FilterChoice[];
+  charts: FilterChoice[];
+  sorts: FilterChoice[];
+}
+
+export interface DiscoverResponse {
+  items: MediaItem[];
+  page: number;
+  total_pages: number;
+  total_results: number;
+  filters: DiscoverFiltersMeta;
+}
+
+export interface AnimeCalendarGroup {
+  weekday_id: number;
+  weekday_cn: string;
+  weekday_en: string;
+  items: MediaItem[];
+}
+
+export interface MediaKpiSummary {
+  downloading: number;
+  pending_organize: number;
+  organized: number;
+  indexers: number;
+  sub_active: number;
+  sub_completed: number;
+  sub_stalled: number;
+  anime_kinds: { tv: number; movie: number; ova: number };
+}
+
+export interface DownloadTask {
+  id: number;
+  torrent_hash: string;
+  torrent_tag: string;
+  torrent_name: string;
+  media_type: MediaType;
+  anime_kind: '' | AnimeKind;
+  tmdb_id: string;
+  bgm_id: string;
+  title: string;
+  original_title: string;
+  year: string;
+  poster_url: string;
+  season: number;
+  episode: number;
+  episode_offset: number;
+  is_season_pack: boolean;
+  indexer_id: number;
+  indexer_name: string;
+  download_url: string;
+  save_path: string;
+  target_path: string;
+  organize_mode: 'hardlink' | 'move' | 'copy';
+  status: 'queued' | 'downloading' | 'organizing' | 'organized' | 'failed' | 'manual';
+  progress: number;
+  size_bytes: number;
+  error_msg: string;
+  files: Array<{ src: string; dst: string; mode: string; type: string; season?: number; episode?: number }>;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface OrganizeLog {
+  id: number;
+  task_id: number;
+  media_type: MediaType;
+  anime_kind: string;
+  src_path: string;
+  dst_path: string;
+  mode: string;
+  status: string;
+  message: string;
+  created_at: number;
+}
+
+export interface SettingsData {
+  proxy_enabled: boolean;
+  proxy_url: string;
+  tmdb_api_key: string;
+  tmdb_api_key_set?: boolean;
+  tmdb_language: string;
+  tmdb_use_proxy: boolean;
+  bgm_token: string;
+  bgm_token_set?: boolean;
+  bgm_use_proxy: boolean;
+  qb_url: string;
+  qb_username: string;
+  qb_password: string;
+  qb_password_set?: boolean;
+  qb_category: string;
+  qb_save_root: string;
+  qb_remote_root: string;
+  qb_poll_interval_sec: number;
+  organize_mode: 'hardlink' | 'move' | 'copy';
+  organize_fallback_copy: boolean;
+  organize_overwrite: boolean;
+  organize_keep_subtitles: boolean;
+  organize_min_video_mb: number;
+  tpl_movie: string;
+  tpl_tv: string;
+  tpl_anime_tv: string;
+  tpl_anime_movie: string;
+  tpl_anime_ova: string;
+  sub_poll_minutes: number;
+  stalled_days: number;
+  global_exclude_keywords: string[];
+  ntfy_enabled: boolean;
+  ntfy_url: string;
+  ntfy_topic: string;
+  ntfy_token: string;
+  ntfy_token_set?: boolean;
+}
+
+export interface SystemStatus {
+  app: string;
+  version: string;
+  qb_configured: boolean;
+  tmdb_configured: boolean;
+  proxy_enabled: boolean;
+  ntfy_enabled: boolean;
+  indexers_total: number;
+  indexers_enabled: number;
+}
+
+export type SubscriptionStatus = 'ongoing' | 'completed' | 'paused';
+
+export interface SubscriptionItem {
+  id: number;
+  media_type: 'tv' | 'anime';
+  anime_kind: '' | AnimeKind;
+  tmdb_id: string;
+  bgm_id: string;
+  title: string;
+  original_title: string;
+  year: string;
+  poster_url: string;
+  season: number;
+  total_episodes: number;
+  current_episode: number;
+  episode_offset: number;
+  status: SubscriptionStatus;
+  enabled: boolean;
+  indexer_ids: number[];
+  rss_url: string;
+  subgroup: string;
+  include_rules: string[];
+  exclude_rules: string[];
+  last_episode_at: number;
+  last_checked_at: number;
+  is_stalled: boolean;
+  days_since_update: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SubscriptionPayload {
+  media_type: 'tv' | 'anime';
+  anime_kind?: '' | AnimeKind;
+  tmdb_id?: string;
+  bgm_id?: string;
+  title: string;
+  original_title?: string;
+  year?: string;
+  poster_url?: string;
+  season?: number;
+  total_episodes?: number;
+  current_episode?: number;
+  episode_offset?: number;
+  status?: SubscriptionStatus;
+  enabled?: boolean;
+  indexer_ids?: number[];
+  rss_url?: string;
+  subgroup?: string;
+  include_rules?: string[];
+  exclude_rules?: string[];
+}

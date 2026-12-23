@@ -1,0 +1,110 @@
+# -*- coding: utf-8 -*-
+"""Indexer data model, size/date parsers, and abstract adapter interface."""
+from __future__ import annotations
+
+import re
+from abc import ABC, abstractmethod
+from dataclasses import asdict, dataclass
+from email.utils import parsedate_to_datetime
+from typing import Any
+
+_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|B)\b", re.I)
+_SIZE_MULT = {
+    "b": 1,
+    "kb": 1000,
+    "kib": 1024,
+    "mb": 1000 ** 2,
+    "mib": 1024 ** 2,
+    "gb": 1000 ** 3,
+    "gib": 1024 ** 3,
+    "tb": 1000 ** 4,
+    "tib": 1024 ** 4,
+}
+
+
+def parse_size_bytes(raw: Any) -> int:
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, (int, float)):
+        return max(0, int(raw))
+    s = str(raw).strip().replace(",", "")
+    if s.isdigit():
+        return int(s)
+    m = _SIZE_RE.search(s)
+    if not m:
+        return 0
+    num = float(m.group(1))
+    unit = m.group(2).lower()
+    return int(num * _SIZE_MULT.get(unit, 1))
+
+
+def parse_pub_timestamp(raw: str) -> int:
+    s = (raw or "").strip()
+    if not s:
+        return 0
+    if s.isdigit():
+        return int(s)
+    try:
+        dt = parsedate_to_datetime(s)
+        return int(dt.timestamp())
+    except Exception:
+        pass
+    # ISO-8601 basic fallback
+    try:
+        from datetime import datetime
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return int(dt.timestamp())
+    except Exception:
+        return 0
+
+
+def parse_int(raw: Any, default: int = 0) -> int:
+    if raw is None:
+        return default
+    if isinstance(raw, (int, float)):
+        return int(raw)
+    m = re.search(r"-?\d+", str(raw).replace(",", ""))
+    return int(m.group(0)) if m else default
+
+
+@dataclass
+class TorrentResult:
+    title: str
+    download_url: str = ""
+    magnet_url: str = ""
+    info_hash: str = ""
+    details_url: str = ""
+    size_bytes: int = 0
+    seeders: int = 0
+    leechers: int = 0
+    published_at: int = 0
+    indexer_id: int = 0
+    indexer_name: str = ""
+    category: str = ""
+    subgroup: str = ""
+    resolution: str = ""
+    codec: str = ""
+    is_pack: bool = False
+    score: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class IndexerError(RuntimeError):
+    pass
+
+
+class BaseIndexer(ABC):
+    def __init__(self, config: dict[str, Any], proxy_url: str = ""):
+        self.config = config
+        self.proxy_url = proxy_url if config.get("use_proxy") else ""
+        self.timeout = int(config.get("timeout_sec") or 20)
+
+    @abstractmethod
+    def search(self, query: str, media_type: str = "", limit: int = 50) -> list[TorrentResult]:
+        raise NotImplementedError
+
+    def test(self) -> dict[str, Any]:
+        items = self.search("", media_type="", limit=10)
+        return {"ok": True, "sample_count": len(items), "message": f"连通正常，返回 {len(items)} 条样本"}
