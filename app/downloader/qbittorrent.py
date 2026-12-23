@@ -50,15 +50,19 @@ class QBittorrentClient:
             headers={
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Referer": base,
+                "Origin": base,
             },
             method="POST",
         )
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
+                status = int(getattr(resp, "status", 200))
                 txt = resp.read().decode("utf-8", errors="replace").strip()
-                if txt != "Ok.":
-                    raise DownloaderError(f"QBITTORRENT 登录失败: {txt or '凭证无效'}")
-                self._authed = True
+                # qBittorrent v4/v5.0 returns 200 "Ok."; qBittorrent v5.1+ returns 204 empty body + Set-Cookie
+                if status == 204 or txt.lower() in ("ok.", "ok"):
+                    self._authed = True
+                    return
+                raise DownloaderError(f"QBITTORRENT 登录失败: {txt or '凭证无效'}")
         except DownloaderError:
             raise
         except Exception as e:
@@ -84,7 +88,7 @@ class QBittorrentClient:
             )
             if q:
                 url = f"{url}?{q}"
-        req_headers = {"Referer": base}
+        req_headers = {"Referer": base, "Origin": base}
         if headers:
             req_headers.update(headers)
         req = urllib.request.Request(url, data=data, headers=req_headers, method=method)

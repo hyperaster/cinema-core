@@ -202,26 +202,31 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   };
 
   const subTabOptions = useMemo(() => {
+    const taskCnt = (summary?.downloading ?? 0) + (summary?.pending_organize ?? 0);
+    const subCnt = (summary?.sub_active ?? 0) + (summary?.sub_completed ?? 0);
+    const stalledCnt = summary?.sub_stalled ?? 0;
     if (mediaType === 'movie') {
       return [
-        { value: 'discover', label: '分类发现' },
-        { value: 'tasks', label: '下载整理' },
+        { id: 'discover' as SubTab, label: '分类发现', badge: '' },
+        { id: 'tasks' as SubTab, label: '下载整理', badge: taskCnt > 0 ? String(taskCnt) : '' },
       ];
     }
     if (mediaType === 'tv') {
       return [
-        { value: 'discover', label: '分类发现' },
-        { value: 'subs', label: '我的订阅' },
-        { value: 'tasks', label: '下载整理' },
+        { id: 'discover' as SubTab, label: '分类发现', badge: '' },
+        { id: 'subs' as SubTab, label: '我的订阅', badge: subCnt > 0 ? String(subCnt) : '', warn: stalledCnt > 0 },
+        { id: 'tasks' as SubTab, label: '下载整理', badge: taskCnt > 0 ? String(taskCnt) : '' },
       ];
     }
     return [
-      { value: 'discover', label: '分类发现' },
-      { value: 'calendar', label: '当季新番' },
-      { value: 'subs', label: '我的追番' },
-      { value: 'tasks', label: '下载整理' },
+      { id: 'discover' as SubTab, label: '分类发现', badge: '' },
+      { id: 'calendar' as SubTab, label: '当季新番', badge: calTotal > 0 ? String(calTotal) : '' },
+      { id: 'subs' as SubTab, label: '我的追番', badge: subCnt > 0 ? String(subCnt) : '', warn: stalledCnt > 0 },
+      { id: 'tasks' as SubTab, label: '下载整理', badge: taskCnt > 0 ? String(taskCnt) : '' },
     ];
-  }, [mediaType]);
+  }, [mediaType, summary, calTotal]);
+
+  const [manualSubOpen, setManualSubOpen] = useState(false);
 
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
@@ -230,42 +235,112 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
         title={meta.title}
         desc={meta.subtitle}
         actions={
-          <OptionGroup
-            options={subTabOptions}
-            value={subTab}
-            onChange={v => setSubTab(v as SubTab)}
-          />
+          mediaType !== 'movie' ? (
+            <Button
+              size="sm"
+              variant="accent"
+              onClick={() => {
+                setSubSeedItem(null);
+                setManualSubOpen(true);
+              }}
+            >
+              + 新建订阅
+            </Button>
+          ) : undefined
         }
       />
 
       {/* 4-cell alternating white/green Endfield KPI Cards */}
       {mediaType === 'movie' ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <KpiCard label="DOWNLOADING // 下载中" value={summary?.downloading ?? 0} sub="正在执行的电影下载任务" />
-          <KpiCard label="ORGANIZED // 累计入库" value={summary?.organized ?? 0} sub="已按电影模板整理完成" accentGreen />
-          <KpiCard label="PENDING // 待处理" value={summary?.pending_organize ?? 0} sub="待整理或异常重试任务" />
+          <div className="cursor-pointer" onClick={() => setSubTab('tasks')}>
+            <KpiCard label="DOWNLOADING // 下载中" value={summary?.downloading ?? 0} sub="正在执行的电影下载任务" />
+          </div>
+          <div className="cursor-pointer" onClick={() => setSubTab('tasks')}>
+            <KpiCard label="ORGANIZED // 累计入库" value={summary?.organized ?? 0} sub="已按电影模板整理完成" accentGreen />
+          </div>
+          <div className="cursor-pointer" onClick={() => setSubTab('tasks')}>
+            <KpiCard label="PENDING // 待处理" value={summary?.pending_organize ?? 0} sub="待整理或异常重试任务" />
+          </div>
           <KpiCard label="INDEXERS // 可用索引" value={summary?.indexers ?? 0} sub="已启用且覆盖电影分类" accentGreen />
         </div>
       ) : mediaType === 'tv' ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary?.sub_active ?? 0} sub="持续追踪更新的连载剧集" />
-          <KpiCard label="COMPLETED // 已完结" value={summary?.sub_completed ?? 0} sub="已完结归档订阅数" accentGreen />
-          <KpiCard label="STALLED // 疑似停更" value={summary?.sub_stalled ?? 0} sub="超过阈值未检出新集" />
-          <KpiCard label="ORGANIZED // 下载入库" value={summary?.organized ?? 0} sub={`可用剧集索引 ${summary?.indexers ?? 0} 个`} accentGreen />
+          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+            <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary?.sub_active ?? 0} sub="持续追踪更新的连载剧集" />
+          </div>
+          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+            <KpiCard label="COMPLETED // 已完结" value={summary?.sub_completed ?? 0} sub="已完结归档订阅数" accentGreen />
+          </div>
+          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+            <KpiCard label="STALLED // 疑似停更" value={summary?.sub_stalled ?? 0} sub="超过阈值未检出新集" />
+          </div>
+          <div className="cursor-pointer" onClick={() => setSubTab('tasks')}>
+            <KpiCard label="ORGANIZED // 下载入库" value={summary?.organized ?? 0} sub={`可用剧集索引 ${summary?.indexers ?? 0} 个`} accentGreen />
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <KpiCard label="ACTIVE ANIME // 活跃追番" value={summary?.sub_active ?? 0} sub="持续追踪的动画订阅数" />
-          <KpiCard
-            label="SEASONAL // 当季新番"
-            value={calTotal}
-            sub={`TV ${summary?.anime_kinds.tv ?? 0} · 剧场 ${summary?.anime_kinds.movie ?? 0} · OVA ${summary?.anime_kinds.ova ?? 0}`}
-            accentGreen
-          />
-          <KpiCard label="STALLED // 疑似停更" value={summary?.sub_stalled ?? 0} sub="超过阈值未检出新话" />
-          <KpiCard label="ORGANIZED // 下载入库" value={summary?.organized ?? 0} sub={`可用动画索引 ${summary?.indexers ?? 0} 个`} accentGreen />
+          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+            <KpiCard label="ACTIVE ANIME // 活跃追番" value={summary?.sub_active ?? 0} sub="持续追踪的动画订阅数" />
+          </div>
+          <div className="cursor-pointer" onClick={() => setSubTab('calendar')}>
+            <KpiCard
+              label="SEASONAL // 当季新番"
+              value={calTotal}
+              sub={`TV ${summary?.anime_kinds.tv ?? 0} · 剧场 ${summary?.anime_kinds.movie ?? 0} · OVA ${summary?.anime_kinds.ova ?? 0}`}
+              accentGreen
+            />
+          </div>
+          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+            <KpiCard label="STALLED // 疑似停更" value={summary?.sub_stalled ?? 0} sub="超过阈值未检出新话" />
+          </div>
+          <div className="cursor-pointer" onClick={() => setSubTab('tasks')}>
+            <KpiCard label="ORGANIZED // 下载入库" value={summary?.organized ?? 0} sub={`可用动画索引 ${summary?.indexers ?? 0} 个`} accentGreen />
+          </div>
         </div>
       )}
+
+      {/* Full-width Endfield View Tab Strip positioned directly above the active content Panel */}
+      <div
+        role="tablist"
+        aria-label="频道视图切换"
+        className="flex items-stretch gap-1.5 flex-wrap border-b-2 border-[var(--border-strong)] pb-0 bg-transparent"
+      >
+        {subTabOptions.map((tab, idx) => {
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSubTab(tab.id)}
+              className={`ef-pressable relative flex items-center gap-2 px-4 py-2.5 text-[13.5px] font-extrabold tracking-[0.02em] border border-b-0 cursor-pointer transition-colors -mb-[2px] ${
+                active
+                  ? 'ef-chamfer-btn bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)] z-[2]'
+                  : 'bg-[var(--surface)] text-[var(--text-2)] border-[var(--border-strong)] hover:text-[var(--text)] hover:bg-[var(--surface-2)] hover:border-[var(--accent-ui)]'
+              }`}
+            >
+              <span className="ef-mono text-[10.5px] opacity-75">0{idx + 1}</span>
+              <span>{tab.label}</span>
+              {tab.badge && (
+                <span
+                  className={`ef-mono text-[10.5px] px-1.5 py-[1px] font-extrabold ${
+                    active
+                      ? 'bg-black/18 text-[var(--accent-ui-ink)]'
+                      : tab.warn
+                        ? 'bg-[var(--warn)] text-[#181a1f]'
+                        : 'bg-[var(--surface-3)] text-[var(--text)]'
+                  }`}
+                >
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
 
       {/* SubView 1: Discover & Charts */}
       {subTab === 'discover' && (
@@ -606,11 +681,14 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
 
       {mediaType !== 'movie' && (
         <SubscriptionModal
-          open={Boolean(subSeedItem)}
+          open={Boolean(subSeedItem) || manualSubOpen}
           mediaType={mediaType}
           editing={null}
           seedMedia={subSeedItem}
-          onClose={() => setSubSeedItem(null)}
+          onClose={() => {
+            setSubSeedItem(null);
+            setManualSubOpen(false);
+          }}
           onSaved={() => {
             setTaskRefresh(n => n + 1);
             setSubTab('subs');
