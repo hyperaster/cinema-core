@@ -56,7 +56,6 @@ const TEMPLATE_VARIABLES: Array<{
   { token: '{subgroup}', label: '字幕组 / 发布组', desc: '来源字幕组或压制组名称', sample: 'ANi / LoliHouse', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{tmdb_id}', label: 'TMDB ID', desc: 'TMDB 媒体条目数字编号', sample: '157336', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
   { token: '{bgm_id}', label: 'BANGUMI ID', desc: 'BANGUMI 番剧条目数字编号', sample: '400602', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{imdb_id}', label: 'IMDB ID', desc: 'IMDB 影片条目编号（若可用）', sample: 'tt0816692', scopes: ['tpl_movie', 'tpl_series'] },
 ];
 
 const TEMPLATE_TITLE_MAP: Record<TemplateKey, string> = {

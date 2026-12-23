@@ -8,6 +8,7 @@ interface SubscriptionsPanelProps {
   mediaType: MediaType;
   refreshSignal: number;
   onChanged: () => void;
+  onQuickSearch: (sub: SubscriptionItem) => void;
 }
 
 const STATUS_FILTERS = [
@@ -41,6 +42,7 @@ export function SubscriptionsPanel({
   mediaType,
   refreshSignal,
   onChanged,
+  onQuickSearch,
 }: SubscriptionsPanelProps) {
   const { toast } = useToast();
   const { confirm } = useDialog();
@@ -308,6 +310,9 @@ export function SubscriptionsPanel({
                       )}
 
                       <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                        <Button size="sm" variant="accent" onClick={() => onQuickSearch(sub)}>
+                          ▶ 搜资源
+                        </Button>
                         <Button
                           size="sm"
                           variant="outline"

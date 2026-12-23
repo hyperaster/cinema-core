@@ -33,7 +33,14 @@ class BaseDownloader(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def list_torrents(self, *, tag: str = "", hashes: str = "", category: str = "") -> list[dict[str, Any]]:
+    def list_torrents(
+        self,
+        *,
+        tag: str = "",
+        hashes: str = "",
+        category: str = "",
+        save_path: str = "",
+    ) -> list[dict[str, Any]]:
         """Return normalized list of dicts: {hash, progress (0..1), size, content_path, save_path, state, done}."""
         raise NotImplementedError
 

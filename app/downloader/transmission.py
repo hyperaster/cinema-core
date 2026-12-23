@@ -94,21 +94,31 @@ class TransmissionClient(BaseDownloader):
         added = res.get("torrent-added") or res.get("torrent-duplicate") or {}
         return str(added.get("hashString") or "Ok.")
 
-    def list_torrents(self, *, tag: str = "", hashes: str = "", category: str = "") -> list[dict[str, Any]]:
+    def list_torrents(
+        self,
+        *,
+        tag: str = "",
+        hashes: str = "",
+        category: str = "",
+        save_path: str = "",
+    ) -> list[dict[str, Any]]:
         args: dict[str, Any] = {
             "fields": ["id", "hashString", "name", "percentDone", "totalSize", "downloadDir", "status", "labels", "isFinished"],
         }
         if hashes:
             args["ids"] = [h.strip().lower() for h in hashes.split("|") if h.strip()]
         res = self._rpc("torrent-get", args)
+        want_sp = save_path.rstrip("/") if save_path else ""
         out: list[dict[str, Any]] = []
         for t in res.get("torrents") or []:
             labels = [str(x) for x in (t.get("labels") or [])]
+            ddir = str(t.get("downloadDir") or "")
             if tag and tag not in labels:
                 continue
             if category and category not in labels:
                 continue
-            ddir = str(t.get("downloadDir") or "")
+            if want_sp and ddir.rstrip("/") != want_sp:
+                continue
             name = str(t.get("name") or "")
             pct = float(t.get("percentDone") or 0.0)
             st_code = int(t.get("status") or 0)

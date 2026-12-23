@@ -79,7 +79,14 @@ class Aria2Client(BaseDownloader):
             return str(gid or "Ok.")
         raise DownloaderError("缺少有效种子或磁力链接")
 
-    def list_torrents(self, *, tag: str = "", hashes: str = "", category: str = "") -> list[dict[str, Any]]:
+    def list_torrents(
+        self,
+        *,
+        tag: str = "",
+        hashes: str = "",
+        category: str = "",
+        save_path: str = "",
+    ) -> list[dict[str, Any]]:
         fields = ["gid", "status", "totalLength", "completedLength", "dir", "infoHash", "files"]
         rows: list[dict[str, Any]] = []
         for method, extra in (
@@ -95,20 +102,28 @@ class Aria2Client(BaseDownloader):
                 pass
 
         want_hashes = {h.strip().lower() for h in hashes.split("|") if h.strip()}
+        want_sp = save_path.rstrip("/") if save_path else ""
+        # Aria2 has no native tag field; avoid returning unrelated tasks when caller queries strictly by tag
+        if tag and not want_hashes and not want_sp:
+            return []
+
         out: list[dict[str, Any]] = []
         for r in rows:
-            ih = str(r.get("infoHash") or r.get("gid") or "").lower()
+            ih = str(r.get("infoHash") or "").lower()
             gid = str(r.get("gid") or "").lower()
+            ddir = str(r.get("dir") or "")
             if want_hashes and ih not in want_hashes and gid not in want_hashes:
+                continue
+            if want_sp and ddir.rstrip("/") != want_sp:
                 continue
             total = int(r.get("totalLength") or 0)
             comp = int(r.get("completedLength") or 0)
             prog = (comp / total) if total > 0 else (1.0 if r.get("status") == "complete" else 0.0)
             st = str(r.get("status") or "")
             done = st == "complete" or (total > 0 and prog >= 0.9999)
-            ddir = str(r.get("dir") or "")
             out.append({
                 "hash": ih or gid,
+                "gid": gid,
                 "progress": min(1.0, prog),
                 "size": total,
                 "save_path": ddir,
@@ -119,11 +134,23 @@ class Aria2Client(BaseDownloader):
         return out
 
     def delete_torrents(self, hashes: str, delete_files: bool = False) -> None:
-        for h in hashes.split("|"):
-            h = h.strip()
-            if not h:
-                continue
+        want = {h.strip().lower() for h in hashes.split("|") if h.strip()}
+        if not want:
+            return
+        # Resolve infoHash -> GID if needed because Aria2 RPC remove methods require GID
+        gids: set[str] = set()
+        for item in self.list_torrents(hashes=hashes):
+            if item.get("gid"):
+                gids.add(str(item["gid"]))
+        for h in want:
+            if len(h) == 16:
+                gids.add(h)
+        for gid in gids:
             try:
-                self._rpc("aria2.forceRemove", [h])
+                self._rpc("aria2.forceRemove", [gid])
+            except Exception:
+                pass
+            try:
+                self._rpc("aria2.removeDownloadResult", [gid])
             except Exception:
                 pass

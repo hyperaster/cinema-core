@@ -165,7 +165,14 @@ class QBittorrentClient(BaseDownloader):
             raise DownloaderError(f"添加种子失败: {txt}")
         return txt or "Ok."
 
-    def list_torrents(self, *, tag: str = "", hashes: str = "", category: str = "") -> list[dict[str, Any]]:
+    def list_torrents(
+        self,
+        *,
+        tag: str = "",
+        hashes: str = "",
+        category: str = "",
+        save_path: str = "",
+    ) -> list[dict[str, Any]]:
         params: dict[str, str] = {}
         if tag:
             params["tag"] = tag
@@ -175,7 +182,14 @@ class QBittorrentClient(BaseDownloader):
             params["category"] = category
         raw = self._call("/api/v2/torrents/info", params=params)
         data = json.loads(raw.decode("utf-8", errors="replace"))
-        return data if isinstance(data, list) else []
+        rows = data if isinstance(data, list) else []
+        if save_path:
+            want_sp = save_path.rstrip("/")
+            rows = [
+                r for r in rows
+                if isinstance(r, dict) and str(r.get("save_path") or "").rstrip("/") == want_sp
+            ]
+        return rows
 
     def get_files(self, torrent_hash: str) -> list[dict[str, Any]]:
         raw = self._call("/api/v2/torrents/files", params={"hash": torrent_hash})

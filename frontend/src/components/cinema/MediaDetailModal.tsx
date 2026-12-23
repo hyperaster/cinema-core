@@ -11,6 +11,7 @@ import { Button, Dropdown, Modal, useToast } from '../endfield';
 interface MediaDetailModalProps {
   open: boolean;
   item: MediaItem | null;
+  initialSeason?: number;
   existingSubs?: SubscriptionItem[];
   onClose: () => void;
   onTaskCreated: () => void;
@@ -27,6 +28,7 @@ function fmtSize(bytes: number): string {
 export function MediaDetailModal({
   open,
   item,
+  initialSeason,
   existingSubs = [],
   onClose,
   onTaskCreated,
@@ -36,13 +38,14 @@ export function MediaDetailModal({
   const [detail, setDetail] = useState<MediaItem | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
-  const [season, setSeason] = useState(1);
+  const [season, setSeason] = useState(initialSeason || 1);
 
   const [searching, setSearching] = useState(false);
   const [torrents, setTorrents] = useState<TorrentResult[]>([]);
   const [groups, setGroups] = useState<SubgroupTorrentGroup[]>([]);
   const [searchNote, setSearchNote] = useState('');
   const [pushingKey, setPushingKey] = useState('');
+  const [pushedKeys, setPushedKeys] = useState<Set<string>>(new Set());
   const [subbingGroup, setSubbingGroup] = useState('');
   const [subbingMovie, setSubbingMovie] = useState(false);
   const [localSubbedGroups, setLocalSubbedGroups] = useState<Set<string>>(new Set());
@@ -58,7 +61,8 @@ export function MediaDetailModal({
     setTorrents([]);
     setGroups([]);
     setSearchNote('');
-    setSeason(item.seasons?.[0]?.season_number || 1);
+    setSeason(initialSeason && initialSeason > 0 ? initialSeason : (item.seasons?.[0]?.season_number || 1));
+    setPushedKeys(new Set());
     setLocalSubbedGroups(new Set());
     setLocalMovieSubbed(false);
 
@@ -78,7 +82,7 @@ export function MediaDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [open, itemId, itemMediaType, itemSource]);
+  }, [open, itemId, itemMediaType, itemSource, initialSeason]);
 
   const activeItem = detail || item;
   const autoAnimeKind = activeItem?.media_type === 'anime' ? (activeItem.anime_kind || 'tv') : '';
@@ -165,10 +169,15 @@ export function MediaDetailModal({
         info_hash: tor.info_hash,
         size_bytes: tor.size_bytes,
       });
+      setPushedKeys(prev => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
       toast(
         tor.episode && !tor.is_pack
-          ? `已推送第 ${tor.episode} 集下载并绑定自动整理`
-          : '已推送至下载器并绑定自动整理入库',
+          ? `已推送第 ${tor.episode} 集下载，完成后自动整理入库`
+          : '已推送至下载器，完成后自动整理入库',
       );
       onTaskCreated();
     } catch (e) {
@@ -260,13 +269,19 @@ export function MediaDetailModal({
   const isSingleFilm =
     activeItem.media_type === 'movie' || (activeItem.media_type === 'anime' && autoAnimeKind === 'movie');
 
-  const seasonOptions =
-    activeItem.seasons && activeItem.seasons.length > 0
-      ? activeItem.seasons.map(s => ({
-          value: String(s.season_number),
-          label: `${s.name}${s.episode_count > 0 ? ` (${s.episode_count} 集)` : ''}`,
-        }))
-      : [{ value: '1', label: '第 1 季' }];
+  const seasonOptions = useMemo(() => {
+    const base =
+      activeItem.seasons && activeItem.seasons.length > 0
+        ? activeItem.seasons.map(s => ({
+            value: String(s.season_number),
+            label: `${s.name}${s.episode_count > 0 ? ` (${s.episode_count} 集)` : ''}`,
+          }))
+        : [{ value: '1', label: '第 1 季' }];
+    if (season > 0 && !base.some(o => o.value === String(season))) {
+      base.push({ value: String(season), label: `第 ${season} 季` });
+    }
+    return base;
+  }, [activeItem.seasons, season]);
 
   const autoKindTag =
     activeItem.media_type === 'anime'
@@ -402,6 +417,7 @@ export function MediaDetailModal({
               {torrents.map((tor, i) => {
                 const key = tor.info_hash || tor.download_url || tor.magnet_url || `${tor.title}-${i}`;
                 const busy = pushingKey === key;
+                const done = pushedKeys.has(key);
                 const sz = fmtSize(tor.size_bytes);
                 return (
                   <div
@@ -438,12 +454,12 @@ export function MediaDetailModal({
                     </div>
                     <Button
                       size="sm"
-                      variant="accent"
-                      disabled={busy}
+                      variant={done ? 'outline' : 'accent'}
+                      disabled={busy || done}
                       onClick={() => void handleDownload(tor)}
                       className="shrink-0"
                     >
-                      {busy ? '推送中...' : '▶ 下载并整理'}
+                      {done ? '✓ 已推送' : busy ? '推送中...' : '▶ 下载并整理'}
                     </Button>
                   </div>
                 );
@@ -501,6 +517,7 @@ export function MediaDetailModal({
                       {grp.items.map((tor, idx) => {
                         const key = tor.info_hash || tor.download_url || tor.magnet_url || `${tor.title}-${idx}`;
                         const busy = pushingKey === key;
+                        const done = pushedKeys.has(key);
                         const epLabel = tor.is_pack
                           ? (tor.pack_label || '合集')
                           : tor.is_ova
@@ -514,17 +531,19 @@ export function MediaDetailModal({
                           <button
                             key={key}
                             type="button"
-                            disabled={busy}
+                            disabled={busy || done}
                             title={`${tor.title}\n来源: ${tor.indexer_name}${sz ? ` | 体积: ${sz}` : ''}${tor.seeders > 0 ? ` | 做种: ${tor.seeders}` : ''}\n点击直接下载并整理入库`}
                             onClick={() => void handleDownload(tor)}
                             className={`ef-pressable px-2.5 py-1.5 border text-left cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
-                              tor.is_pack
-                                ? 'bg-[var(--ok-bg)] border-[var(--ok)] text-[var(--ok)] hover:bg-[var(--ok)] hover:text-[#181a1f]'
-                                : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text)] hover:border-[var(--accent-ui)] hover:bg-[var(--accent-ui)] hover:text-[var(--accent-ui-ink)]'
+                              done
+                                ? 'bg-[var(--ok-bg)] border-[var(--ok)] text-[var(--ok)] opacity-80 cursor-default'
+                                : tor.is_pack
+                                  ? 'bg-[var(--ok-bg)] border-[var(--ok)] text-[var(--ok)] hover:bg-[var(--ok)] hover:text-[#181a1f]'
+                                  : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text)] hover:border-[var(--accent-ui)] hover:bg-[var(--accent-ui)] hover:text-[var(--accent-ui-ink)]'
                             } ${busy ? 'opacity-50' : ''}`}
                           >
                             <span className="ef-mono text-[12px] font-extrabold">
-                              {busy ? '...' : epLabel}
+                              {done ? `✓ ${epLabel}` : busy ? '...' : epLabel}
                             </span>
                             {metaParts && (
                               <span className="ef-mono text-[10px] opacity-78">{metaParts}</span>

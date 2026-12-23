@@ -13,6 +13,7 @@ import { Button, Dropdown, HeroBanner, KpiCard, Panel, useToast } from '../endfi
 import { MediaCard } from './MediaCard';
 import { MediaDetailModal } from './MediaDetailModal';
 import { SubscriptionsPanel } from './SubscriptionsPanel';
+import { TaskDrawerModal } from './TaskDrawerModal';
 
 interface MediaChannelPageProps {
   mediaType: MediaType;
@@ -156,10 +157,32 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   const [calLoading, setCalLoading] = useState(false);
   const [selectedWeekday, setSelectedWeekday] = useState<number>(todayWeekday);
 
-  // Detail modal & subscriptions cache
+  // Detail modal, task drawer & subscriptions cache
   const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
+  const [selectedSeason, setSelectedSeason] = useState<number | undefined>(undefined);
+  const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
   const [subsList, setSubsList] = useState<SubscriptionItem[]>([]);
   const [subbedKeys, setSubbedKeys] = useState<Set<string>>(new Set());
+
+  const handleQuickSearchFromSub = useCallback((sub: SubscriptionItem) => {
+    const item: MediaItem = {
+      source: sub.media_type === 'anime' && sub.bgm_id ? 'bangumi' : 'tmdb',
+      media_type: sub.media_type,
+      anime_kind: sub.anime_kind || '',
+      tmdb_id: sub.tmdb_id,
+      bgm_id: sub.bgm_id,
+      title: sub.title,
+      original_title: sub.original_title || sub.title,
+      year: sub.year,
+      release_date: '',
+      rating: 0,
+      overview: '',
+      poster_url: sub.poster_url,
+      eps: sub.total_episodes || undefined,
+    };
+    setSelectedSeason(sub.season || 1);
+    setSelectedItem(item);
+  }, []);
 
   const discoverAbortRef = useRef<AbortController | null>(null);
   const calendarAbortRef = useRef<AbortController | null>(null);
@@ -416,6 +439,8 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
 
   const seasonalCountDisplay = summary ? (summary.seasonal_total ?? 0) : '—';
   const activeYearOptions = chart === 'ranking' ? rankingYearOptions : discoverYearOptions;
+  const activeTaskCnt = (summary?.downloading ?? 0) + (summary?.pending_organize ?? 0);
+  const failedOrManualCnt = summary?.pending_organize ?? 0;
 
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
@@ -427,8 +452,12 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
             <KpiCard label="SUBSCRIPTIONS // 电影订阅" value={summary ? summary.sub_active : '—'} sub="持续监控出源的新片数" />
           </div>
-          <KpiCard label="ORGANIZED // 累计入库" value={summary ? summary.organized : '—'} sub="已按电影模板迁移入库" accentGreen />
-          <KpiCard label="DOWNLOADING // 后台任务" value={summary ? (summary.downloading + summary.pending_organize) : '—'} sub="后台下载与自动整理中" />
+          <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
+            <KpiCard label="ORGANIZED // 累计入库" value={summary ? summary.organized : '—'} sub="已按电影模板迁移入库" accentGreen />
+          </div>
+          <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
+            <KpiCard label="DOWNLOADING // 后台任务" value={summary ? activeTaskCnt : '—'} sub="点击查看下载与异常重试" />
+          </div>
           <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub="已启用且覆盖电影分类" accentGreen />
         </div>
       ) : mediaType === 'tv' ? (
@@ -442,7 +471,9 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
             <KpiCard label="STALLED // 疑似停更" value={summary ? summary.sub_stalled : '—'} sub="超过阈值未检出新集" />
           </div>
-          <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已累计自动入库 ${summary.organized} 集` : '正在同步状态'} accentGreen />
+          <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
+            <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} accentGreen />
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -472,7 +503,9 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
             <KpiCard label="STALLED // 疑似停更" value={summary ? summary.sub_stalled : '—'} sub="超过阈值未检出新话" />
           </div>
-          <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已累计自动入库 ${summary.organized} 集` : '正在同步状态'} accentGreen />
+          <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
+            <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} accentGreen />
+          </div>
         </div>
       )}
 
@@ -507,6 +540,20 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
               </button>
             );
           })}
+          {activeTaskCnt > 0 && (
+            <button
+              type="button"
+              onClick={() => setTaskDrawerOpen(true)}
+              className={`ef-pressable px-2.5 py-1.5 text-[11.5px] font-bold border cursor-pointer inline-flex items-center gap-1.5 ${
+                failedOrManualCnt > 0
+                  ? 'bg-[var(--warn-bg)] border-[var(--warn)] text-[var(--warn)]'
+                  : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)]'
+              }`}
+            >
+              <span>{failedOrManualCnt > 0 ? '整理异常' : '后台任务'}</span>
+              <span className="ef-mono text-[10px] font-extrabold">{activeTaskCnt}</span>
+            </button>
+          )}
         </div>
         <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-auto">
           VIEW // 视图切换
@@ -874,6 +921,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
             mediaType={mediaType}
             refreshSignal={refreshTick}
             onChanged={() => setRefreshTick(n => n + 1)}
+            onQuickSearch={handleQuickSearchFromSub}
           />
         </div>
       )}
@@ -881,14 +929,25 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
       <MediaDetailModal
         open={Boolean(selectedItem)}
         item={selectedItem}
+        initialSeason={selectedSeason}
         existingSubs={subsList}
-        onClose={() => setSelectedItem(null)}
+        onClose={() => {
+          setSelectedItem(null);
+          setSelectedSeason(undefined);
+        }}
         onTaskCreated={() => {
           setRefreshTick(n => n + 1);
         }}
         onSubscribed={() => {
           setRefreshTick(n => n + 1);
         }}
+      />
+
+      <TaskDrawerModal
+        open={taskDrawerOpen}
+        mediaType={mediaType}
+        onClose={() => setTaskDrawerOpen(false)}
+        onChanged={() => setRefreshTick(n => n + 1)}
       />
     </section>
   );

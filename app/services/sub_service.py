@@ -338,7 +338,8 @@ class SubscriptionService:
         lib_eps_set: set[int] = set()
         if self.media_server.is_configured():
             try:
-                lib = self.media_server.inspect_subscription(sub)
+                aired = self._get_aired_episodes(sub)
+                lib = self.media_server.inspect_subscription(sub, aired_episodes=aired)
                 lib_eps_set = set(int(e) for e in (lib.get("episodes") or []))
                 if lib.get("complete"):
                     updated = self.store.update_subscription(
@@ -356,26 +357,35 @@ class SubscriptionService:
 
         candidates = self._fetch_candidates(sub)
 
-        # Dedicated Movie release monitoring flow (#9)
+        # Dedicated Movie release monitoring flow (#9 & Fix 6: reject dead 0-seeder torrents)
         if sub["media_type"] == "movie":
             inc_rules = list(sub.get("include_rules") or [])
             exc_rules = list(sub.get("exclude_rules") or [])
-            best: TorrentResult | None = None
+            valid_movies: list[TorrentResult] = []
             for item in candidates:
                 title = item.title or ""
                 if inc_rules and not _matches_rules(title, inc_rules, require_all=True):
                     continue
                 if exc_rules and _matches_rules(title, exc_rules, require_all=False):
                     continue
-                # Require valid HD/UHD or active seeders so unverified cams don't trigger false downloads
-                if item.seeders <= 0 and not item.resolution:
+                # Require active seeders (>= 1) so dead 0-seed fake/stale releases never close a movie subscription
+                if int(item.seeders or 0) < 1:
                     continue
-                if best is None or item.score > best.score:
-                    best = item
+                valid_movies.append(item)
 
-            if best is None:
+            if not valid_movies:
                 updated = self.store.update_subscription(sub_id, {"last_checked_at": now})
                 return {"subscription": updated, "candidates": len(candidates), "dispatched": 0, "tasks": []}
+
+            valid_movies.sort(
+                key=lambda x: (
+                    1 if x.resolution in ("2160P", "1080P") else 0,
+                    int(x.seeders or 0),
+                    int(x.score or 0),
+                ),
+                reverse=True,
+            )
+            best = valid_movies[0]
 
             task = self.tasks.create_download_task(
                 {
@@ -420,7 +430,7 @@ class SubscriptionService:
                 )
             return {"subscription": updated, "candidates": len(candidates), "dispatched": 1, "tasks": [task]}
 
-        # TV & Anime episode tracking flow
+        # TV & Anime episode tracking flow (with automatic absolute-episode offset alignment for multi-season anime)
         subgroup = str(sub.get("subgroup") or "").strip()
         inc_rules = list(sub.get("include_rules") or [])
         exc_rules = list(sub.get("exclude_rules") or [])
@@ -430,8 +440,9 @@ class SubscriptionService:
         cur_ep = max(int(sub.get("current_episode") or 0), len(lib_eps_set))
         is_film_kind = sub["media_type"] == "anime" and sub["anime_kind"] == "movie"
 
-        best_by_ep: dict[int, TorrentResult] = {}
         sg_norm = subgroup.lower()
+        filtered_items: list[tuple[TorrentResult, int, int | None, bool]] = []
+        raw_positive_eps: list[int] = []
         for item in candidates:
             title = item.title or ""
             if sg_norm:
@@ -442,20 +453,56 @@ class SubscriptionService:
                 continue
             if exc_rules and _matches_rules(title, exc_rules, require_all=False):
                 continue
-
             if is_film_kind:
-                ep = 1
-            else:
-                s_num, ep, is_ova = extract_season_episode(
-                    title,
-                    default_season=target_season,
-                    episode_offset=ep_offset,
-                )
-                if ep is None or ep <= 0:
-                    continue
-                if sub["anime_kind"] != "ova" and is_ova:
-                    continue
-                if sub["anime_kind"] != "ova" and s_num != target_season:
+                filtered_items.append((item, target_season, 1, False))
+                continue
+            if item.is_pack:
+                continue
+            s_num, raw_ep, is_ova = extract_season_episode(
+                title,
+                default_season=target_season,
+                episode_offset=0,
+            )
+            if raw_ep is None or raw_ep <= 0:
+                continue
+            if sub["anime_kind"] != "ova" and is_ova:
+                continue
+            # Allow S01 absolute-numbered releases (e.g. S01E29 for Season 2) when raw_ep exceeds single-season total
+            is_abs_s1 = (target_season > 1 and s_num == 1 and total_ep > 0 and raw_ep > total_ep)
+            if sub["anime_kind"] != "ova" and s_num != target_season and not is_abs_s1:
+                continue
+            filtered_items.append((item, s_num, raw_ep, is_ova))
+            raw_positive_eps.append(raw_ep)
+
+        # Auto-infer negative offset when subgroup uses continuous absolute numbering (e.g. Frieren S2 E29-E38 with total=12)
+        eff_offset = ep_offset
+        if not is_film_kind and eff_offset == 0 and total_ep > 0 and raw_positive_eps:
+            min_raw = min(raw_positive_eps)
+            if min_raw > total_ep:
+                prior_sum = 0
+                tmdb_id = str(sub.get("tmdb_id") or "").strip()
+                if target_season > 1 and tmdb_id and self.discover.tmdb.is_configured():
+                    try:
+                        td = self.discover.tmdb.get_detail("tv", tmdb_id)
+                        prior_sum = sum(
+                            int(s.get("episode_count") or 0)
+                            for s in (td.get("seasons") or [])
+                            if 0 < int(s.get("season_number") or 0) < target_season
+                        )
+                    except Exception:
+                        prior_sum = 0
+                if prior_sum > 0 and 1 <= (min_raw - prior_sum) <= total_ep:
+                    eff_offset = -prior_sum
+                elif (max(raw_positive_eps) - min_raw) < total_ep:
+                    eff_offset = -(min_raw - 1)
+
+        best_by_ep: dict[int, TorrentResult] = {}
+        for item, _s_num, raw_ep, _is_ova in filtered_items:
+            if raw_ep is None:
+                continue
+            ep = 1 if is_film_kind else (raw_ep + eff_offset)
+            if not is_film_kind:
+                if ep <= 0:
                     continue
                 if ep in lib_eps_set:
                     continue
@@ -487,7 +534,7 @@ class SubscriptionService:
                     "poster_url": sub["poster_url"],
                     "season": 0 if sub["anime_kind"] == "ova" else target_season,
                     "episode": ep,
-                    "episode_offset": ep_offset,
+                    "episode_offset": eff_offset,
                     "is_season_pack": False,
                     "indexer_id": tor.indexer_id,
                     "indexer_name": tor.indexer_name,

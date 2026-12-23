@@ -2,6 +2,7 @@
 """Task service: Ani-RSS metadata-bound download creation, qBittorrent polling, and unified organizing."""
 from __future__ import annotations
 
+import base64
 import os
 import re
 import uuid
@@ -15,7 +16,33 @@ from app.downloader.factory import create_downloader
 from app.organizer.engine import OrganizerEngine
 from app.organizer.templates import sanitize_segment
 
-_MAGNET_HASH_RE = re.compile(r"btih:([A-Fa-f0-9]{40})", re.I)
+_MAGNET_HASH_RE = re.compile(r"btih:([A-Fa-f0-9]{40}|[A-Z2-7]{32})", re.I)
+
+
+def _extract_magnet_hex_hash(magnet: str) -> str:
+    m = _MAGNET_HASH_RE.search(magnet or "")
+    if not m:
+        return ""
+    raw = m.group(1)
+    if len(raw) == 40:
+        return raw.lower()
+    if len(raw) == 32:
+        try:
+            return base64.b32decode(raw.upper()).hex().lower()
+        except Exception:
+            return raw.lower()
+    return ""
+
+
+def _map_local_to_remote_path(local_path: str, local_root: str, remote_root: str) -> str:
+    lp = (local_path or "").strip()
+    if not lp:
+        return ""
+    l_root = (local_root or "").rstrip("/")
+    r_root = (remote_root or "").rstrip("/")
+    if l_root and r_root and l_root != r_root and (lp == l_root or lp.startswith(l_root + "/")):
+        return r_root + lp[len(l_root) :]
+    return lp
 
 
 class TaskService:
@@ -47,9 +74,7 @@ class TaskService:
         tag = f"cmhub-{uuid.uuid4().hex[:10]}"
         info_hash = str(payload.get("info_hash") or "").strip().lower()
         if not info_hash and source_link.startswith("magnet:"):
-            m = _MAGNET_HASH_RE.search(source_link)
-            if m:
-                info_hash = m.group(1).lower()
+            info_hash = _extract_magnet_hex_hash(source_link)
 
         # Dedicated subdirectory under /DOWNLOADS so each bound task stays isolated
         qb_remote_root = str(st.get("qb_remote_root") or "/DOWNLOADS").rstrip("/")
@@ -130,6 +155,9 @@ class TaskService:
                     torrents = qb.list_torrents(hashes=task["torrent_hash"])
                 if not torrents and task["torrent_tag"]:
                     torrents = qb.list_torrents(tag=task["torrent_tag"])
+                if not torrents and task["save_path"]:
+                    remote_sp = _map_local_to_remote_path(task["save_path"], qb_save_root, qb_remote_root)
+                    torrents = qb.list_torrents(save_path=remote_sp)
                 if not torrents:
                     continue
                 tor = torrents[0]
@@ -180,6 +208,13 @@ class TaskService:
                 error_msg=err,
             )
             st = self.store.get_settings()
+            # Automatically remove the finished torrent entry from downloader (keep moved library files intact)
+            # so qBittorrent / Transmission / Aria2 / Deluge do not retain broken red-X missing-file tasks.
+            if new_status == "organized" and task.get("torrent_hash") and str(st.get("qb_url") or "").strip():
+                try:
+                    self._qb().delete_torrents(str(task["torrent_hash"]), delete_files=False)
+                except Exception:
+                    pass
             if new_status == "organized" and st.get("ntfy_enabled"):
                 send_ntfy(
                     st,

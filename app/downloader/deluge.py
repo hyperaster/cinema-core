@@ -92,7 +92,18 @@ class DelugeClient(BaseDownloader):
             return str(tid or "Ok.")
         raise DownloaderError("缺少有效种子或磁力链接")
 
-    def list_torrents(self, *, tag: str = "", hashes: str = "", category: str = "") -> list[dict[str, Any]]:
+    def list_torrents(
+        self,
+        *,
+        tag: str = "",
+        hashes: str = "",
+        category: str = "",
+        save_path: str = "",
+    ) -> list[dict[str, Any]]:
+        want_sp = save_path.rstrip("/") if save_path else ""
+        # Deluge WebUI core API has no built-in tag filter; avoid matching unrelated torrents on tag-only queries
+        if tag and not hashes and not want_sp:
+            return []
         flt: dict[str, Any] = {}
         if hashes:
             flt["id"] = [h.strip().lower() for h in hashes.split("|") if h.strip()]
@@ -102,10 +113,12 @@ class DelugeClient(BaseDownloader):
         for ih, t in res.items():
             if not isinstance(t, dict):
                 continue
+            sp = str(t.get("save_path") or "")
+            if want_sp and sp.rstrip("/") != want_sp:
+                continue
             pct = float(t.get("progress") or 0.0) / 100.0
             state = str(t.get("state") or "")
             done = pct >= 0.9999 or bool(t.get("is_finished")) or state.lower() == "seeding"
-            sp = str(t.get("save_path") or "")
             nm = str(t.get("name") or "")
             out.append({
                 "hash": str(ih).lower(),
