@@ -114,6 +114,9 @@ export function MediaDetailModal({
       .then(res => {
         if (cancelled) return;
         setDetail(res.item);
+        if (!initialSeason && res.item.seasons && res.item.seasons.length > 0) {
+          setSeason(res.item.seasons[0].season_number || 1);
+        }
       })
       .catch(() => {})
       .finally(() => {

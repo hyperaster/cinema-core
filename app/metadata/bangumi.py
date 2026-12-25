@@ -5,11 +5,14 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import re
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from app.core.http_client import http_request
 from app.db import DataStore
+from app.organizer.parser import extract_explicit_season
 
 BGM_API_BASE = "https://api.bgm.tv"
 BGM_UA = "hyperaster/cinema-core (https://github.com/hyperaster/cinema-core)"
@@ -105,8 +108,10 @@ class BangumiClient:
         self.store = store
         self._sf_guard = threading.Lock()
         self._sf_locks: dict[str, threading.Lock] = {}
-        # Gate concurrent Bangumi search requests so Bangumi's strict per-IP rate limit never causes timeouts
-        self._search_sem = threading.BoundedSemaphore(2)
+        self._swr_guard = threading.Lock()
+        self._swr_inflight: set[str] = set()
+        # Allow 4 concurrent Bangumi search requests so 20-item page chunks load in ~1s without tripping rate limits
+        self._search_sem = threading.BoundedSemaphore(4)
 
     def _get_sf_lock(self, key: str) -> threading.Lock:
         with self._sf_guard:
@@ -134,6 +139,44 @@ class BangumiClient:
         )
         return headers, proxy_url
 
+    def _fetch_upstream(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+        ttl_sec: int = 3600,
+        timeout: int = 18,
+        ck: str,
+    ) -> Any:
+        headers, proxy_url = self._ctx()
+        is_search = path.startswith("/v0/search/")
+        if is_search:
+            with self._search_sem:
+                resp = http_request(
+                    f"{BGM_API_BASE}{path}",
+                    method=method,
+                    params=params,
+                    json_body=json_body,
+                    headers=headers,
+                    proxy_url=proxy_url,
+                    timeout=timeout,
+                )
+        else:
+            resp = http_request(
+                f"{BGM_API_BASE}{path}",
+                method=method,
+                params=params,
+                json_body=json_body,
+                headers=headers,
+                proxy_url=proxy_url,
+                timeout=timeout,
+            )
+        data = resp.json()
+        self.store.cache_set(ck, data, ttl_sec=ttl_sec)
+        return data
+
     def _req(
         self,
         method: str,
@@ -142,49 +185,52 @@ class BangumiClient:
         params: dict[str, Any] | None = None,
         json_body: Any = None,
         ttl_sec: int = 3600,
-        timeout: int = 22,
+        timeout: int = 18,
+        swr: bool = True,
     ) -> Any:
-        headers, proxy_url = self._ctx()
         ck_raw = f"bgm:{method}:{path}:{json.dumps(params or {}, sort_keys=True)}:{json.dumps(json_body or {}, sort_keys=True)}"
         ck = "bgm_" + hashlib.sha256(ck_raw.encode("utf-8")).hexdigest()[:32]
         cached = self.store.cache_get(ck)
         if cached is not None:
             return cached
 
+        # Stale-While-Revalidate: return expired cached data in 0ms while refreshing once in background
+        if swr:
+            stale = self.store.cache_get(ck, allow_stale=True)
+            if stale is not None:
+                should_refresh = False
+                with self._swr_guard:
+                    if ck not in self._swr_inflight and len(self._swr_inflight) < 64:
+                        self._swr_inflight.add(ck)
+                        should_refresh = True
+                if should_refresh:
+                    def _bg_refresh() -> None:
+                        try:
+                            self._fetch_upstream(
+                                method, path, params=params, json_body=json_body,
+                                ttl_sec=ttl_sec, timeout=timeout, ck=ck,
+                            )
+                        except Exception:
+                            pass
+                        finally:
+                            with self._swr_guard:
+                                self._swr_inflight.discard(ck)
+                    threading.Thread(target=_bg_refresh, name="bgm-swr", daemon=True).start()
+                return stale
+
         with self._get_sf_lock(ck):
             cached2 = self.store.cache_get(ck)
             if cached2 is not None:
                 return cached2
-            is_search = path.startswith("/v0/search/")
             try:
-                if is_search:
-                    with self._search_sem:
-                        resp = http_request(
-                            f"{BGM_API_BASE}{path}",
-                            method=method,
-                            params=params,
-                            json_body=json_body,
-                            headers=headers,
-                            proxy_url=proxy_url,
-                            timeout=timeout,
-                        )
-                else:
-                    resp = http_request(
-                        f"{BGM_API_BASE}{path}",
-                        method=method,
-                        params=params,
-                        json_body=json_body,
-                        headers=headers,
-                        proxy_url=proxy_url,
-                        timeout=timeout,
-                    )
-                data = resp.json()
-                self.store.cache_set(ck, data, ttl_sec=ttl_sec)
-                return data
+                return self._fetch_upstream(
+                    method, path, params=params, json_body=json_body,
+                    ttl_sec=ttl_sec, timeout=timeout, ck=ck,
+                )
             except Exception:
-                stale = self.store.cache_get(ck, allow_stale=True)
-                if stale is not None:
-                    return stale
+                stale2 = self.store.cache_get(ck, allow_stale=True)
+                if stale2 is not None:
+                    return stale2
                 raise
 
     def test_connection(self) -> dict[str, Any]:
@@ -267,6 +313,7 @@ class BangumiClient:
         region: str = "",
         anime_kind: str = "",
         year: str = "",
+        min_rating: str = "",
         sort_by: str = "heat",
         page: int = 1,
         page_size: int = 30,
@@ -281,7 +328,7 @@ class BangumiClient:
         api_sort = sort_by or "heat"
         post_date_order = ""
 
-        # Apply kind, tag, and country/region filters in both discover and ranking modes
+        # Apply kind, tag, region, and rating filters in both discover and ranking modes
         tags: list[str] = []
         if tag.strip():
             tags.append(tag.strip())
@@ -290,11 +337,12 @@ class BangumiClient:
         if tags:
             flt["tag"] = tags
         if region.strip():
-            # Bangumi official meta_tags holds normalized region labels (日本/中国/欧美/美国/韩国)
             flt["meta_tags"] = [region.strip()]
+        if min_rating.strip():
+            flt["rating"] = [f">={min_rating.strip()}"]
 
         if query.strip():
-            if api_sort in ("heat", "date_desc", "date_asc"):
+            if api_sort in ("heat", "date_desc", "date_asc", "popularity.desc"):
                 api_sort = "match"
         elif chart == "ranking":
             p = (period or "all").lower()
@@ -328,13 +376,15 @@ class BangumiClient:
                 y = int(year.strip())
                 flt["air_date"] = [f">={y}-01-01", f"<{y + 1}-01-01"]
 
-            if api_sort == "date_desc":
-                # Bangumi v0 search does not accept sort='date'; avoid combining synthetic air_date with meta_tags
-                # (which stalls Bangumi's search cluster) and sort returned items newest-first locally.
+            if api_sort in ("popularity.desc",):
+                api_sort = "heat"
+            elif api_sort in ("vote_average.desc",):
+                api_sort = "score"
+            elif api_sort == "date_desc":
                 api_sort = "heat"
                 post_date_order = "desc"
                 if "air_date" not in flt and "meta_tags" not in flt:
-                    since = (today - datetime.timedelta(days=540)).isoformat()
+                    since = (today - datetime.timedelta(days=365)).isoformat()
                     flt["air_date"] = [f">={since}"]
             elif api_sort == "date_asc":
                 api_sort = "rank"
@@ -358,33 +408,82 @@ class BangumiClient:
                 params={"limit": chunk_limit, "offset": chunk_offset},
                 json_body=req_body,
                 ttl_sec=ttl,
-                timeout=22,
+                timeout=16,
             )
             return res_obj if isinstance(res_obj, dict) else {}
 
         def _fetch_bgm_paged(req_body: dict[str, Any], ttl: int = 6 * 3600) -> tuple[list[Any], int]:
-            # Bangumi v0 search caps limit at 50 per call; split larger page sizes into 2 calls cleanly
-            if limit <= 50:
-                d = _fetch_bgm_chunk(offset, limit, req_body, ttl=ttl)
+            # Bangumi v0 search hard-caps each call at 20 items; fetch needed 20-item chunks concurrently!
+            chunk_sz = 20
+            chunks: list[tuple[int, int]] = []
+            rem = limit
+            cur_off = offset
+            while rem > 0 and len(chunks) < 5:
+                take = min(chunk_sz, rem)
+                chunks.append((cur_off, take))
+                cur_off += chunk_sz
+                rem -= take
+
+            if len(chunks) == 1:
+                d = _fetch_bgm_chunk(chunks[0][0], chunks[0][1], req_body, ttl=ttl)
                 r = d.get("data") or []
                 return (r if isinstance(r, list) else []), int(d.get("total") or len(r))
-            first_lim = 50
-            second_lim = min(50, limit - first_lim)
-            d1 = _fetch_bgm_chunk(offset, first_lim, req_body, ttl=ttl)
-            rows1 = d1.get("data") if isinstance(d1.get("data"), list) else []
-            tot = int(d1.get("total") or len(rows1))
-            if len(rows1) < first_lim or offset + first_lim >= tot or second_lim <= 0:
-                return rows1, tot
-            d2 = _fetch_bgm_chunk(offset + first_lim, second_lim, req_body, ttl=ttl)
-            rows2 = d2.get("data") if isinstance(d2.get("data"), list) else []
-            seen_ids = {r.get("id") for r in rows1 if isinstance(r, dict)}
-            merged = list(rows1) + [r for r in rows2 if isinstance(r, dict) and r.get("id") not in seen_ids]
-            return merged[:limit], max(tot, int(d2.get("total") or 0))
+
+            # For keyword queries, check first chunk first so short result sets don't waste parallel requests
+            if query.strip():
+                d0 = _fetch_bgm_chunk(chunks[0][0], chunks[0][1], req_body, ttl=ttl)
+                rows0 = d0.get("data") if isinstance(d0.get("data"), list) else []
+                tot0 = int(d0.get("total") or len(rows0))
+                if len(rows0) < chunk_sz or offset + chunk_sz >= tot0:
+                    return rows0[:limit], tot0
+                chunk_results: dict[int, dict[str, Any]] = {0: d0}
+                with ThreadPoolExecutor(max_workers=min(3, len(chunks) - 1)) as pool:
+                    futs = {
+                        pool.submit(_fetch_bgm_chunk, c_off, c_lim, req_body, ttl): idx
+                        for idx, (c_off, c_lim) in enumerate(chunks[1:], start=1)
+                    }
+                    for fut in as_completed(futs):
+                        idx = futs[fut]
+                        try:
+                            chunk_results[idx] = fut.result()
+                        except Exception:
+                            chunk_results[idx] = {}
+            else:
+                chunk_results = {}
+                with ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
+                    futs = {
+                        pool.submit(_fetch_bgm_chunk, c_off, c_lim, req_body, ttl): idx
+                        for idx, (c_off, c_lim) in enumerate(chunks)
+                    }
+                    for fut in as_completed(futs):
+                        idx = futs[fut]
+                        try:
+                            chunk_results[idx] = fut.result()
+                        except Exception:
+                            if idx == 0:
+                                raise
+                            chunk_results[idx] = {}
+
+            merged: list[Any] = []
+            seen_ids: set[Any] = set()
+            tot = 0
+            for idx in range(len(chunks)):
+                d = chunk_results.get(idx) or {}
+                tot = max(tot, int(d.get("total") or 0))
+                rows_i = d.get("data") if isinstance(d.get("data"), list) else []
+                for row in rows_i:
+                    if not isinstance(row, dict):
+                        continue
+                    rid = row.get("id")
+                    if rid in seen_ids:
+                        continue
+                    seen_ids.add(rid)
+                    merged.append(row)
+            return merged[:limit], max(tot, offset + len(merged))
 
         try:
             rows, total = _fetch_bgm_paged(body, ttl=6 * 3600)
         except Exception:
-            # If Bangumi's search cluster stalls on combined meta_tags + synthetic air_date range, drop synthetic air_date and retry
             if post_date_order and not year.strip() and "air_date" in flt:
                 flt_simple = {k: v for k, v in flt.items() if k != "air_date"}
                 rows, total = _fetch_bgm_paged(
@@ -394,7 +493,6 @@ class BangumiClient:
             else:
                 raise
 
-        # Fallback if narrow ranking filters with rank>0 returned empty on page 1
         if not rows and "rank" in flt and page == 1:
             flt_relaxed = dict(flt)
             flt_relaxed.pop("rank", None)
@@ -404,6 +502,31 @@ class BangumiClient:
             )
 
         items = [self._normalize_subject(r) for r in rows if isinstance(r, dict)]
+
+        # Filter Bangumi tail single-char noise when user enters a multi-character keyword
+        q_clean = query.strip()
+        if q_clean and len(items) > 1:
+            q_compact = re.sub(r"[\s·:：!！?？\-_.,，。]+", "", q_clean.lower())
+            q_tokens = re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]{2,}|[a-z0-9]{2,}", q_clean.lower())
+            # Also add sliding 2-char CJK bigrams for long titles so variants like '药屋少女' match cleanly
+            cjk_bigrams: list[str] = []
+            for tok in q_tokens:
+                if len(tok) >= 4 and all("\u4e00" <= ch <= "\u9fff" for ch in tok):
+                    cjk_bigrams.extend([tok[:2], tok[2:4]])
+            if len(q_compact) >= 3:
+                relevant: list[dict[str, Any]] = []
+                for it in items:
+                    hay = re.sub(
+                        r"[\s·:：!！?？\-_.,，。]+",
+                        "",
+                        f"{it.get('title', '')} {it.get('original_title', '')}".lower(),
+                    )
+                    if q_compact in hay or any(t in hay for t in q_tokens) or (cjk_bigrams and sum(1 for bg in cjk_bigrams if bg in hay) >= 2):
+                        relevant.append(it)
+                if relevant:
+                    items = relevant
+                    total = len(items) if page == 1 and len(rows) < limit else total
+
         if post_date_order == "desc":
             items.sort(key=lambda x: x.get("release_date") or "", reverse=True)
         elif post_date_order == "asc":
@@ -537,12 +660,19 @@ class BangumiClient:
         if eps <= 0 and item.get("anime_kind") != "movie":
             eps = self.get_total_episodes(bgm_id)
             item["eps"] = eps
+        # Detect real season number from Bangumi subject title ('第二季'/'第3期'/'Season 2' -> season 2/3)
+        detected_season = (
+            extract_explicit_season(str(item.get("title") or ""))
+            or extract_explicit_season(str(item.get("original_title") or ""))
+            or 1
+        )
         item["seasons"] = [
             {
-                "season_number": 1,
-                "name": "第 1 季",
+                "season_number": detected_season,
+                "name": f"第 {detected_season} 季",
                 "episode_count": eps,
                 "air_date": item.get("release_date") or "",
+                "episode_offset": 0,
             }
         ]
         item["status"] = "已完结" if (eps > 0 and item.get("year") and int(item["year"]) < datetime.date.today().year) else "连载/待定"

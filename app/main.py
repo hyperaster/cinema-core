@@ -52,16 +52,17 @@ def main() -> None:
     )
     scheduler.start()
 
-    # Background cache pre-warmer so initial page loads across Movie/TV/Anime feel instantaneous
+    # Background cache pre-warmer so initial page loads across Movie/TV/Anime (Bangumi) feel instantaneous
     def _prewarm_caches() -> None:
         import time
         time.sleep(2.0)
         for fn in (
             lambda: ctx.tasks.probe_downloader_health(min_interval_sec=0),
+            lambda: ctx.discover.discover("anime", {"chart": "discover", "page": "1"}),
+            lambda: ctx.discover.discover("anime", {"chart": "ranking", "period": "all", "page": "1"}),
+            lambda: ctx.discover.get_anime_calendar(),
             lambda: ctx.discover.discover("movie", {"chart": "discover", "page": "1"}),
             lambda: ctx.discover.discover("tv", {"chart": "discover", "page": "1"}),
-            lambda: ctx.discover.discover("anime", {"chart": "discover", "page": "1"}),
-            lambda: ctx.discover.get_seasonal_total(),
         ):
             try:
                 fn()

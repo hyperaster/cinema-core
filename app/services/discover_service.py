@@ -10,10 +10,11 @@ import threading
 import time
 from typing import Any, Callable
 
+from app.core.thumb_cache import PosterThumbCache
 from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient
 from app.metadata.bangumi import ANIME_KINDS, ANIME_REGIONS, ANIME_TAGS, BangumiClient
-from app.metadata.tmdb import ANIME_TMDB_GENRES, MOVIE_GENRES, REGIONS, TV_GENRES, TmdbClient
+from app.metadata.tmdb import MOVIE_GENRES, REGIONS, TV_GENRES, TmdbClient
 
 RANKING_PERIODS = [
     {"id": "all", "name": "历史"},
@@ -83,13 +84,21 @@ def compute_release_status(item: dict[str, Any], media_type: str, *, is_seasonal
 
 
 class DiscoverService:
-    def __init__(self, store: DataStore, media_server: MediaServerClient | None = None):
+    def __init__(
+        self,
+        store: DataStore,
+        media_server: MediaServerClient | None = None,
+        thumbs: PosterThumbCache | None = None,
+    ):
         self.store = store
         self.tmdb = TmdbClient(store)
         self.bgm = BangumiClient(store)
         self.media_server = media_server or MediaServerClient(store)
+        self.thumbs = thumbs
         self._status_inflight_lock = threading.Lock()
         self._status_inflight: set[str] = set()
+        self._prefetch_lock = threading.Lock()
+        self._prefetch_inflight: set[str] = set()
 
     def get_filter_options(self, media_type: str) -> dict[str, Any]:
         if media_type == "movie":
@@ -122,24 +131,7 @@ class DiscoverService:
                     {"id": "recent", "name": "近期上映"},
                 ],
             }
-        if self.tmdb.is_configured():
-            return {
-                "genres": ANIME_TMDB_GENRES,
-                "kinds": ANIME_KINDS,
-                "regions": REGIONS,
-                "charts": [
-                    {"id": "discover", "name": "分类筛选"},
-                    {"id": "seasonal", "name": "当季新番"},
-                    {"id": "ranking", "name": "排行榜"},
-                ],
-                "periods": RANKING_PERIODS,
-                "sorts": [
-                    {"id": "heat", "name": "热度优先"},
-                    {"id": "date_desc", "name": "最新播出"},
-                    {"id": "date_asc", "name": "最早播出"},
-                    {"id": "score", "name": "评分优先"},
-                ],
-            }
+        # Anime channel uses Bangumi natively for accurate per-season entries, OVA/movie coverage & Mikan alignment
         return {
             "tags": ANIME_TAGS,
             "kinds": ANIME_KINDS,
@@ -267,11 +259,46 @@ class DiscoverService:
                         in_lib = True
                     else:
                         for nm in (it.get("title"), it.get("original_title")):
-                            nt = _norm_title(str(nm or ""))
-                            if nt and nt in lib_idx["series_by_title"]:
+                            raw_nm = str(nm or "")
+                            nt = _norm_title(raw_nm)
+                            base_nm = re.sub(r"\s*(第[一二三四五六七八九十0-9]+[季期部]|Season\s*\d+|S\d{1,2}).*$", "", raw_nm, flags=re.I)
+                            nt_base = _norm_title(base_nm)
+                            if (nt and nt in lib_idx["series_by_title"]) or (nt_base and nt_base in lib_idx["series_by_title"]):
                                 in_lib = True
                                 break
             it["in_library"] = in_lib
+
+    def _prewarm_posters(self, items: list[dict[str, Any]], *, limit: int = 36) -> None:
+        if not self.thumbs or not items:
+            return
+        st = self.store.get_settings()
+        proxy_url = str(st.get("proxy_url") or "").strip() if st.get("proxy_enabled") else ""
+        urls = [str(it.get("poster_url") or "") for it in items if it.get("poster_url")]
+        if urls:
+            self.thumbs.prewarm_urls(urls, proxy_url=proxy_url, limit=limit)
+
+    def _prefetch_bgm_next_page(self, kwargs: dict[str, Any], next_page: int, total_pages: int) -> None:
+        if next_page > total_pages or kwargs.get("query"):
+            return
+        key = f"{next_page}:{kwargs.get('chart')}:{kwargs.get('period')}:{kwargs.get('tag')}:{kwargs.get('region')}:{kwargs.get('anime_kind')}:{kwargs.get('year')}:{kwargs.get('sort_by')}:{kwargs.get('page_size')}"
+        with self._prefetch_lock:
+            if key in self._prefetch_inflight or len(self._prefetch_inflight) >= 16:
+                return
+            self._prefetch_inflight.add(key)
+
+        def _bg() -> None:
+            try:
+                nxt = dict(kwargs)
+                nxt["page"] = next_page
+                res = self.bgm.discover_or_chart(**nxt)
+                self._prewarm_posters(res.get("items") or [], limit=24)
+            except Exception:
+                pass
+            finally:
+                with self._prefetch_lock:
+                    self._prefetch_inflight.discard(key)
+
+        threading.Thread(target=_bg, name="bgm-prefetch", daemon=True).start()
 
     @staticmethod
     def _resolve_page_size(params: dict[str, str], default_size: int = 30) -> int:
@@ -378,48 +405,34 @@ class DiscoverService:
                 page_size=page_size,
             )
             self._enrich_cards_metadata(res.get("items") or [], mt)
+            self._prewarm_posters(res.get("items") or [], limit=24)
             res["filters"] = self.get_filter_options(mt)
             res["page_size"] = page_size
             return res
 
+        # Anime channel: Bangumi-native discovery, ranking, seasonal calendar & search
         anime_kind = params.get("anime_kind") or ""
-        if self.tmdb.is_configured() and anime_kind != "ova":
-            res = self._fetch_tmdb_resized(
-                lambda up_p: self.tmdb.discover_anime(
-                    chart=params.get("chart") or "discover",
-                    period=params.get("period") or "all",
-                    query=params.get("q") or "",
-                    genre=params.get("genre") or "",
-                    region=params.get("region") or "",
-                    anime_kind=anime_kind,
-                    year=params.get("year") or "",
-                    min_rating=params.get("min_rating") or "",
-                    sort_by=params.get("sort_by") or "heat",
-                    page=up_p,
-                ),
-                page=page,
-                page_size=page_size,
-            )
-            self._enrich_cards_metadata(res.get("items") or [], "anime")
-            res["filters"] = self.get_filter_options("anime")
-            res["page_size"] = page_size
-            return res
-
         bgm_region_map = {"JP": "日本", "CN": "中国", "US": "美国", "KR": "韩国", "GB": "欧美", "FR": "欧美", "DE": "欧美"}
         raw_reg = params.get("region") or ""
-        res = self.bgm.discover_or_chart(
-            chart=params.get("chart") or "discover",
-            period=params.get("period") or "all",
-            query=params.get("q") or "",
-            tag=params.get("tag") or "",
-            region=bgm_region_map.get(raw_reg, raw_reg),
-            anime_kind=anime_kind,
-            year=params.get("year") or "",
-            sort_by=params.get("sort_by") or "heat",
-            page=page,
-            page_size=page_size,
-        )
-        self._enrich_cards_metadata(res.get("items") or [], "anime")
+        bgm_kwargs = {
+            "chart": params.get("chart") or "discover",
+            "period": params.get("period") or "all",
+            "query": params.get("q") or "",
+            "tag": params.get("tag") or "",
+            "region": bgm_region_map.get(raw_reg, raw_reg),
+            "anime_kind": anime_kind,
+            "year": params.get("year") or "",
+            "min_rating": params.get("min_rating") or "",
+            "sort_by": params.get("sort_by") or "heat",
+            "page": page,
+            "page_size": page_size,
+        }
+        res = self.bgm.discover_or_chart(**bgm_kwargs)
+        items = res.get("items") or []
+        self._enrich_cards_metadata(items, "anime")
+        self._prewarm_posters(items, limit=min(50, page_size))
+        if page < int(res.get("total_pages") or 1):
+            self._prefetch_bgm_next_page(bgm_kwargs, page + 1, int(res.get("total_pages") or 1))
         res["filters"] = self.get_filter_options("anime")
         res["page_size"] = page_size
         return res
@@ -452,5 +465,7 @@ class DiscoverService:
         for g in groups:
             if weekday and g.get("weekday_id") != weekday:
                 continue
-            self._enrich_cards_metadata(g.get("items") or [], "anime", is_seasonal=True)
+            g_items = g.get("items") or []
+            self._enrich_cards_metadata(g_items, "anime", is_seasonal=True)
+            self._prewarm_posters(g_items, limit=24)
         return groups
