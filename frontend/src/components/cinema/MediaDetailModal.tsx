@@ -606,18 +606,34 @@ export function MediaDetailModal({
                         <span className="px-1.5 py-0.5 bg-[var(--surface-3)] text-[var(--text)] border border-[var(--border)]">
                           {tor.indexer_name || 'INDEXER'}
                         </span>
-                        <span
-                          className={`px-1.5 py-0.5 font-extrabold ${
-                            tor.resolution
-                              ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)]'
-                              : 'bg-[var(--surface)] text-[var(--text-3)] border border-[var(--border)]'
-                          }`}
-                        >
-                          {tor.resolution || '未知画质'}
-                        </span>
+                        {tor.resolution && (
+                          <span className="px-1.5 py-0.5 font-extrabold bg-[var(--accent-ui)] text-[var(--accent-ui-ink)]">
+                            {tor.resolution}
+                          </span>
+                        )}
                         {tor.codec && (
                           <span className="px-1.5 py-0.5 bg-[var(--surface)] text-[var(--text-2)] border border-[var(--border)]">
                             {tor.codec}
+                          </span>
+                        )}
+                        {/\bREMUX\b/i.test(tor.title || '') && (
+                          <span className="px-1.5 py-0.5 font-bold bg-[var(--ok-bg)] text-[var(--ok)] border border-[var(--ok)]/40">
+                            REMUX
+                          </span>
+                        )}
+                        {/(?<![A-Za-z0-9])(DV|DoVi|HDR10\+?|HDR)(?![A-Za-z0-9])/i.test(tor.title || '') && (
+                          <span className="px-1.5 py-0.5 bg-[var(--surface)] text-[var(--text-2)] border border-[var(--border)]">
+                            HDR
+                          </span>
+                        )}
+                        {/(中字|中英|双语|雙語|简中|繁中|简体|繁体|CHS|CHT|国语|粤语)/i.test(tor.title || '') && (
+                          <span className="px-1.5 py-0.5 font-bold bg-[var(--surface-3)] text-[var(--accent-tag-fg)] border border-[var(--border)]">
+                            中字
+                          </span>
+                        )}
+                        {tor.subgroup && (
+                          <span className="px-1.5 py-0.5 bg-[var(--surface)] text-[var(--text-3)] border border-[var(--border)]">
+                            {tor.subgroup}
                           </span>
                         )}
                         {sz && <span className="text-[var(--text-2)]">{sz}</span>}
@@ -665,6 +681,14 @@ export function MediaDetailModal({
                         {grp.rss_url && (
                           <span className="ef-mono text-[10px] font-bold px-1.5 py-0.5 bg-[var(--ok-bg)] text-[var(--ok)] border border-[var(--ok)]/40">
                             MIKAN RSS
+                          </span>
+                        )}
+                        {typeof grp.episode_offset === 'number' && grp.episode_offset !== 0 && (
+                          <span
+                            title="已自动换算绝对集号为本季集号，下载与订阅将自动应用此偏移量"
+                            className="ef-mono text-[10px] font-bold px-1.5 py-0.5 bg-[var(--surface-2)] text-[var(--text-2)] border border-[var(--border-strong)]"
+                          >
+                            偏移 {grp.episode_offset}
                           </span>
                         )}
                         {grp.resolutions.slice(0, 2).map(r => (

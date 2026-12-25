@@ -213,6 +213,7 @@ class IndexerRegistry:
         import math
         import re
         from app.organizer.parser import (
+            extract_dual_ep_offset,
             extract_explicit_season,
             extract_pack_ep_range,
             extract_season_range,
@@ -487,7 +488,8 @@ class IndexerRegistry:
                 if r.is_pack:
                     pr = extract_pack_ep_range(r.title)
                     if not from_mikan_verified and pr is not None:
-                        if s_num == 1 and ep_cnt > 0 and pr[0] > ep_cnt + 2:
+                        # Strict Season 1 boundary: never let S2 packs like [29-38] leak into 28-ep Season 1!
+                        if s_num == 1 and ep_cnt > 0 and pr[0] > ep_cnt:
                             continue
                         if s_num > 1 and ep_off > 0 and pr[1] <= ep_off and exp_s != s_num:
                             continue
@@ -524,6 +526,35 @@ class IndexerRegistry:
 
                 r.season = s_num
                 aligned.append(r)
+
+            # Auto-infer absolute-episode offset for Bangumi Season 2+ entries (when ep_off==0, e.g. Apothecary S3 E49..E60 -> E01..E12)
+            if mt == "anime" and s_num > 1 and ep_off == 0 and ep_cnt > 0 and aligned:
+                inferred_off = 0
+                # 1. Exact proof from any dual-numbered title like [01(49)] or [12(60)]
+                dual_offs = [d for r in aligned if (d := extract_dual_ep_offset(r.title)) is not None and d > 0]
+                if dual_offs:
+                    inferred_off = max(set(dual_offs), key=dual_offs.count)
+                else:
+                    # 2. Infer from verified absolute-episode cluster above single-season ep_cnt
+                    abs_candidates = sorted(
+                        {int(r.episode) for r in aligned if not r.is_pack and isinstance(r.episode, int) and r.episode > ep_cnt}
+                    )
+                    if abs_candidates:
+                        min_a, max_a = abs_candidates[0], abs_candidates[-1]
+                        if (max_a - min_a) <= max(ep_cnt + 4, 28):
+                            inferred_off = min_a - 1
+
+                if inferred_off > 0:
+                    upper_abs = inferred_off + ep_cnt + 2
+                    for r in aligned:
+                        if not r.is_pack and isinstance(r.episode, int) and inferred_off < r.episode <= upper_abs:
+                            r.episode = r.episode - inferred_off
+                            r.episode_offset = -inferred_off
+                        elif r.is_pack:
+                            pr = extract_pack_ep_range(r.title)
+                            if pr is not None and pr[0] > inferred_off:
+                                r.episode_offset = -inferred_off
+
             ranked = aligned
 
         res_dicts = [r.to_dict() for r in ranked]

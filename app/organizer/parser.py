@@ -25,13 +25,33 @@ _RANGE_PATTERNS = [
 
 _PACK_KEYWORD_RE = re.compile(
     r"(合集|全集|全\s*\d+\s*[集话話回]|全[一二三四五六七八九十]+[集话話]|"
-    r"(?<![A-Za-z])(?:Complete|Batch|Collection|BD-?BOX|DVD-?BOX)(?![A-Za-z])|"
-    r"S\d{1,2}\s*[-~～]\s*S\d{1,2}|"
+    r"(?<![A-Za-z])(?:Complete|Batch|Collection|BD-?BOX|DVD-?BOX|BDMV)(?![A-Za-z])|"
+    r"S\d{1,2}\s*[-~～+&]\s*S\d{1,2}|"
+    r"S0?1\s+2\s+3|"
     r"Vol\.?\s*\d+\s*[-~～]\s*\d+|"
-    r"Season\s*\d+\s*[-~～]\s*Season\s*\d+|"
+    r"Season\s*\d+\s*[-~～+&]\s*Season\s*\d+|"
     r"\b(?:0?1|\d{2})\s*\+\s*(?:OVA|OAD|SP|剧场版|特別篇|特别篇))",
     re.I,
 )
+
+# Standalone season pack in Western TV releases: 'Show S02 1080p WEB-DL' with NO episode marker
+_WESTERN_SEASON_ONLY_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:S\d{1,2}|Season\s*\d{1,2})(?![A-Za-z0-9])",
+    re.I,
+)
+_EXPLICIT_EP_PRESENCE_RE = re.compile(
+    r"S\d{1,2}\s*E\d{1,4}|(?<![A-Za-z0-9])\d{1,2}x\d{1,4}(?![A-Za-z0-9])|"
+    r"第\s*\d{1,4}\s*[话話集回]|(?<![A-Za-z0-9])EP\.?\s*\d{1,4}(?![A-Za-z0-9])|"
+    r"[\[\(【]\s*\d{1,3}(?:\s*\(\d{1,4}\))?(?:v\d)?(?:\s*END|\s*Fin|\s*完)?\s*[\]\)】]|"
+    r"(?:^|\s)-\s*\d{1,3}(?:v\d)?(?=$|\s|[\[\(（【\.])",
+    re.I,
+)
+_TECH_RELEASE_MARKER_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:2160p|1080p|720p|480p|4K|UHD|WEB-?DL|WEBRip|Blu-?Ray|BDRip|REMUX|HDTV|x264|x265|H[\s.]?264|H[\s.]?265|HEVC|AVC|AV1|DDP?)(?![A-Za-z0-9])",
+    re.I,
+)
+_VIDEO_HEIGHT_NUMS = frozenset({480, 576, 720, 1080, 2160})
+_DUAL_EP_RE = re.compile(r"[\[\(【]\s*(?P<rel>\d{1,3})\s*[\(（]\s*(?P<abs>\d{1,4})\s*[\)）]\s*[\]\)】]")
 
 _CN_SEASON_MAP = {
     "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
@@ -78,8 +98,8 @@ _SUB_LANG_PATTERNS = [
 # Pre-cleaning patterns that remove technical/season/year numbers so they are NEVER misread as episode numbers
 _NOISE_PATTERNS = [
     re.compile(r"\[[0-9A-Fa-f]{8}\]"),
-    re.compile(r"(?<![A-Za-z0-9])(?:3840[x×]2160|1920[x×]1080|1280[x×]720|2160p|1080p|1080i|720p|480p|4K|UHD|FHD)(?![A-Za-z0-9])", re.I),
-    re.compile(r"(?<![A-Za-z0-9])(?:x264|x265|H\.?264|H\.?265|HEVC|AVC|AV1|Ma10p|Hi10p|10-?bit|8-?bit|MP4|MKV|FLAC|AAC2?\.?0?|AC3|DTS|DDP?5\.1|DDP?2\.0|5\.1|7\.1|2\.0|2\.1|6CH|2CH|60fps|30fps|24fps|HDR10\+?|HDR|BIG5|GB)(?![A-Za-z0-9])", re.I),
+    re.compile(r"(?<![A-Za-z0-9])(?:3840[x×]2160|1920[x×]1080|1280[x×]720|(?:BD|WEB|HD|TV|UHD)?(?:2160p|1080p|1080i|720p|480p)|4K|UHD|FHD)(?![A-Za-z0-9])", re.I),
+    re.compile(r"(?<![A-Za-z0-9])(?:x264|x265|H[\s.]?264|H[\s.]?265|HEVC|AVC|AV1|Ma10p|Hi10p|10-?bit|8-?bit|MP4|MKV|FLAC|AAC2?(?:[\s.]0)?|AC3|DTS(?:-HD)?|DDP?\s*5[\s.]1|DDP?\s*2[\s.]0|DD\s*7[\s.]1|5[\s.]1|7[\s.]1|2[\s.]0|2[\s.]1|6CH|2CH|60fps|30fps|24fps|HDR10\+?|HDR|BIG5|GB)(?![A-Za-z0-9])", re.I),
     re.compile(r"\d{1,2}月新番"),
     re.compile(r"(?<![A-Za-z0-9])(?:Season\s*\d{1,2}|S\d{1,2}(?!\s*E\d)|\d{1,2}(?:st|nd|rd|th)\s*(?:Season|Cour|Part)|Part\s*\d{1,2}|Cour\s*\d{1,2}|Vol\.?\s*\d{1,2})(?![A-Za-z0-9])", re.I),
     re.compile(r"第\s*[一二三四五六七八九十\d]{1,2}\s*[季期部]"),
@@ -170,6 +190,18 @@ def extract_pack_ep_range(title: str) -> tuple[int, int] | None:
     return None
 
 
+def extract_dual_ep_offset(title: str) -> int | None:
+    """Extract exact positive episode offset from dual-numbered titles like '[01(49)]' -> 48 or '[12(60)]' -> 48."""
+    m = _DUAL_EP_RE.search(title or "")
+    if not m:
+        return None
+    rel_ep = int(m.group("rel"))
+    abs_ep = int(m.group("abs"))
+    if 1 <= rel_ep < abs_ep <= 2000:
+        return abs_ep - rel_ep
+    return None
+
+
 def detect_pack_info(title: str) -> tuple[bool, str]:
     """Detect whether a torrent/release title is a multi-episode pack and extract a readable range label."""
     raw = (title or "").strip()
@@ -188,7 +220,15 @@ def detect_pack_info(title: str) -> tuple[bool, str]:
         m_full = re.search(r"全\s*(\d{1,3})\s*[集话話回]", raw)
         if m_full:
             return True, f"全{m_full.group(1)}集"
+        m_sr = re.search(r"S(\d{1,2})\s*[-~～+&]\s*S(\d{1,2})", raw, re.I)
+        if m_sr:
+            return True, f"S{int(m_sr.group(1)):02d}-S{int(m_sr.group(2)):02d}"
+        if re.search(r"(?<![A-Za-z])BDMV(?![A-Za-z])", raw, re.I):
+            return True, "BDMV 合集"
         return True, "合集"
+    # Standalone Western season release (e.g. 'Stranger Things S02 1080p WEB-DL' with no episode marker) is a season pack!
+    if _WESTERN_SEASON_ONLY_RE.search(raw) and _TECH_RELEASE_MARKER_RE.search(raw) and not _EXPLICIT_EP_PRESENCE_RE.search(raw):
+        return True, "全季合集"
     return False, ""
 
 
@@ -231,12 +271,16 @@ def extract_season_episode(
     cleaned = _strip_noise(stem)
     eff_season = word_season if word_season is not None else default_season
 
-    for pat in _EPISODE_PATTERNS:
+    for idx_p, pat in enumerate(_EPISODE_PATTERNS):
         m = pat.search(cleaned)
         if m:
             gd = m.groupdict()
             s = int(gd["season"]) if gd.get("season") else eff_season
-            ep = int(gd["ep"]) + int(episode_offset)
+            raw_ep_num = int(gd["ep"])
+            # Guard loose patterns (trailing '- 720' / ' 85') against video heights like 480/720/1080/2160
+            if idx_p >= 5 and raw_ep_num in _VIDEO_HEIGHT_NUMS:
+                continue
+            ep = raw_ep_num + int(episode_offset)
             if 0 <= ep <= 2000:
                 return s, ep, is_ova
 

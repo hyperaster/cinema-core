@@ -10,28 +10,38 @@ from app.indexers.base import TorrentResult
 from app.organizer.parser import detect_pack_info, extract_season_episode
 
 # Explicit pixel heights checked BEFORE loose keywords (so '1080p.UHD.BluRay' -> 1080P, not 2160P).
-# Uses (?<![A-Za-z0-9]) instead of \b so underscore-delimited tags like _1080p_ or Ma10p_1080p match cleanly.
+# Supports glued prefixes like BD1080P / WEB1080P / HD720P as well as _1080p_ / [1080p].
 _RES_PATTERNS = [
-    (re.compile(r"(?<![A-Za-z0-9])(2160p|3840[x×]2160)(?![A-Za-z0-9])", re.I), "2160P"),
-    (re.compile(r"(?<![A-Za-z0-9])(1080p|1080i|1920[x×]1080)(?![A-Za-z0-9])", re.I), "1080P"),
-    (re.compile(r"(?<![A-Za-z0-9])(720p|1280[x×]720)(?![A-Za-z0-9])", re.I), "720P"),
-    (re.compile(r"(?<![A-Za-z0-9])(480p|576p|848[x×]480)(?![A-Za-z0-9])", re.I), "480P"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:BD|WEB|HD|TV|UHD)?(2160p|3840[x×]2160)(?![A-Za-z0-9])", re.I), "2160P"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:BD|WEB|HD|TV)?(1080p|1080i|1920[x×]1080)(?![A-Za-z0-9])", re.I), "1080P"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:BD|WEB|HD|TV)?(720p|1280[x×]720)(?![A-Za-z0-9])", re.I), "720P"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:BD|WEB|HD|TV)?(480p|576p|848[x×]480)(?![A-Za-z0-9])", re.I), "480P"),
     (re.compile(r"(?<![A-Za-z0-9])(4K|UHD)(?![A-Za-z0-9])", re.I), "2160P"),
     (re.compile(r"(?<![A-Za-z0-9])(FHD)(?![A-Za-z0-9])", re.I), "1080P"),
 ]
 _SOURCE_RES_FALLBACK = [
-    (re.compile(r"(?<![A-Za-z0-9])(REMUX|Blu-?Ray|BDRip|BDMV|WEB-?DL|WEBRip)(?![A-Za-z0-9])", re.I), "HD"),
+    (re.compile(r"(?<![A-Za-z0-9])(BDMV|BD[\s.-]?Remux|REMUX)(?![A-Za-z0-9])", re.I), "1080P"),
+    (re.compile(r"(?<![A-Za-z0-9])(Blu-?Ray|BDRip|WEB-?DL|WEBRip)(?![A-Za-z0-9])", re.I), "HD"),
     (re.compile(r"(?<![A-Za-z0-9])(DVDRip|HDTV)(?![A-Za-z0-9])", re.I), "SD"),
 ]
 _CODEC_PATTERNS = [
     (re.compile(r"(?<![A-Za-z0-9])(AV1)(?![A-Za-z0-9])", re.I), "AV1"),
-    (re.compile(r"(?<![A-Za-z0-9])(HEVC|H\.?265|x265)(?![A-Za-z0-9])", re.I), "HEVC"),
-    (re.compile(r"(?<![A-Za-z0-9])(AVC|H\.?264|x264)(?![A-Za-z0-9])", re.I), "H264"),
+    (re.compile(r"(?<![A-Za-z0-9])(HEVC|H[\s.]?265|x265)(?![A-Za-z0-9])", re.I), "HEVC"),
+    (re.compile(r"(?<![A-Za-z0-9])(AVC|H[\s.]?264|x264)(?![A-Za-z0-9])", re.I), "H264"),
 ]
 _SUBGROUP_RE = re.compile(r"^\s*(?:\[([^\]\[\r\n]{1,42})\]|【([^】\r\n]{1,42})】)")
-_RELEASE_SUFFIX_RE = re.compile(r"-([A-Za-z0-9]{2,18})(?:\.[A-Za-z0-9]{2,4})?$")
+_TRAILING_TRACKER_RE = re.compile(r"(?:\s*\[(?:TGx|rartv|eztv|eztvx|ettv|mkvcage|yts(?:\.mx|\.lt)?|yify|rarbg|1337x)\])+\s*$", re.I)
+_RELEASE_SUFFIX_RE = re.compile(r"(?<!\bCHS)(?<!\bCHT)(?<!\bWEB)(?<!\bDTS)(?<!\bHDR)(?<!\bBlu)(?<!\bBD)(?<!\b10)(?<!\b8)-\s*([A-Za-z0-9][A-Za-z0-9_.&]{1,20})(?:\.(?:mkv|mp4|avi|ts))?$", re.I)
+_KNOWN_BRACKET_GROUP_RE = re.compile(r"\[(YTS[\s.]MX|YIFY|RARBG|TGx)\]", re.I)
 _BAD_SUBGROUP_RE = re.compile(
-    r"^(?:1080p|2160p|720p|480p|4K|HEVC|x265|x264|H\.?264|H\.?265|BD|BDRip|WebRip|WEB-?DL|RAW|MP4|MKV|NEW|\d+月新番)$",
+    r"^(?:"
+    r"1080p|2160p|720p|480p|4K|UHD|FHD|HD|SD|HEVC|AVC|AV1|x265|x264|H[\s.]?264|H[\s.]?265|10-?bit|8-?bit|"
+    r"BD|BDRip|BDMV|BDRemux|Remux|Blu-?Ray|WebRip|WEB-?DL|WEB|DVDRip|HDTV|RAW|MP4|MKV|AVI|TS|"
+    r"AAC|FLAC|AC3|DTS|DDP?|Atmos|TrueHD|HDR|HDR10\+?|DV|DoVi|IMAX|PROPER|REPACK|EXTENDED|UNRATED|"
+    r"NEW|\d+月新番|アニメ|动画|番剧|剧场版|合集|全集|无修|无修版|TV版.*|简体|繁体|双语|中字|国语|粤语|"
+    r"ENG|CHS|CHT|SC|TC|JPN|JP|KOR|CHI|ZH|CN|EN|MULTI|DUAL|SUB|SUBS|VOSTFR|"
+    r"NOGRP|NOGROUP|ANON|UNKNOWN|DAILY|COM|NET|ORG"
+    r")$",
     re.I,
 )
 _SEASON_PACK_HINT_RE = re.compile(
@@ -59,24 +69,48 @@ def _compile_exclude_patterns(exclude_keywords: list[str] | None) -> list[re.Pat
     return pats
 
 
+def _repair_mojibake(text: str) -> str:
+    """Repair common UTF-8-decoded-as-Latin1 mojibake in tracker RSS titles (e.g. 'Ã§Â»Â ...' -> '绝命毒师')."""
+    s = _html.unescape(text or "")
+    if any(ch in s for ch in ("Ã", "å", "æ", "ç", "é", "è")):
+        try:
+            fixed = s.encode("latin1").decode("utf-8")
+            if fixed and fixed != s:
+                return fixed
+        except Exception:
+            pass
+    return s
+
+
 def extract_subgroup_name(title: str) -> str:
-    t = _html.unescape(title or "").strip()
+    t = _repair_mojibake(title).strip()
     m = _SUBGROUP_RE.match(t)
     if m:
         cand = (m.group(1) or m.group(2) or "").strip()
-        if cand and not _BAD_SUBGROUP_RE.match(cand):
+        if cand and not _BAD_SUBGROUP_RE.match(cand) and not cand.isdigit():
             return cand
         rest = t[m.end():].lstrip()
         m2 = _SUBGROUP_RE.match(rest)
         if m2:
             cand2 = (m2.group(1) or m2.group(2) or "").strip()
-            if cand2 and not _BAD_SUBGROUP_RE.match(cand2):
+            if cand2 and not _BAD_SUBGROUP_RE.match(cand2) and not cand2.isdigit():
                 return cand2
-    m_end = _RELEASE_SUFFIX_RE.search(t)
+    # Strip trailing tracker/site badges (e.g. [TGx], [rartv]) before matching scene '-GROUP' suffix
+    t_clean = _TRAILING_TRACKER_RE.sub("", t).strip()
+    m_end = _RELEASE_SUFFIX_RE.search(t_clean)
     if m_end:
         cand = m_end.group(1).strip()
-        if cand and not _BAD_SUBGROUP_RE.match(cand) and not cand.isdigit():
+        # Reject domain suffixes like 'daily.com', pure digits, and tech/language tokens
+        if (
+            cand
+            and "." not in cand
+            and not _BAD_SUBGROUP_RE.match(cand)
+            and not cand.isdigit()
+        ):
             return cand
+    m_known = _KNOWN_BRACKET_GROUP_RE.search(t)
+    if m_known:
+        return m_known.group(1).replace(" ", ".").upper()
     return ""
 
 
@@ -87,14 +121,14 @@ def enrich_result(
     default_season: int = 1,
     media_type: str = "",
 ) -> TorrentResult:
-    t = _html.unescape(item.title or "")
+    t = _repair_mojibake(item.title or "")
     item.title = t
     if not item.resolution:
         for pat, label in _RES_PATTERNS:
             if pat.search(t):
                 item.resolution = label
                 break
-        if not item.resolution and media_type == "movie":
+        if not item.resolution:
             for pat, label in _SOURCE_RES_FALLBACK:
                 if pat.search(t):
                     item.resolution = label
@@ -104,6 +138,9 @@ def enrich_result(
             if pat.search(t):
                 item.codec = label
                 break
+    if item.subgroup:
+        sg_clean = _repair_mojibake(item.subgroup).strip()
+        item.subgroup = "" if _BAD_SUBGROUP_RE.match(sg_clean) else sg_clean
     if not item.subgroup:
         item.subgroup = extract_subgroup_name(t)
     if not item.info_hash and item.magnet_url:
