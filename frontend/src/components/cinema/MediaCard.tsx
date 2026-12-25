@@ -62,6 +62,8 @@ export function MediaCard({ item, subscribed = false, onSelect }: MediaCardProps
   }, [item.poster_url]);
   const src = !imgErr && item.poster_url ? posterProxyUrl(item.poster_url, true) : '';
   const rightBadge = getTopRightBadge(item, subscribed);
+  const regionTag = (item.regions ?? []).find(Boolean) ?? '';
+  const genreTags = (item.genres ?? []).filter(Boolean).slice(0, 2);
 
   return (
     <article
@@ -138,18 +140,44 @@ export function MediaCard({ item, subscribed = false, onSelect }: MediaCardProps
       </div>
 
       {/* Uniform fixed-height Card Body */}
-      <div className="px-2.5 py-2 h-[66px] flex flex-col justify-between gap-1 min-w-0">
+      <div className="px-2.5 py-2 h-[88px] flex flex-col justify-between gap-1 min-w-0">
         <div
           title={item.title}
-          className="text-[12.5px] font-bold text-[var(--text)] leading-[1.32] line-clamp-2 break-words"
+          className="text-[12.5px] font-bold text-[var(--text)] leading-[1.28] line-clamp-2 break-words"
         >
           {item.title}
         </div>
-        <div
-          title={item.original_title || item.title}
-          className="text-[11px] text-[var(--text-3)] truncate"
-        >
-          {item.original_title && item.original_title !== item.title ? item.original_title : item.release_date || '—'}
+        <div className="flex flex-col gap-1 min-w-0">
+          <div
+            title={item.original_title || item.title}
+            className="text-[11px] text-[var(--text-3)] leading-[1.2] truncate"
+          >
+            {item.original_title && item.original_title !== item.title ? item.original_title : item.release_date || '—'}
+          </div>
+          <div className="flex items-center gap-1 min-w-0 h-[18px] overflow-hidden">
+            {regionTag && (
+              <span
+                title={`地区: ${regionTag}`}
+                className="px-1.5 py-[1px] text-[10px] font-bold leading-[14px] bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border-strong)] shrink-0 whitespace-nowrap"
+              >
+                {regionTag}
+              </span>
+            )}
+            {genreTags.map(g => (
+              <span
+                key={g}
+                title={`类型: ${g}`}
+                className="px-1.5 py-[1px] text-[10px] font-medium leading-[14px] bg-[var(--surface-3)] text-[var(--text-2)] border border-[var(--border)] whitespace-nowrap truncate"
+              >
+                {g}
+              </span>
+            ))}
+            {!regionTag && genreTags.length === 0 && (
+              <span className="text-[10px] text-[var(--text-3)] opacity-60 truncate">
+                {item.source === 'bangumi' ? '当季放送' : '—'}
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </article>

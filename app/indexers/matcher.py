@@ -39,6 +39,23 @@ _SEASON_PACK_HINT_RE = re.compile(
     re.I,
 )
 _HASH_MAGNET_RE = re.compile(r"btih:([A-Fa-f0-9]{40}|[A-Z2-7]{32})", re.I)
+_ASCII_ALNUM_RE = re.compile(r"^[A-Za-z0-9]+$")
+
+
+def _compile_exclude_patterns(exclude_keywords: list[str] | None) -> list[re.Pattern[str]]:
+    """Compile exclude keywords with token-boundary guards for short ASCII words (e.g. TS/TC/HC/CAM)
+    so release tags never false-match inside words like 'Shitsumon', 'DTS', 'Watch', or 'Yuru Camp'."""
+    pats: list[re.Pattern[str]] = []
+    for raw in exclude_keywords or []:
+        kw = (raw or "").strip()
+        if not kw:
+            continue
+        esc = re.escape(kw)
+        if _ASCII_ALNUM_RE.match(kw):
+            pats.append(re.compile(rf"(?<![A-Za-z0-9]){esc}(?![A-Za-z0-9])", re.I))
+        else:
+            pats.append(re.compile(esc, re.I))
+    return pats
 
 
 def extract_subgroup_name(title: str) -> str:
@@ -133,7 +150,7 @@ def filter_and_sort_results(
     media_type: str = "",
     sort_by_activity: bool = False,
 ) -> list[TorrentResult]:
-    excludes = [k.strip() for k in (exclude_keywords or []) if k and k.strip()]
+    exclude_pats = _compile_exclude_patterns(exclude_keywords)
     out: list[TorrentResult] = []
     seen: set[str] = set()
     for raw in items:
@@ -143,9 +160,7 @@ def filter_and_sort_results(
             default_season=default_season,
             media_type=media_type,
         )
-        if excludes and any(
-            re.search(re.escape(kw), item.title, re.I) for kw in excludes
-        ):
+        if exclude_pats and any(p.search(item.title) for p in exclude_pats):
             continue
         dedup_key = (
             item.info_hash.lower()

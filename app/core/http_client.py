@@ -62,18 +62,20 @@ def _get_urllib3_pool(proxy_url: str = "") -> Any:
     with _POOL_LOCK:
         pool = _POOLS.get(key)
         if pool is None:
+            # Allow up to 5 HTTP redirects (301/302/307/308) while keeping connect/read/status retries at 0
+            redirect_retry = urllib3.Retry(total=5, connect=0, read=0, status=0, other=0, redirect=5)
             if key:
                 pool = urllib3.ProxyManager(
                     key,
                     num_pools=12,
                     maxsize=16,
-                    retries=False,
+                    retries=redirect_retry,
                 )
             else:
                 pool = urllib3.PoolManager(
                     num_pools=12,
                     maxsize=16,
-                    retries=False,
+                    retries=redirect_retry,
                 )
             # Keep pool cache bounded if user rotates proxies frequently
             if len(_POOLS) >= 8:

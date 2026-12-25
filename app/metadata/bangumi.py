@@ -46,6 +46,39 @@ ANIME_REGIONS = [
     {"id": "韩国", "name": "韩国"},
 ]
 
+_BGM_REGION_MAP = {
+    "日本": "日本",
+    "日本动画": "日本",
+    "中国": "中国大陆",
+    "中国大陆": "中国大陆",
+    "国产": "中国大陆",
+    "国产动画": "中国大陆",
+    "国漫": "中国大陆",
+    "中国香港": "中国香港",
+    "中国台湾": "中国台湾",
+    "台湾": "中国台湾",
+    "欧美": "欧美",
+    "美国": "美国",
+    "韩国": "韩国",
+    "英国": "英国",
+    "法国": "法国",
+}
+
+_BGM_NOISE_TAGS = frozenset({
+    "TV", "OVA", "OAD", "WEB", "SP", "剧场版", "电影", "短片", "动态漫画",
+    "漫画改", "漫改", "轻小说改", "轻改", "小说改", "游戏改", "GAL改", "网文改",
+    "日本", "中国", "中国大陆", "中国香港", "中国台湾", "欧美", "美国", "韩国", "英国", "法国",
+    "国产", "国漫", "日本动画", "国产动画", "动画", "番剧",
+})
+
+_BGM_KNOWN_GENRES = frozenset({
+    "科幻", "奇幻", "喜剧", "恋爱", "日常", "悬疑", "战斗", "校园", "异世界",
+    "原创", "治愈", "机战", "搞笑", "冒险", "动作", "剧情", "恐怖", "推理",
+    "运动", "美食", "音乐", "历史", "催泪", "励志", "百合", "后宫", "职场",
+    "亲子", "魔法", "热血", "致郁", "智斗", "穿越", "转生", "战争", "犯罪",
+    "惊悚", "武侠", "仙侠", "玄幻", "青春", "偶像", "特摄", "泡面番",
+})
+
 _KIND_TO_TAG = {
     "tv": "TV",
     "movie": "剧场版",
@@ -172,12 +205,37 @@ class BangumiClient:
         rating_obj = raw.get("rating") if isinstance(raw.get("rating"), dict) else {}
         score = round(float(rating_obj.get("score") or raw.get("score") or 0.0), 1)
         platform = str(raw.get("platform") or "")
-        meta_tags = raw.get("meta_tags") if isinstance(raw.get("meta_tags"), list) else []
+        meta_tags = [str(t).strip() for t in (raw.get("meta_tags") or []) if str(t).strip()] if isinstance(raw.get("meta_tags"), list) else []
         tag_names = [
-            str(t.get("name") or "") if isinstance(t, dict) else str(t)
-            for t in (raw.get("tags") or [])[:10]
+            str(t.get("name") or "").strip() if isinstance(t, dict) else str(t).strip()
+            for t in (raw.get("tags") or [])[:16]
         ]
+        tag_names = [t for t in tag_names if t]
         kind = map_bgm_platform_to_kind(platform, meta_tags + tag_names)
+
+        regions: list[str] = []
+        for t in meta_tags + tag_names:
+            mapped = _BGM_REGION_MAP.get(t)
+            if mapped and mapped not in regions:
+                regions.append(mapped)
+            if len(regions) >= 2:
+                break
+
+        genres: list[str] = []
+        for t in meta_tags:
+            if t in _BGM_NOISE_TAGS or t in _BGM_REGION_MAP or t[:4].isdigit():
+                continue
+            if t not in genres:
+                genres.append(t)
+            if len(genres) >= 3:
+                break
+        if len(genres) < 3:
+            for t in tag_names:
+                if t in _BGM_KNOWN_GENRES and t not in genres:
+                    genres.append(t)
+                if len(genres) >= 3:
+                    break
+
         return {
             "source": "bangumi",
             "media_type": "anime",
@@ -194,7 +252,9 @@ class BangumiClient:
             "poster_url": poster_url,
             "eps": int(raw.get("eps") or raw.get("total_episodes") or 0),
             "platform": platform,
-            "tags": [t for t in tag_names if t][:6],
+            "tags": tag_names[:6],
+            "genres": genres,
+            "regions": regions,
         }
 
     def discover_or_chart(
@@ -385,12 +445,13 @@ class BangumiClient:
         if not bid:
             return {"total": 0, "aired": 0, "air_date": "", "poster_url": ""}
 
-        ck = f"bgm_ep_info_v1_{bid}"
+        ck = f"bgm_ep_info_v2_{bid}"
         cached = self.store.cache_get(ck)
         if isinstance(cached, dict):
             return cached
 
         total = 0
+        main_eps_field = 0
         aired = 0
         air_date = ""
         poster_url = ""
@@ -401,14 +462,15 @@ class BangumiClient:
             raw = self._req("GET", f"/v0/subjects/{bid}", ttl_sec=6 * 3600, timeout=10)
             if isinstance(raw, dict):
                 norm = self._normalize_subject(raw)
+                main_eps_field = int(raw.get("eps") or 0)
                 total = int(norm.get("eps") or 0)
                 air_date = str(norm.get("release_date") or "")
                 poster_url = str(norm.get("poster_url") or "")
         except Exception:
             pass
 
-        # Only call /v0/episodes when total is missing or anime is currently within its airing window
-        need_ep_list = total <= 0
+        # Call /v0/episodes?type=0 when total is missing, came from total_episodes (which includes SP), or within airing window
+        need_ep_list = total <= 0 or main_eps_field <= 0
         if not need_ep_list and len(air_date) >= 10:
             try:
                 start_d = datetime.date.fromisoformat(air_date[:10])
@@ -429,7 +491,8 @@ class BangumiClient:
                 )
                 if isinstance(ep_data, dict):
                     ep_total = int(ep_data.get("total") or 0)
-                    if total <= 0 and ep_total > 0:
+                    # type=0 strictly counts main episodes (excluding SP/OP/ED), so prefer it over total_episodes
+                    if ep_total > 0 and (total <= 0 or main_eps_field <= 0 or ep_total != total):
                         total = ep_total
                     rows = ep_data.get("data") or []
                     aired_rows = [

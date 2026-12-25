@@ -134,6 +134,7 @@ export interface MediaItem {
   platform?: string;
   tags?: string[];
   genres?: string[];
+  regions?: string[];
   status?: string;
   release_status?: 'upcoming' | 'theatrical' | 'released' | 'airing' | 'ended';
   in_library?: boolean;

@@ -81,6 +81,121 @@ REGIONS = [
     {"id": "DE", "name": "德国"},
 ]
 
+TMDB_GENRE_NAME_MAP: dict[int, str] = {
+    28: "动作",
+    12: "冒险",
+    16: "动画",
+    35: "喜剧",
+    80: "犯罪",
+    99: "纪录片",
+    18: "剧情",
+    10751: "家庭",
+    14: "奇幻",
+    36: "历史",
+    27: "恐怖",
+    10402: "音乐",
+    9648: "悬疑",
+    10749: "爱情",
+    878: "科幻",
+    10770: "电视电影",
+    53: "惊悚",
+    10752: "战争",
+    37: "西部",
+    10759: "动作冒险",
+    10762: "少儿",
+    10763: "新闻",
+    10764: "真人秀",
+    10765: "科幻奇幻",
+    10766: "都市情感",
+    10767: "脱口秀",
+    10768: "战争政治",
+}
+
+COUNTRY_NAME_MAP: dict[str, str] = {
+    "CN": "中国大陆",
+    "HK": "中国香港",
+    "TW": "中国台湾",
+    "US": "美国",
+    "GB": "英国",
+    "JP": "日本",
+    "KR": "韩国",
+    "FR": "法国",
+    "DE": "德国",
+    "IT": "意大利",
+    "ES": "西班牙",
+    "RU": "俄罗斯",
+    "TH": "泰国",
+    "IN": "印度",
+    "CA": "加拿大",
+    "AU": "澳大利亚",
+    "TR": "土耳其",
+    "SE": "瑞典",
+    "DK": "丹麦",
+    "NO": "挪威",
+    "MX": "墨西哥",
+    "BR": "巴西",
+    "NL": "荷兰",
+    "BE": "比利时",
+    "PL": "波兰",
+    "IE": "爱尔兰",
+    "NZ": "新西兰",
+    "SG": "新加坡",
+    "MY": "马来西亚",
+    "PH": "菲律宾",
+    "ID": "印尼",
+    "VN": "越南",
+    "AR": "阿根廷",
+    "CO": "哥伦比亚",
+    "IL": "以色列",
+    "ZA": "南非",
+    "FI": "芬兰",
+    "AT": "奥地利",
+    "CH": "瑞士",
+    "CZ": "捷克",
+    "UA": "乌克兰",
+    "GR": "希腊",
+    "PT": "葡萄牙",
+    "EG": "埃及",
+    "SA": "沙特",
+}
+
+LANG_REGION_MAP: dict[str, str] = {
+    "ja": "日本",
+    "ko": "韩国",
+    "zh": "华语",
+    "cn": "中国香港",
+    "en": "欧美",
+    "fr": "法国",
+    "de": "德国",
+    "es": "西语",
+    "it": "意大利",
+    "ru": "俄罗斯",
+    "th": "泰国",
+    "hi": "印度",
+    "ta": "印度",
+    "te": "印度",
+    "ml": "印度",
+    "tr": "土耳其",
+    "sv": "瑞典",
+    "da": "丹麦",
+    "no": "挪威",
+    "nb": "挪威",
+    "pt": "葡语",
+    "nl": "荷兰",
+    "pl": "波兰",
+    "id": "印尼",
+    "vi": "越南",
+    "ar": "阿拉伯",
+    "fa": "伊朗",
+    "uk": "乌克兰",
+    "fi": "芬兰",
+    "cs": "捷克",
+    "el": "希腊",
+    "he": "以色列",
+    "tl": "菲律宾",
+    "ms": "马来西亚",
+}
+
 
 class TmdbError(RuntimeError):
     pass
@@ -170,7 +285,13 @@ class TmdbClient:
         return {"ok": ok, "message": "TMDB 接口连通正常" if ok else "TMDB 返回异常"}
 
     @staticmethod
-    def _normalize_item(raw: dict[str, Any], media_type: str) -> dict[str, Any]:
+    def _normalize_item(
+        raw: dict[str, Any],
+        media_type: str,
+        *,
+        exclude_animation_genre: bool = False,
+        region_hint: str = "",
+    ) -> dict[str, Any]:
         is_movie = media_type == "movie"
         title = str(raw.get("title" if is_movie else "name") or "")
         orig = str(raw.get("original_title" if is_movie else "original_name") or title)
@@ -178,6 +299,57 @@ class TmdbClient:
         year = date_str[:4] if len(date_str) >= 4 else ""
         poster = str(raw.get("poster_path") or "")
         poster_url = f"{TMDB_IMG_BASE}{poster}" if poster else ""
+
+        genre_ids = [int(g) for g in (raw.get("genre_ids") or []) if str(g).isdigit()]
+        genres: list[str] = []
+        for gid in genre_ids:
+            if exclude_animation_genre and gid == 16:
+                continue
+            label = TMDB_GENRE_NAME_MAP.get(gid)
+            if label and label not in genres:
+                genres.append(label)
+            if len(genres) >= 3:
+                break
+        if not genres and isinstance(raw.get("genres"), list):
+            for g in raw.get("genres") or []:
+                if isinstance(g, dict):
+                    gid = int(g.get("id") or 0)
+                    if exclude_animation_genre and gid == 16:
+                        continue
+                    label = TMDB_GENRE_NAME_MAP.get(gid) or str(g.get("name") or "").strip()
+                    if label and label not in genres:
+                        genres.append(label)
+                    if len(genres) >= 3:
+                        break
+        if not genres and 16 in genre_ids:
+            genres.append("动画")
+
+        regions: list[str] = []
+        raw_countries: list[str] = []
+        for c in (raw.get("origin_country") or []):
+            cs = str(c or "").strip().upper()
+            if cs:
+                raw_countries.append(cs)
+        if not raw_countries and isinstance(raw.get("production_countries"), list):
+            for pc in (raw.get("production_countries") or []):
+                if isinstance(pc, dict):
+                    cs = str(pc.get("iso_3166_1") or "").strip().upper()
+                    if cs:
+                        raw_countries.append(cs)
+        if not raw_countries and region_hint:
+            raw_countries.append(region_hint.strip().upper())
+
+        for code in raw_countries:
+            rlabel = COUNTRY_NAME_MAP.get(code)
+            if rlabel and rlabel not in regions:
+                regions.append(rlabel)
+            if len(regions) >= 2:
+                break
+        if not regions:
+            ol = str(raw.get("original_language") or "").strip().lower()
+            if ol and ol in LANG_REGION_MAP:
+                regions.append(LANG_REGION_MAP[ol])
+
         return {
             "source": "tmdb",
             "media_type": media_type,
@@ -192,7 +364,9 @@ class TmdbClient:
             "vote_count": int(raw.get("vote_count") or 0),
             "overview": str(raw.get("overview") or ""),
             "poster_url": poster_url,
-            "genre_ids": raw.get("genre_ids") or [],
+            "genre_ids": genre_ids,
+            "genres": genres,
+            "regions": regions,
         }
 
     def discover_or_chart(
@@ -323,7 +497,7 @@ class TmdbClient:
                 if not (TV_EXCLUDED_GENRE_IDS & set(int(g) for g in (r.get("genre_ids") or []) if str(g).isdigit()))
             ]
 
-        items = [self._normalize_item(r, media_type) for r in raw_rows]
+        items = [self._normalize_item(r, media_type, region_hint=region) for r in raw_rows]
         return {
             "items": items,
             "page": int(data.get("page") or page),
@@ -458,7 +632,12 @@ class TmdbClient:
 
         items: list[dict[str, Any]] = []
         for r in raw_rows:
-            norm = self._normalize_item(r, "movie" if is_film else "tv")
+            norm = self._normalize_item(
+                r,
+                "movie" if is_film else "tv",
+                exclude_animation_genre=True,
+                region_hint=region,
+            )
             norm["media_type"] = "anime"
             norm["anime_kind"] = "movie" if is_film else "tv"
             items.append(norm)
