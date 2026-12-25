@@ -223,6 +223,7 @@ export function MediaDetailModal({
     setSearching(true);
     setSearchNote('');
     try {
+      const seasonInfo = activeItem.seasons?.find(s => s.season_number === season);
       const res = await cinemaApi.smartSearchMedia({
         media_type: activeItem.media_type,
         title: activeItem.title,
@@ -230,6 +231,8 @@ export function MediaDetailModal({
         year: activeItem.year,
         season,
         anime_kind: autoAnimeKind,
+        season_episode_count: seasonInfo?.episode_count || 0,
+        season_episode_offset: seasonInfo?.episode_offset || 0,
       });
       setTorrents(res.results);
       setGroups(res.groups);
@@ -264,7 +267,7 @@ export function MediaDetailModal({
         poster_url: activeItem.poster_url,
         season: tor.season || season,
         episode: tor.episode || 0,
-        episode_offset: 0,
+        episode_offset: tor.episode_offset || 0,
         is_season_pack: Boolean(tor.is_pack),
         indexer_id: tor.indexer_id,
         indexer_name: tor.indexer_name,
@@ -342,7 +345,7 @@ export function MediaDetailModal({
         season,
         total_episodes: totalEps,
         current_episode: 0,
-        episode_offset: 0,
+        episode_offset: grp.episode_offset || 0,
         status: 'ongoing',
         enabled: true,
         subgroup: sg,
@@ -463,7 +466,15 @@ export function MediaDetailModal({
                       size="sm"
                       options={seasonOptions}
                       value={String(season)}
-                      onChange={v => setSeason(Number(v) || 1)}
+                      onChange={v => {
+                        const nextS = Number(v) || 1;
+                        setSeason(nextS);
+                        setTorrents([]);
+                        setGroups([]);
+                        setSearchNote('');
+                        setResFilter('');
+                        setFeatFilter('');
+                      }}
                     />
                   </div>
                 )}

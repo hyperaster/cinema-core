@@ -2,6 +2,7 @@
 """Torrent title metadata enrichment, activity/relevance sorting, episode/pack parsing, and subgroup grouping."""
 from __future__ import annotations
 
+import html as _html
 import re
 from typing import Any, Iterable
 
@@ -59,7 +60,7 @@ def _compile_exclude_patterns(exclude_keywords: list[str] | None) -> list[re.Pat
 
 
 def extract_subgroup_name(title: str) -> str:
-    t = (title or "").strip()
+    t = _html.unescape(title or "").strip()
     m = _SUBGROUP_RE.match(t)
     if m:
         cand = (m.group(1) or m.group(2) or "").strip()
@@ -86,7 +87,8 @@ def enrich_result(
     default_season: int = 1,
     media_type: str = "",
 ) -> TorrentResult:
-    t = item.title or ""
+    t = _html.unescape(item.title or "")
+    item.title = t
     if not item.resolution:
         for pat, label in _RES_PATTERNS:
             if pat.search(t):
@@ -285,6 +287,8 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
                 -int(x.get("seeders") or 0),
             )
         )
+        neg_offsets = [int(x.get("episode_offset") or 0) for x in deduped if int(x.get("episode_offset") or 0) != 0]
+        grp_offset = max(set(neg_offsets), key=neg_offsets.count) if neg_offsets else 0
         groups.append({
             "subgroup": b["subgroup"],
             "label": b["label"],
@@ -296,6 +300,7 @@ def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, A
             "resolutions": sorted(b["resolutions"], reverse=True),
             "indexers": sorted(b["indexers"]),
             "rss_url": "",
+            "episode_offset": grp_offset,
             "items": deduped,
         })
 

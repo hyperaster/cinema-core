@@ -87,6 +87,7 @@ class TorrentResult:
     is_pack: bool = False
     season: int | None = None
     episode: int | None = None
+    episode_offset: int = 0
     is_ova: bool = False
     score: int = 0
 

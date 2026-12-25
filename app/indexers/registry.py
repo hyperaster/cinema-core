@@ -206,48 +206,136 @@ class IndexerRegistry:
         year: str = "",
         season: int = 1,
         anime_kind: str = "",
+        season_episode_count: int = 0,
+        season_episode_offset: int = 0,
     ) -> dict[str, Any]:
-        """Accurate bilingual smart search across channel indexers, grouped by subgroup."""
+        """Accurate bilingual smart search across channel indexers, strictly aligned by title, year/sequel, and season."""
+        import math
         import re
+        from app.organizer.parser import (
+            extract_explicit_season,
+            extract_pack_ep_range,
+            extract_season_range,
+        )
 
         mt = (media_type or "movie").lower()
         t_cn = (title or "").strip()
         t_orig = (original_title or "").strip()
         yr = re.sub(r"[^0-9]", "", str(year or ""))[:4]
         s_num = max(1, int(season or 1))
+        ep_cnt = max(0, int(season_episode_count or 0))
+        ep_off = max(0, int(season_episode_offset or 0))
+        is_single_film = mt == "movie" or (mt == "anime" and anime_kind == "movie")
 
-        # Clean season suffix from base title for broader accurate matching
-        base_cn = re.sub(r"\s*(第[一二三四五六七八九十0-9]+[季期部]|Season\s*\d+|S\d{1,2})\s*$", "", t_cn, flags=re.I).strip() or t_cn
-        base_orig = re.sub(r"\s*(第[一二三四五六七八九十0-9]+[季期部]|Season\s*\d+|S\d{1,2})\s*$", "", t_orig, flags=re.I).strip() or t_orig
+        _CN_NUMS = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九", 10: "十"}
+
+        # Clean season suffix from base title for series; preserve sequel numbers for movies!
+        if is_single_film:
+            base_cn = t_cn
+            base_orig = t_orig
+        else:
+            base_cn = re.sub(r"\s*(第[一二三四五六七八九十0-9]+[季期部]|Season\s*\d+|S\d{1,2})\s*$", "", t_cn, flags=re.I).strip() or t_cn
+            base_orig = re.sub(r"\s*(第[一二三四五六七八九十0-9]+[季期部]|Season\s*\d+|S\d{1,2})\s*$", "", t_orig, flags=re.I).strip() or t_orig
 
         def _is_ascii(s: str) -> bool:
             return bool(s) and all(ord(c) < 128 for c in s)
 
+        def _clean_q(s: str) -> str:
+            return re.sub(r"\s+", " ", re.sub(r"[:：/·'\"!?！？]+", " ", s or "")).strip()
+
+        def _strip_tech_for_sequel(s: str) -> str:
+            t = re.sub(r"(?<![A-Za-z0-9])(?:2160p|1080p|1080i|720p|480p|4k|uhd|fhd|hdr10\+?|hdr|dv|h\.?26[45]|x26[45]|av1|hevc|avc|10bit|8bit|3d|aac\d*(?:\.\d)?|ddp?\d(?:\.\d)?|ac3|dts|atmos|5\.1|7\.1|2\.0|6ch|2ch|web-?dl|webrip|bluray|bdrip|remux)(?![A-Za-z0-9])", " ", s or "", flags=re.I)
+            t = re.sub(r"(?<![0-9])(?:19\d{2}|20[0-3]\d)(?![0-9])", " ", t)
+            return t
+
+        _WORD_NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+                     "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10,
+                     "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+        def _extract_sequel_num(s: str) -> int | None:
+            cleaned = _strip_tech_for_sequel(s)
+            m = re.search(r"(?<![A-Za-z0-9])(?:part|chapter|vol\.?)\s*(?P<n>[2-9]|10|two|three|four|five|six|seven|eight|nine|ten|ii|iii|iv|v|vi|vii|viii|ix|x)(?![A-Za-z0-9])", cleaned, re.I)
+            if m:
+                raw_n = m.group("n").lower()
+                return int(raw_n) if raw_n.isdigit() else _WORD_NUM.get(raw_n)
+            m = re.search(r"第\s*(?P<n>[2-9]|[二三四五六七八九])\s*[部集]", cleaned)
+            if m:
+                raw_n = m.group("n")
+                return int(raw_n) if raw_n.isdigit() else _WORD_NUM.get(raw_n)
+            # Trailing digit right after CJK title (e.g. '沙丘2', '复仇者联盟5', '阿凡达3')
+            m = re.search(r"[\u4e00-\u9fff]\s*(?P<n>[2-9])(?![0-9pP])", cleaned)
+            if m:
+                return int(m.group("n"))
+            # Standalone Roman numeral II..VIII or trailing single digit 2..9 in English title
+            m = re.search(r"(?<![A-Za-z0-9])(?P<n>ii|iii|iv|vi|vii|viii)(?![A-Za-z0-9])", cleaned, re.I)
+            if m:
+                return _WORD_NUM.get(m.group("n").lower())
+            m = re.search(r"[A-Za-z]{2,}[\s._:-]+(?P<n>[2-9])(?=$|[\s._:\-\[\(])", cleaned)
+            if m:
+                return int(m.group("n"))
+            return None
+
+        def _extract_years(s: str) -> list[int]:
+            return [int(y) for y in re.findall(r"(?<![0-9])(19[2-9]\d|20[0-3]\d)(?![0-9])", s or "")]
+
+        _STOP = {"the", "and", "for", "of", "in", "on", "to", "at", "by", "an", "season", "movie", "ova", "1080p", "2160p", "720p"}
+
+        def _variant_tokens(s: str) -> list[str]:
+            low = (s or "").lower()
+            raw_toks = re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]{2,}|[a-z0-9]{2,}", low)
+            toks = [t for t in raw_toks if t not in _STOP]
+            return toks if toks else raw_toks
+
+        def _matches_title_strict(torrent_title: str, variants: list[str]) -> bool:
+            rt = (torrent_title or "").lower()
+            rt_compact = re.sub(r"[\s._:\-·'\"!?！？\[\]()（）【】]+", "", rt)
+            valid_vars = [v for v in variants if v and v.strip()]
+            if not valid_vars:
+                return True
+            for v in valid_vars:
+                toks = _variant_tokens(v)
+                if not toks:
+                    continue
+                hits = sum(1 for tok in toks if (tok in rt or tok in rt_compact))
+                needed = len(toks) if len(toks) <= 4 else math.ceil(len(toks) * 0.75)
+                if hits >= needed:
+                    return True
+            return False
+
+        # Build channel- & season-accurate search queries
         queries: list[str] = []
-        if mt == "movie" or (mt == "anime" and anime_kind == "movie"):
+        if is_single_film:
             if base_orig and _is_ascii(base_orig):
-                queries.append(f"{base_orig} {yr}".strip())
+                queries.append(f"{_clean_q(base_orig)} {yr}".strip())
             if base_cn and base_cn not in queries:
                 queries.append(base_cn)
-            if base_orig and base_orig not in queries and not _is_ascii(base_orig):
+            if base_orig and not _is_ascii(base_orig) and base_orig not in queries:
                 queries.append(base_orig)
         elif mt == "tv":
             if base_orig and _is_ascii(base_orig):
-                queries.append(f"{base_orig} S{s_num:02d}")
-            if base_cn and base_cn not in queries:
-                queries.append(base_cn)
-            if base_orig and base_orig not in queries:
+                queries.append(f"{_clean_q(base_orig)} S{s_num:02d}")
+            if base_cn:
+                q_cn = f"{base_cn} 第{_CN_NUMS.get(s_num, str(s_num))}季" if s_num > 1 else base_cn
+                if q_cn not in queries:
+                    queries.append(q_cn)
+                if s_num > 1 and base_cn not in queries and not (base_orig and _is_ascii(base_orig)):
+                    queries.append(f"{base_cn} S{s_num:02d}")
+            if base_orig and not _is_ascii(base_orig) and base_orig not in queries:
                 queries.append(base_orig)
         else:
-            # Anime: query Chinese title (Mikan/DMHY/Bangumi.moe/ACGNX/Kisssub/Comicat) + original title (Nyaa/nekoBT)
-            if t_cn:
-                queries.append(t_cn)
-            if base_cn and base_cn != t_cn:
-                queries.append(base_cn)
+            # Anime TV / OVA: season-targeted CJK query + original title query
+            if base_cn:
+                if s_num > 1:
+                    queries.append(f"{base_cn} 第{_CN_NUMS.get(s_num, str(s_num))}季")
+                if base_cn not in queries:
+                    queries.append(base_cn)
             if base_orig and base_orig not in queries:
-                queries.append(base_orig)
+                if s_num > 1 and _is_ascii(base_orig):
+                    queries.append(f"{_clean_q(base_orig)} S{s_num:02d}")
+                else:
+                    queries.append(base_orig)
 
-        queries = [q for q in queries if q][:2]
+        queries = [q for q in queries if q][:3]
         if not queries:
             return {"results": [], "groups": [], "stats": [], "queries": [], "message": "缺少有效作品标题"}
 
@@ -287,21 +375,20 @@ class IndexerRegistry:
                     [],
                 )
 
-        # Smart routing: CJK queries primarily hit CJK anime sites, ASCII queries hit international sites (or all if single query)
+        # Smart routing: CJK queries hit CJK sites, ASCII queries hit international sites
         jobs: list[tuple[dict[str, Any], str]] = []
         cjk_hosts = ("mikan", "dmhy", "bangumi.moe", "acgnx", "kisssub", "comicat")
+        q_cjk = next((q for q in queries if not _is_ascii(q)), queries[0])
+        q_ascii = next((q for q in queries if _is_ascii(q)), queries[-1])
         for cfg in targets:
             url_blob = f"{cfg.get('base_url', '')} {cfg.get('rss_url', '')}".lower()
             is_cjk_site = any(h in url_blob for h in cjk_hosts)
             if len(queries) == 1:
                 jobs.append((cfg, queries[0]))
+            elif mt == "anime":
+                jobs.append((cfg, q_cjk if is_cjk_site else q_ascii))
             else:
-                q_cjk = next((q for q in queries if not _is_ascii(q)), queries[0])
-                q_ascii = next((q for q in queries if _is_ascii(q)), queries[-1])
-                if mt == "anime":
-                    jobs.append((cfg, q_cjk if is_cjk_site else q_ascii))
-                else:
-                    jobs.append((cfg, q_ascii if not is_cjk_site else q_cjk))
+                jobs.append((cfg, q_ascii if not is_cjk_site else q_cjk))
 
         with ThreadPoolExecutor(max_workers=min(10, len(jobs))) as pool:
             futs = [pool.submit(_run_pair, cfg, q) for cfg, q in jobs]
@@ -310,36 +397,48 @@ class IndexerRegistry:
                 stats_map[st["indexer_id"]] = st
                 raw_results.extend(items)
 
-        # Ani-RSS style Mikan Bangumi subgroup discovery for complete anime episode lists & exact RSS links
+        # Season-accurate Mikan Bangumi lookup (strictly matches requested season, never grabs wrong season!)
         mikan_subgroup_rss: dict[str, str] = {}
-        if mt == "anime" and any("mikan" in f"{c.get('base_url','')} {c.get('rss_url','')}".lower() for c in targets):
+        if mt == "anime" and not is_single_film and any("mikan" in f"{c.get('base_url','')} {c.get('rss_url','')}".lower() for c in targets):
             try:
                 mikan_items, mikan_subgroup_rss = self._fetch_mikan_bangumi_complete(
-                    base_cn or t_cn, proxy_url=proxy_url
+                    base_cn or t_cn,
+                    season=s_num,
+                    anime_kind=anime_kind or "tv",
+                    proxy_url=proxy_url,
                 )
                 raw_results.extend(mikan_items)
             except Exception:
                 pass
 
-        # Filter obvious false positives by requiring token match against title or original_title
-        def _tokens(s: str) -> list[str]:
-            toks = re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]{2,}|[A-Za-z0-9]{3,}", s.lower())
-            stop = {"the", "and", "for", "season", "part", "movie", "ova", "1080p", "2160p", "720p"}
-            return [t for t in toks if t not in stop]
+        title_variants = [v for v in (base_cn, base_orig, t_cn, t_orig) if v]
+        req_sequel = _extract_sequel_num(base_orig) or _extract_sequel_num(base_cn) if is_single_film else None
+        req_year_int = int(yr) if yr.isdigit() else 0
 
-        ref_tokens = list(dict.fromkeys(_tokens(base_cn) + _tokens(base_orig)))
         filtered_raw: list[TorrentResult] = []
         for r in raw_results:
-            rt = (r.title or "").lower()
-            if ref_tokens and r.indexer_name != "Mikan 番剧页":
-                if not any(tok in rt for tok in ref_tokens):
+            from_mikan_verified = (r.indexer_name == "Mikan 番剧页")
+            if not from_mikan_verified:
+                if not _matches_title_strict(r.title, title_variants):
                     continue
+                if is_single_film:
+                    # Guard against wrong sequel (e.g. Dune Part Two when user selected Dune: Part Three or Dune 2021)
+                    tor_sequel = _extract_sequel_num(r.title)
+                    if req_sequel is not None:
+                        if tor_sequel != req_sequel:
+                            continue
+                    elif tor_sequel is not None:
+                        continue
+                    # Guard against wrong release year or multi-year anthology/soundtrack ranges (e.g. '2021-2026')
+                    if req_year_int > 0:
+                        tor_years = _extract_years(r.title)
+                        if tor_years and not all(abs(ty - req_year_int) <= 1 for ty in tor_years):
+                            continue
             filtered_raw.append(r)
 
         excludes = settings.get("global_exclude_keywords") or []
-        is_single_film = mt == "movie" or (mt == "anime" and anime_kind == "movie")
         ranked = filter_and_sort_results(
-            filtered_raw if filtered_raw else raw_results,
+            filtered_raw,
             exclude_keywords=excludes if isinstance(excludes, list) else [],
             prefer_pack=False,
             default_season=s_num,
@@ -347,11 +446,85 @@ class IndexerRegistry:
             sort_by_activity=is_single_film,
         )
 
-        # Keep season-matched items when explicit season is parsed (preserve absolute-numbered anime episodes too)
-        if mt == "tv":
-            season_filtered = [r for r in ranked if r.season is None or r.season == s_num]
-            if season_filtered:
-                ranked = season_filtered
+        # Strict Season & Absolute-Episode Alignment for TV & Anime Series
+        if not is_single_film:
+            aligned: list[TorrentResult] = []
+            for r in ranked:
+                from_mikan_verified = (r.indexer_name == "Mikan 番剧页")
+                s_range = extract_season_range(r.title)
+                if s_range is not None:
+                    if not (s_range[0] <= s_num <= s_range[1]):
+                        continue
+                    r.season = s_num
+                    aligned.append(r)
+                    continue
+
+                exp_s = extract_explicit_season(r.title)
+                ep = r.episode
+
+                if mt == "tv":
+                    if exp_s is not None and exp_s != s_num:
+                        continue
+                    if s_num > 1 and exp_s is None and r.season != s_num:
+                        continue
+                    r.season = s_num
+                    aligned.append(r)
+                    continue
+
+                # Anime TV / OVA alignment
+                if not from_mikan_verified:
+                    # Allow TMDB-merged S01 absolute numbering (e.g. S01E52 for S3 with offset=48)
+                    is_abs_s1 = (
+                        s_num > 1
+                        and exp_s == 1
+                        and ep_off > 0
+                        and ep is not None
+                        and ep_off < ep <= ep_off + (ep_cnt or 30) + 2
+                    )
+                    if exp_s is not None and exp_s != s_num and not is_abs_s1:
+                        continue
+
+                if r.is_pack:
+                    pr = extract_pack_ep_range(r.title)
+                    if not from_mikan_verified and pr is not None:
+                        if s_num == 1 and ep_cnt > 0 and pr[0] > ep_cnt + 2:
+                            continue
+                        if s_num > 1 and ep_off > 0 and pr[1] <= ep_off and exp_s != s_num:
+                            continue
+                    r.season = s_num
+                    if s_num > 1 and ep_off > 0 and pr is not None and pr[0] > ep_off:
+                        r.episode_offset = -ep_off
+                    aligned.append(r)
+                    continue
+
+                if ep is not None and ep > 0:
+                    if s_num == 1 and ep_cnt > 0 and ep > ep_cnt + 2:
+                        if not from_mikan_verified:
+                            continue
+                    elif s_num > 1 and ep_off > 0:
+                        upper_abs = ep_off + (ep_cnt or 30) + 2
+                        upper_rel = (ep_cnt or 30) + 2
+                        if ep_off < ep <= upper_abs:
+                            # Absolute-numbered episode belonging to this season -> remap to relative SxxExx + offset
+                            r.episode = ep - ep_off
+                            r.episode_offset = -ep_off
+                            r.season = s_num
+                            aligned.append(r)
+                            continue
+                        elif 1 <= ep <= upper_rel and (from_mikan_verified or exp_s == s_num):
+                            r.season = s_num
+                            r.episode_offset = 0
+                            aligned.append(r)
+                            continue
+                        else:
+                            # Episode falls in another season's range (e.g. S1/S2 ep when searching S3)
+                            continue
+                elif not from_mikan_verified and s_num > 1 and exp_s != s_num:
+                    continue
+
+                r.season = s_num
+                aligned.append(r)
+            ranked = aligned
 
         res_dicts = [r.to_dict() for r in ranked]
         groups = group_results_by_subgroup(res_dicts)
@@ -360,48 +533,114 @@ class IndexerRegistry:
                 sg_l = str(g.get("subgroup") or "").strip().lower()
                 if sg_l and sg_l in mikan_subgroup_rss:
                     g["rss_url"] = mikan_subgroup_rss[sg_l]
+        msg = ""
+        if not res_dicts:
+            if is_single_film:
+                msg = f"未找到与「{t_cn}」({yr or '不限年份'}) 匹配的种子资源，可尝试订阅出源自动蹲守。"
+            else:
+                msg = f"未找到「{base_cn}」第 {s_num} 季的匹配资源，可切换季号或稍后再试。"
         return {
             "results": res_dicts,
             "groups": groups,
             "stats": list(stats_map.values()),
             "queries": queries,
-            "message": "",
+            "message": msg,
         }
 
     @staticmethod
-    def _fetch_mikan_bangumi_complete(query: str, *, proxy_url: str = "") -> tuple[list[TorrentResult], dict[str, str]]:
-        """Ani-RSS inspired Mikan Bangumi lookup: finds exact bangumiId, subgroup RSS links & full episode table."""
+    def _fetch_mikan_bangumi_complete(
+        query: str,
+        *,
+        season: int = 1,
+        anime_kind: str = "tv",
+        proxy_url: str = "",
+    ) -> tuple[list[TorrentResult], dict[str, str]]:
+        """Season-accurate Mikan Bangumi lookup: matches the exact season's bangumiId, subgroup RSS links & full episode table."""
+        import re
         import urllib.parse
         from lxml import html as lxml_html
         from app.core.http_client import http_request
         from app.indexers.base import parse_size_bytes
+        from app.organizer.parser import extract_explicit_season
 
         q = (query or "").strip()
         if not q:
             return [], {}
+        s_target = max(1, int(season or 1))
         mikan_base = "https://mikanani.me"
-        search_url = f"{mikan_base}/Home/Search?searchstr={urllib.parse.quote(q)}"
-        resp = http_request(search_url, proxy_url=proxy_url, timeout=10)
-        doc = lxml_html.fromstring(resp.text())
-        # First matching Bangumi link on Mikan search page
-        bangumi_links = doc.xpath("//a[contains(@href, '/Home/Bangumi/')]/@href")
-        if not bangumi_links:
-            return [], {}
-        bgm_href = bangumi_links[0]
-        bgm_id_m = re.search(r"/Home/Bangumi/(\d+)", bgm_href)
-        if not bgm_id_m:
-            return [], {}
-        mikan_bid = bgm_id_m.group(1)
+        _CN_NUMS = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九", 10: "十"}
 
-        page_resp = http_request(f"{mikan_base}/Home/Bangumi/{mikan_bid}", proxy_url=proxy_url, timeout=10)
+        def _search_mikan_candidates(q_str: str) -> list[tuple[str, str]]:
+            search_url = f"{mikan_base}/Home/Search?searchstr={urllib.parse.quote(q_str)}"
+            resp = http_request(search_url, proxy_url=proxy_url, timeout=10)
+            doc = lxml_html.fromstring(resp.text())
+            out: list[tuple[str, str]] = []
+            seen: set[str] = set()
+            for node in doc.xpath("//ul[contains(@class,'an-ul')]//li | //div[contains(@class,'an-box')]"):
+                hrefs = node.xpath(".//a[contains(@href, '/Home/Bangumi/')]/@href")
+                if not hrefs:
+                    continue
+                m = re.search(r"/Home/Bangumi/(\d+)", hrefs[0])
+                if not m or m.group(1) in seen:
+                    continue
+                seen.add(m.group(1))
+                txts = [t.strip() for t in node.xpath(".//div[contains(@class,'an-text')]//text() | .//a[contains(@href, '/Home/Bangumi/')]//text()") if t.strip()]
+                out.append((m.group(1), " ".join(txts)))
+            if not out:
+                for a in doc.xpath("//a[contains(@href, '/Home/Bangumi/')]"):
+                    m = re.search(r"/Home/Bangumi/(\d+)", a.attrib.get("href", ""))
+                    if not m or m.group(1) in seen:
+                        continue
+                    seen.add(m.group(1))
+                    txt = ("".join(a.itertext()) or a.attrib.get("title") or "").strip()
+                    out.append((m.group(1), txt))
+            return out
+
+        candidates = _search_mikan_candidates(q)
+        if s_target > 1:
+            q_s = f"{q} 第{_CN_NUMS.get(s_target, str(s_target))}季"
+            try:
+                for bid, btitle in _search_mikan_candidates(q_s):
+                    if all(bid != x[0] for x in candidates):
+                        candidates.append((bid, btitle))
+            except Exception:
+                pass
+        if not candidates:
+            return [], {}
+
+        # Strictly select the Mikan Bangumi entry matching requested season (never pick S3 when user wants S1/S2!)
+        q_norm = re.sub(r"[\s·:：!！?？\-_]+", "", q.lower())
+        best_bid = ""
+        best_score = -1
+        for bid, btitle in candidates:
+            bt_low = btitle.lower()
+            is_film_entry = any(k in bt_low for k in ("剧场版", "劇場版", "movie", "电影版"))
+            is_ova_entry = any(k in bt_low for k in ("ova", "oad", "总集篇", "總集篇", "特别篇", "特別篇"))
+            if anime_kind == "tv" and (is_film_entry or is_ova_entry):
+                continue
+            entry_s = extract_explicit_season(btitle) or 1
+            if entry_s != s_target:
+                continue
+            bt_norm = re.sub(r"[\s·:：!！?？\-_]+", "", bt_low)
+            score = 10
+            if q_norm and q_norm in bt_norm:
+                score += 20
+            # Prefer exact base title match (shorter extra suffix)
+            score -= min(15, abs(len(bt_norm) - len(q_norm)) // 3)
+            if score > best_score:
+                best_score = score
+                best_bid = bid
+
+        if not best_bid:
+            return [], {}
+
+        page_resp = http_request(f"{mikan_base}/Home/Bangumi/{best_bid}", proxy_url=proxy_url, timeout=10)
         pdoc = lxml_html.fromstring(page_resp.text())
 
         subgroup_rss: dict[str, str] = {}
         items: list[TorrentResult] = []
-        # Each subgroup section has <div class="subgroup-text" id="sgid"> followed by <table class="table table-striped tbl-border fadeIn">
         sg_headers = pdoc.xpath("//div[contains(@class, 'subgroup-text')]")
         for hdr in sg_headers:
-            sg_id = str(hdr.attrib.get("id") or "").strip()
             a_texts = [t.strip() for t in hdr.xpath("./a[1]//text()") if t.strip()]
             sg_name = a_texts[0] if a_texts else ""
             if not sg_name:
@@ -411,21 +650,28 @@ class IndexerRegistry:
             if sg_name and rss_hrefs:
                 subgroup_rss[sg_name.lower()] = urllib.parse.urljoin(mikan_base, rss_hrefs[0])
 
-            # Following sibling table rows
-            tables = hdr.xpath("following-sibling::table[1]")
+            tables = hdr.xpath("following-sibling::div[contains(@class, 'episode-table')][1]//table | following-sibling::table[1]")
             if not tables:
                 continue
             for tr in tables[0].xpath(".//tbody/tr"):
                 tds = tr.xpath("./td")
                 if len(tds) < 3:
                     continue
-                magnet_a = tr.xpath(".//a[contains(@class, 'js-magnet')]/@data-clipboard-text")
+                magnet_a = (
+                    tr.xpath(".//a[contains(@class, 'js-magnet')]/@data-clipboard-text")
+                    or tr.xpath(".//input[contains(@class, 'js-episode-select')]/@data-magnet")
+                )
                 torrent_a = tr.xpath(".//a[contains(@href, '/Download/')]/@href")
                 title_a = tr.xpath(".//a[contains(@class, 'magnet-link-wrap')]/text()")
-                title = (title_a[0] if title_a else "".join(tds[0].itertext())).strip()
+                title = (title_a[0] if title_a else "".join(tds[1].itertext())).strip()
                 if not title:
                     continue
-                size_txt = "".join(tds[1].itertext()).strip() if len(tds) > 1 else ""
+                size_bytes = 0
+                for td in tds:
+                    cand_sz = parse_size_bytes("".join(td.itertext()).strip())
+                    if cand_sz >= 1024 * 1024:
+                        size_bytes = cand_sz
+                        break
                 dl_url = urllib.parse.urljoin(mikan_base, torrent_a[0]) if torrent_a else ""
                 mag_url = magnet_a[0].strip() if magnet_a else ""
                 items.append(
@@ -433,7 +679,7 @@ class IndexerRegistry:
                         title=title,
                         download_url=dl_url,
                         magnet_url=mag_url,
-                        size_bytes=parse_size_bytes(size_txt),
+                        size_bytes=size_bytes,
                         indexer_id=0,
                         indexer_name="Mikan 番剧页",
                         category="anime",

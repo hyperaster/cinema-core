@@ -75,6 +75,7 @@ export interface TorrentResult {
   pack_label?: string;
   season?: number | null;
   episode?: number | null;
+  episode_offset?: number;
   is_ova?: boolean;
   score: number;
 }
@@ -90,6 +91,7 @@ export interface SubgroupTorrentGroup {
   resolutions: string[];
   indexers: string[];
   rss_url?: string;
+  episode_offset?: number;
   items: TorrentResult[];
 }
 
@@ -146,6 +148,7 @@ export interface MediaItem {
     name: string;
     episode_count: number;
     air_date: string;
+    episode_offset?: number;
   }>;
 }
 

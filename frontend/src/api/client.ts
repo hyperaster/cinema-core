@@ -152,6 +152,8 @@ export const cinemaApi = {
     year?: string;
     season?: number;
     anime_kind?: string;
+    season_episode_count?: number;
+    season_episode_offset?: number;
   }) =>
     request<SmartSearchResponse>('/api/indexers/smart-search', {
       method: 'POST',

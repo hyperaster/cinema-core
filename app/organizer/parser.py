@@ -33,10 +33,31 @@ _PACK_KEYWORD_RE = re.compile(
     re.I,
 )
 
+_CN_SEASON_MAP = {
+    "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+    "十一": 11, "十二": 12,
+}
+
+_EXPLICIT_WORD_SEASON_PATTERNS = [
+    re.compile(r"第\s*(?P<s>\d{1,2}|十[一二]?|[一二三四五六七八九十])\s*[季期部]"),
+    re.compile(r"(?<![A-Za-z0-9])Season\s*(?P<s>\d{1,2})(?![A-Za-z0-9])", re.I),
+    re.compile(r"(?<![A-Za-z0-9])(?P<s>\d{1,2})(?:st|nd|rd|th)\s*Season(?![A-Za-z0-9])", re.I),
+    # Standalone S2/S02/S3 token (not followed by E\d, e.g. '[... S3][01(49)]' or 'Show.S02.1080p')
+    re.compile(r"(?<![A-Za-z0-9])S(?P<s>0?[1-9]|1[0-9])(?![A-Za-z0-9])", re.I),
+]
+
+_MULTI_SEASON_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:S(?P<s1>\d{1,2})\s*[-~～—–]\s*S?(?P<s2>\d{1,2})|Season\s*(?P<s3>\d{1,2})\s*[-~～—–]\s*(?:Season\s*)?(?P<s4>\d{1,2}))(?![A-Za-z0-9])",
+    re.I,
+)
+
 # Ordered from most specific to most general
 _EPISODE_PATTERNS = [
     re.compile(r"S(?P<season>\d{1,2})\s*E(?P<ep>\d{1,4})(?!\d)", re.I),
     re.compile(r"(?<![A-Za-z0-9])(?P<season>\d{1,2})x(?P<ep>\d{1,4})(?![A-Za-z0-9])", re.I),
+    # Dual season+absolute notation like [01(49)] or [12(60)] -> capture season-relative episode first
+    re.compile(r"[\[\(【]\s*(?P<ep>\d{1,3})\s*[\(（]\s*\d{1,4}\s*[\)）]\s*[\]\)】]"),
     re.compile(r"第\s*(?P<ep>\d{1,4})\s*[话話集回]"),
     re.compile(r"(?<![A-Za-z0-9])EP\.?\s*(?P<ep>\d{1,4})(?:v\d)?(?![A-Za-z0-9])", re.I),
     re.compile(r"[\[\(【]\s*(?P<ep>\d{1,3})(?:v\d)?(?:\s*END|\s*Fin|\s*完)?\s*[\]\)】]", re.I),
@@ -58,7 +79,7 @@ _SUB_LANG_PATTERNS = [
 _NOISE_PATTERNS = [
     re.compile(r"\[[0-9A-Fa-f]{8}\]"),
     re.compile(r"(?<![A-Za-z0-9])(?:3840[x×]2160|1920[x×]1080|1280[x×]720|2160p|1080p|1080i|720p|480p|4K|UHD|FHD)(?![A-Za-z0-9])", re.I),
-    re.compile(r"(?<![A-Za-z0-9])(?:x264|x265|H\.?264|H\.?265|HEVC|AVC|AV1|Ma10p|Hi10p|10bit|8bit|MP4|MKV|FLAC|AAC2?\.?0?|AC3|DTS|DDP?5\.1|DDP?2\.0|5\.1|7\.1|2\.0|2\.1|6CH|2CH|60fps|30fps|24fps|HDR10\+?|HDR|BIG5|GB)(?![A-Za-z0-9])", re.I),
+    re.compile(r"(?<![A-Za-z0-9])(?:x264|x265|H\.?264|H\.?265|HEVC|AVC|AV1|Ma10p|Hi10p|10-?bit|8-?bit|MP4|MKV|FLAC|AAC2?\.?0?|AC3|DTS|DDP?5\.1|DDP?2\.0|5\.1|7\.1|2\.0|2\.1|6CH|2CH|60fps|30fps|24fps|HDR10\+?|HDR|BIG5|GB)(?![A-Za-z0-9])", re.I),
     re.compile(r"\d{1,2}月新番"),
     re.compile(r"(?<![A-Za-z0-9])(?:Season\s*\d{1,2}|S\d{1,2}(?!\s*E\d)|\d{1,2}(?:st|nd|rd|th)\s*(?:Season|Cour|Part)|Part\s*\d{1,2}|Cour\s*\d{1,2}|Vol\.?\s*\d{1,2})(?![A-Za-z0-9])", re.I),
     re.compile(r"第\s*[一二三四五六七八九十\d]{1,2}\s*[季期部]"),
@@ -84,6 +105,69 @@ def _strip_noise(text: str) -> str:
     for pat in _NOISE_PATTERNS:
         cleaned = pat.sub(" ", cleaned)
     return cleaned
+
+
+def _parse_season_token(tok: str) -> int | None:
+    s = (tok or "").strip()
+    if not s:
+        return None
+    if s.isdigit():
+        n = int(s)
+        return n if 1 <= n <= 30 else None
+    return _CN_SEASON_MAP.get(s)
+
+
+def extract_explicit_season(title: str) -> int | None:
+    """Extract an explicit season number from CJK ('第三季'/'第3期') or EN ('Season 3'/'S3'/'S03E01') markers.
+    When both a CJK/word season ('第三季') and a TMDB-merged 'S01E52' appear, prefer the word season."""
+    raw = (title or "").strip()
+    if not raw:
+        return None
+    if _MULTI_SEASON_RANGE_RE.search(raw):
+        return None
+    for pat in _EXPLICIT_WORD_SEASON_PATTERNS:
+        m = pat.search(raw)
+        if m:
+            val = _parse_season_token(m.group("s"))
+            if val is not None:
+                return val
+    m_se = re.search(r"S(?P<season>\d{1,2})\s*E(?P<ep>\d{1,4})(?!\d)", raw, re.I)
+    if m_se:
+        s = int(m_se.group("season"))
+        return s if 1 <= s <= 30 else None
+    m_x = re.search(r"(?<![A-Za-z0-9])(?P<season>\d{1,2})x(?P<ep>\d{1,4})(?![A-Za-z0-9])", raw, re.I)
+    if m_x:
+        s = int(m_x.group("season"))
+        return s if 1 <= s <= 30 else None
+    return None
+
+
+def extract_season_range(title: str) -> tuple[int, int] | None:
+    """Detect multi-season boxset range like S01-S05 or Season 1-3."""
+    m = _MULTI_SEASON_RANGE_RE.search(title or "")
+    if not m:
+        return None
+    a = int(m.group("s1") or m.group("s3") or 0)
+    b = int(m.group("s2") or m.group("s4") or 0)
+    if 1 <= a < b <= 30:
+        return a, b
+    return None
+
+
+def extract_pack_ep_range(title: str) -> tuple[int, int] | None:
+    """Extract numeric (start_ep, end_ep) from multi-episode pack titles like '[01-24 合集]' or '[25-48]'."""
+    raw = (title or "").strip()
+    if not raw:
+        return None
+    cleaned = _strip_noise(raw)
+    for pat in _RANGE_PATTERNS:
+        m = pat.search(cleaned)
+        if m:
+            s_val = int(m.group("start"))
+            e_val = int(m.group("end"))
+            if 0 <= s_val < e_val <= 999 and (e_val - s_val) >= 1:
+                return s_val, e_val
+    return None
 
 
 def detect_pack_info(title: str) -> tuple[bool, str]:
@@ -122,6 +206,9 @@ def extract_season_episode(
     if ext.lower() not in VIDEO_EXTS and ext.lower() not in SUBTITLE_EXTS and ext.lower() != ".torrent":
         stem = base
 
+    # Detect explicit CJK/word season ('第三季', '第3期', 'Season 3', 'S3') BEFORE noise stripping
+    word_season = extract_explicit_season(stem)
+
     # Check explicit SxxExx before noise stripping so S02E05 preserves season=2
     m_se = re.search(r"S(?P<season>\d{1,2})\s*E(?P<ep>\d{1,4})(?!\d)", stem, re.I)
     is_pack, _ = detect_pack_info(stem) if ignore_packs else (False, "")
@@ -130,30 +217,32 @@ def extract_season_episode(
 
     if is_pack:
         # Packs cover multiple episodes and must NEVER carry a single episode number
-        s_match = re.search(r"(?<![A-Za-z0-9])(?:S|Season\s*)(?P<s>\d{1,2})(?![A-Za-z0-9])", stem, re.I)
-        s = int(s_match.group("s")) if s_match else default_season
+        s = word_season if word_season is not None else default_season
         return s, None, is_ova
 
     if m_se:
-        s = int(m_se.group("season"))
+        s_se = int(m_se.group("season"))
+        # Prefer explicit CJK/word season ('第三季' + 'S01E52' -> season 3) when word_season > 1 and S01 is absolute
+        s = word_season if (word_season is not None and word_season > 1 and s_se == 1) else s_se
         ep = int(m_se.group("ep")) + int(episode_offset)
         if ep >= 0:
             return s, ep, is_ova
 
     cleaned = _strip_noise(stem)
+    eff_season = word_season if word_season is not None else default_season
 
     for pat in _EPISODE_PATTERNS:
         m = pat.search(cleaned)
         if m:
             gd = m.groupdict()
-            s = int(gd["season"]) if gd.get("season") else default_season
+            s = int(gd["season"]) if gd.get("season") else eff_season
             ep = int(gd["ep"]) + int(episode_offset)
             if 0 <= ep <= 2000:
                 return s, ep, is_ova
 
     if ova_m and ova_m.group("ep"):
         return 0, int(ova_m.group("ep")), True
-    return default_season, None, is_ova
+    return eff_season, None, is_ova
 
 
 def extract_subtitle_lang(filename: str) -> str:

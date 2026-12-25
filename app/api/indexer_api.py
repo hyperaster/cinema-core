@@ -45,6 +45,8 @@ def handle_indexers(
             year=str(body.get("year") or ""),
             season=int(body.get("season") or 1),
             anime_kind=str(body.get("anime_kind") or ""),
+            season_episode_count=int(body.get("season_episode_count") or 0),
+            season_episode_offset=int(body.get("season_episode_offset") or 0),
         )
         return 200, res
 

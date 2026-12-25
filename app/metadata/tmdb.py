@@ -548,8 +548,55 @@ class TmdbClient:
             return data
 
         if query.strip():
+            q_str = query.strip()
+            if not anime_kind:
+                # When searching Anime under "All Kinds", query BOTH TV series and Anime Movies!
+                tv_params: dict[str, Any] = {"query": q_str, "page": page}
+                mv_params: dict[str, Any] = {"query": q_str, "page": page}
+                if year.strip():
+                    tv_params["first_air_date_year"] = year.strip()
+                    mv_params["year"] = year.strip()
+                tv_data = self._get("/search/tv", tv_params, ttl_sec=600)
+                mv_data: dict[str, Any] = {}
+                try:
+                    mv_data = self._get("/search/movie", mv_params, ttl_sec=600)
+                except Exception:
+                    mv_data = {}
+                tv_rows = [
+                    (r, False) for r in (tv_data.get("results") or [])
+                    if isinstance(r, dict) and (16 in (r.get("genre_ids") or []) or not r.get("genre_ids"))
+                ]
+                mv_rows = [
+                    (r, True) for r in (mv_data.get("results") or [])
+                    if isinstance(r, dict) and (16 in (r.get("genre_ids") or []))
+                ]
+                merged_items: list[dict[str, Any]] = []
+                for r, row_is_film in tv_rows + mv_rows:
+                    norm = self._normalize_item(
+                        r,
+                        "movie" if row_is_film else "tv",
+                        exclude_animation_genre=True,
+                        region_hint=region,
+                    )
+                    norm["media_type"] = "anime"
+                    norm["anime_kind"] = "movie" if row_is_film else "tv"
+                    merged_items.append(norm)
+                merged_items.sort(
+                    key=lambda x: (
+                        1 if q_str.lower() in (x.get("title") or "").lower() or q_str.lower() in (x.get("original_title") or "").lower() else 0,
+                        1 if x.get("anime_kind") == "tv" else 0,
+                        int(x.get("vote_count") or 0),
+                    ),
+                    reverse=True,
+                )
+                return {
+                    "items": merged_items,
+                    "page": int(tv_data.get("page") or page),
+                    "total_pages": min(50, max(int(tv_data.get("total_pages") or 1), int(mv_data.get("total_pages") or 1))),
+                    "total_results": len(merged_items),
+                }
             ep = "/search/movie" if is_film else "/search/tv"
-            params: dict[str, Any] = {"query": query.strip(), "page": page}
+            params: dict[str, Any] = {"query": q_str, "page": page}
             if year.strip():
                 params["year" if is_film else "first_air_date_year"] = year.strip()
             data = self._get(ep, params, ttl_sec=600)
@@ -648,6 +695,83 @@ class TmdbClient:
             "total_results": int(data.get("total_results") or len(items)),
         }
 
+    def _resolve_episode_group_seasons(self, tmdb_id: str) -> list[dict[str, Any]]:
+        """For TMDB TV/Anime where all seasons are merged into Season 1 (e.g. Apothecary Diaries 72 eps,
+        Frieren 38 eps, Jujutsu Kaisen 59 eps), resolve the official TV 'Seasons' episode_group."""
+        try:
+            eg_data = self._get(f"/tv/{tmdb_id}/episode_groups", ttl_sec=24 * 3600, timeout=10)
+        except Exception:
+            return []
+        candidates = [g for g in (eg_data.get("results") or []) if isinstance(g, dict)]
+        if not candidates:
+            return []
+
+        # Prefer Type 6 (TV / Seasons) groups named 'Seasons' or containing '季'
+        def _rank_group(g: dict[str, Any]) -> tuple[int, int, int]:
+            gtype = int(g.get("type") or 0)
+            gname = str(g.get("name") or "").strip().lower()
+            gcnt = int(g.get("group_count") or 0)
+            ecnt = int(g.get("episode_count") or 0)
+            if gtype == 6 and gname in ("seasons", "season", "季", "分季"):
+                prio = 4
+            elif gtype == 6 and ("season" in gname or "季" in gname):
+                prio = 3
+            elif gtype == 6 and gcnt >= 2:
+                prio = 2
+            else:
+                prio = 0
+            return (prio, ecnt, -gcnt)
+
+        candidates.sort(key=_rank_group, reverse=True)
+        best = candidates[0]
+        if _rank_group(best)[0] <= 0:
+            return []
+
+        try:
+            detail = self._get(f"/tv/episode_group/{best['id']}", ttl_sec=24 * 3600, timeout=10)
+        except Exception:
+            return []
+
+        raw_groups = [gr for gr in (detail.get("groups") or []) if isinstance(gr, dict)]
+        season_groups: list[dict[str, Any]] = []
+        for gr in sorted(raw_groups, key=lambda x: int(x.get("order") or 0)):
+            order = int(gr.get("order") or 0)
+            gname = str(gr.get("name") or "").strip()
+            gname_l = gname.lower()
+            if order <= 0 or any(k in gname_l for k in ("special", "ova", "oad", "extra", "特典", "特别篇", "番外")):
+                continue
+            eps = [e for e in (gr.get("episodes") or []) if isinstance(e, dict)]
+            if not eps:
+                continue
+            first_air = str(eps[0].get("air_date") or "")
+            season_groups.append({
+                "raw_name": gname,
+                "episode_count": len(eps),
+                "air_date": first_air,
+            })
+
+        if len(season_groups) < 2:
+            return []
+
+        out: list[dict[str, Any]] = []
+        cum_offset = 0
+        for idx, sg in enumerate(season_groups, start=1):
+            # Clean English 'Season 1' into Chinese '第 1 季' while keeping descriptive Chinese names
+            rname = sg["raw_name"]
+            if not rname or rname.lower().startswith("season "):
+                display_name = f"第 {idx} 季"
+            else:
+                display_name = rname
+            out.append({
+                "season_number": idx,
+                "name": display_name,
+                "episode_count": sg["episode_count"],
+                "air_date": sg["air_date"],
+                "episode_offset": cum_offset,
+            })
+            cum_offset += sg["episode_count"]
+        return out
+
     def get_detail(self, media_type: str, tmdb_id: str) -> dict[str, Any]:
         is_movie = media_type == "movie"
         raw = self._get(f"/{'movie' if is_movie else 'tv'}/{tmdb_id}", ttl_sec=3600)
@@ -656,20 +780,31 @@ class TmdbClient:
         item["status"] = str(raw.get("status") or "")
         item["is_completed"] = item["status"].lower() in ("ended", "canceled", "released")
         item["runtime"] = int(raw.get("runtime") or 0)
-        seasons = []
+        seasons: list[dict[str, Any]] = []
         if not is_movie:
+            cum_offset = 0
             for s in raw.get("seasons") or []:
                 if not isinstance(s, dict):
                     continue
                 snum = int(s.get("season_number") or 0)
                 if snum <= 0:
                     continue
+                ecnt = int(s.get("episode_count") or 0)
                 seasons.append({
                     "season_number": snum,
                     "name": str(s.get("name") or f"第 {snum} 季"),
-                    "episode_count": int(s.get("episode_count") or 0),
+                    "episode_count": ecnt,
                     "air_date": str(s.get("air_date") or ""),
+                    "episode_offset": cum_offset,
                 })
+                cum_offset += ecnt
+
+            # Auto-split TMDB single-merged seasons (common for multi-season anime like Apothecary Diaries / Frieren / JJK)
+            if len(seasons) == 1 and int(seasons[0].get("episode_count") or 0) >= 26:
+                eg_seasons = self._resolve_episode_group_seasons(tmdb_id)
+                if len(eg_seasons) >= 2:
+                    seasons = eg_seasons
+
         item["seasons"] = seasons
         item["number_of_episodes"] = int(raw.get("number_of_episodes") or 0)
         return item

@@ -308,6 +308,8 @@ class SubscriptionService:
             year=sub.get("year") or "",
             season=max(1, int(sub.get("season") or 1)),
             anime_kind=sub.get("anime_kind") or "",
+            season_episode_count=int(sub.get("total_episodes") or 0),
+            season_episode_offset=abs(int(sub.get("episode_offset") or 0)),
         )
         idx_ids = set(sub.get("indexer_ids") or [])
         out: list[TorrentResult] = []
