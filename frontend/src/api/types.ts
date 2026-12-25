@@ -3,6 +3,8 @@ export type AnimeKind = 'tv' | 'movie' | 'ova';
 export type IndexerAdapter = 'rss' | 'torznab' | 'yaml';
 export type DownloaderType = 'qbittorrent' | 'transmission' | 'aria2' | 'deluge';
 export type MediaServerType = 'emby' | 'jellyfin';
+export type BrowseLayout = 'pagination' | 'waterfall';
+export type PosterPageSize = 30 | 50 | 80 | 100;
 
 export interface UserInfo {
   id: number;
@@ -164,6 +166,7 @@ export interface DiscoverFiltersMeta {
 export interface DiscoverResponse {
   items: MediaItem[];
   page: number;
+  page_size?: number;
   total_pages: number;
   total_results: number;
   filters: DiscoverFiltersMeta;
@@ -234,6 +237,8 @@ export interface OrganizeLog {
 }
 
 export interface SettingsData {
+  browse_layout: BrowseLayout;
+  page_size: PosterPageSize;
   proxy_enabled: boolean;
   proxy_url: string;
   tmdb_api_key: string;
@@ -285,6 +290,8 @@ export interface SystemStatus {
   tmdb_configured: boolean;
   proxy_enabled: boolean;
   ntfy_enabled: boolean;
+  browse_layout?: BrowseLayout;
+  page_size?: PosterPageSize;
   indexers_total: number;
   indexers_enabled: number;
   default_templates?: {

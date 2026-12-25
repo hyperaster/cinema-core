@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
+import math
 import re
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient
@@ -211,7 +212,7 @@ class DiscoverService:
             return tid, "", 0
 
         deadline = time.monotonic() + time_budget_sec
-        pool = ThreadPoolExecutor(max_workers=min(12, len(to_fetch)))
+        pool = ThreadPoolExecutor(max_workers=min(16, len(to_fetch)))
         futs = [pool.submit(_fetch_one, tid) for tid in to_fetch]
         try:
             for fut in as_completed(futs, timeout=max(0.4, deadline - time.monotonic())):
@@ -272,42 +273,136 @@ class DiscoverService:
                                 break
             it["in_library"] = in_lib
 
+    @staticmethod
+    def _resolve_page_size(params: dict[str, str], default_size: int = 30) -> int:
+        raw = str(params.get("page_size") or "").strip()
+        if raw.isdigit():
+            n = int(raw)
+            if n in (20, 30, 50, 80, 100):
+                return n
+        return default_size if default_size in (30, 50, 80, 100) else 30
+
+    @staticmethod
+    def _fetch_tmdb_resized(
+        fetch_page: Callable[[int], dict[str, Any]],
+        page: int,
+        page_size: int,
+    ) -> dict[str, Any]:
+        """Aggregate fixed 20-item TMDB upstream pages concurrently and slice to requested page_size."""
+        upstream_size = 20
+        max_upstream_pages = 50
+        page = max(1, int(page or 1))
+        if page_size == upstream_size:
+            return fetch_page(page)
+
+        start_idx = (page - 1) * page_size
+        end_idx = start_idx + page_size
+        first_up = start_idx // upstream_size + 1
+        last_up = min(max_upstream_pages, (end_idx - 1) // upstream_size + 1)
+
+        if first_up > max_upstream_pages:
+            return {
+                "items": [],
+                "page": page,
+                "total_pages": max(1, math.ceil((max_upstream_pages * upstream_size) / page_size)),
+                "total_results": max_upstream_pages * upstream_size,
+            }
+
+        # Fetch first page first or all needed pages in parallel (up to 5 pages for page_size=100)
+        up_pages = list(range(first_up, last_up + 1))
+        page_results: dict[int, dict[str, Any]] = {}
+        if len(up_pages) == 1:
+            page_results[up_pages[0]] = fetch_page(up_pages[0])
+        else:
+            with ThreadPoolExecutor(max_workers=min(5, len(up_pages))) as pool:
+                fut_map = {pool.submit(fetch_page, p): p for p in up_pages}
+                for fut in as_completed(fut_map):
+                    p = fut_map[fut]
+                    try:
+                        page_results[p] = fut.result()
+                    except Exception:
+                        if p == first_up:
+                            raise
+                        page_results[p] = {"items": [], "total_pages": 1, "total_results": 0}
+
+        first_res = page_results.get(first_up) or {}
+        up_total_pages = max(1, min(max_upstream_pages, int(first_res.get("total_pages") or 1)))
+        up_total_results = int(first_res.get("total_results") or 0)
+        effective_total = min(up_total_results, up_total_pages * upstream_size)
+
+        combined: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for p in up_pages:
+            if p > up_total_pages:
+                break
+            chunk = (page_results.get(p) or {}).get("items") or []
+            for it in chunk:
+                k = f"{it.get('source')}:{it.get('tmdb_id') or it.get('bgm_id') or it.get('title')}"
+                if k in seen_keys:
+                    continue
+                seen_keys.add(k)
+                combined.append(it)
+
+        local_start = start_idx - (first_up - 1) * upstream_size
+        sliced = combined[local_start : local_start + page_size]
+        if effective_total == 0 and sliced:
+            effective_total = start_idx + len(sliced)
+        total_pages = max(1, math.ceil(effective_total / page_size)) if effective_total > 0 else 1
+        return {
+            "items": sliced,
+            "page": min(page, total_pages),
+            "total_pages": total_pages,
+            "total_results": effective_total,
+        }
+
     def discover(self, media_type: str, params: dict[str, str]) -> dict[str, Any]:
         mt = media_type.lower()
-        page = int(params.get("page") or 1)
+        page = max(1, int(params.get("page") or 1))
+        default_ps = int(self.store.get_settings().get("page_size") or 30)
+        page_size = self._resolve_page_size(params, default_size=default_ps)
         if mt in ("movie", "tv"):
-            res = self.tmdb.discover_or_chart(
-                mt,
-                chart=params.get("chart") or "discover",
-                period=params.get("period") or "all",
-                query=params.get("q") or "",
-                genre=params.get("genre") or "",
-                region=params.get("region") or "",
-                year=params.get("year") or "",
-                min_rating=params.get("min_rating") or "",
-                sort_by=params.get("sort_by") or "popularity.desc",
+            res = self._fetch_tmdb_resized(
+                lambda up_p: self.tmdb.discover_or_chart(
+                    mt,
+                    chart=params.get("chart") or "discover",
+                    period=params.get("period") or "all",
+                    query=params.get("q") or "",
+                    genre=params.get("genre") or "",
+                    region=params.get("region") or "",
+                    year=params.get("year") or "",
+                    min_rating=params.get("min_rating") or "",
+                    sort_by=params.get("sort_by") or "popularity.desc",
+                    page=up_p,
+                ),
                 page=page,
+                page_size=page_size,
             )
             self._enrich_cards_metadata(res.get("items") or [], mt)
             res["filters"] = self.get_filter_options(mt)
+            res["page_size"] = page_size
             return res
 
         anime_kind = params.get("anime_kind") or ""
         if self.tmdb.is_configured() and anime_kind != "ova":
-            res = self.tmdb.discover_anime(
-                chart=params.get("chart") or "discover",
-                period=params.get("period") or "all",
-                query=params.get("q") or "",
-                genre=params.get("genre") or "",
-                region=params.get("region") or "",
-                anime_kind=anime_kind,
-                year=params.get("year") or "",
-                min_rating=params.get("min_rating") or "",
-                sort_by=params.get("sort_by") or "heat",
+            res = self._fetch_tmdb_resized(
+                lambda up_p: self.tmdb.discover_anime(
+                    chart=params.get("chart") or "discover",
+                    period=params.get("period") or "all",
+                    query=params.get("q") or "",
+                    genre=params.get("genre") or "",
+                    region=params.get("region") or "",
+                    anime_kind=anime_kind,
+                    year=params.get("year") or "",
+                    min_rating=params.get("min_rating") or "",
+                    sort_by=params.get("sort_by") or "heat",
+                    page=up_p,
+                ),
                 page=page,
+                page_size=page_size,
             )
             self._enrich_cards_metadata(res.get("items") or [], "anime")
             res["filters"] = self.get_filter_options("anime")
+            res["page_size"] = page_size
             return res
 
         bgm_region_map = {"JP": "日本", "CN": "中国", "US": "美国", "KR": "韩国", "GB": "欧美", "FR": "欧美", "DE": "欧美"}
@@ -322,9 +417,11 @@ class DiscoverService:
             year=params.get("year") or "",
             sort_by=params.get("sort_by") or "heat",
             page=page,
+            page_size=page_size,
         )
         self._enrich_cards_metadata(res.get("items") or [], "anime")
         res["filters"] = self.get_filter_options("anime")
+        res["page_size"] = page_size
         return res
 
     def get_detail(self, media_type: str, item_id: str, source: str = "", anime_kind: str = "") -> dict[str, Any]:

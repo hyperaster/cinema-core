@@ -1,6 +1,6 @@
 import { Component, type ReactNode, useCallback, useEffect, useState } from 'react';
 import { cinemaApi, setOnAuthRequired } from './api/client';
-import type { AuthMeResponse, SystemStatus, UserInfo } from './api/types';
+import type { AuthMeResponse, BrowseLayout, PosterPageSize, SystemStatus, UserInfo } from './api/types';
 import { MediaChannelPage } from './components/cinema/MediaChannelPage';
 import {
   AccountMenu,
@@ -36,6 +36,29 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'settings', idx: '05', cn: '系统设置', mobileCn: '设置', en: 'SETTINGS', crumb: '05 // 系统设置 SETTINGS' },
 ];
 
+const DISPLAY_PREFS_KEY = 'cmhub_display_prefs_v1';
+const VALID_PAGE_SIZES: readonly PosterPageSize[] = [30, 50, 80, 100];
+
+function sanitizePageSize(v: unknown): PosterPageSize {
+  const n = Number(v);
+  if ((VALID_PAGE_SIZES as readonly number[]).includes(n)) return n as PosterPageSize;
+  return 30;
+}
+
+function loadCachedDisplayPrefs(): { browseLayout: BrowseLayout; pageSize: PosterPageSize } {
+  try {
+    const raw = localStorage.getItem(DISPLAY_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as { browseLayout?: string; pageSize?: number };
+      return {
+        browseLayout: p.browseLayout === 'waterfall' ? 'waterfall' : 'pagination',
+        pageSize: sanitizePageSize(p.pageSize),
+      };
+    }
+  } catch {}
+  return { browseLayout: 'pagination', pageSize: 30 };
+}
+
 function CinemaHubWorkspace({
   user,
   theme,
@@ -54,14 +77,32 @@ function CinemaHubWorkspace({
   const { confirm } = useDialog();
   const [activeTab, setActiveTab] = useState<TabId>(() => parseTabFromHash(window.location.hash));
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [displayPrefs, setDisplayPrefs] = useState(loadCachedDisplayPrefs);
   const [settingsDirty, setSettingsDirty] = useState(false);
+
+  const applyDisplayPrefs = useCallback((browseLayout: BrowseLayout, pageSize: PosterPageSize) => {
+    const next = {
+      browseLayout: browseLayout === 'waterfall' ? ('waterfall' as const) : ('pagination' as const),
+      pageSize: sanitizePageSize(pageSize),
+    };
+    setDisplayPrefs(next);
+    try {
+      localStorage.setItem(DISPLAY_PREFS_KEY, JSON.stringify(next));
+    } catch {}
+  }, []);
 
   const loadStatus = useCallback(async () => {
     try {
       const st = await cinemaApi.systemStatus();
       setStatus(st);
+      if (st.browse_layout || st.page_size) {
+        applyDisplayPrefs(
+          st.browse_layout === 'waterfall' ? 'waterfall' : 'pagination',
+          sanitizePageSize(st.page_size),
+        );
+      }
     } catch {}
-  }, []);
+  }, [applyDisplayPrefs]);
 
   useEffect(() => {
     void loadStatus();
@@ -79,7 +120,7 @@ function CinemaHubWorkspace({
   useEffect(() => {
     const fav = document.getElementById('ef-favicon') as HTMLLinkElement | null;
     if (fav) {
-      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.3.5' : '/icons/icon-dark-256.png?v=0.3.5';
+      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.3.6' : '/icons/icon-dark-256.png?v=0.3.6';
     }
   }, [theme]);
 
@@ -125,10 +166,10 @@ function CinemaHubWorkspace({
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.3.5'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.3.6'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
-      brandIconLight="/icons/icon-light-256.png?v=0.3.5"
-      brandIconDark="/icons/icon-dark-256.png?v=0.3.5"
+      brandIconLight="/icons/icon-light-256.png?v=0.3.6"
+      brandIconDark="/icons/icon-dark-256.png?v=0.3.6"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
       onSelectTab={id => {
@@ -160,6 +201,7 @@ function CinemaHubWorkspace({
               const res = await cinemaApi.changePassword(curPw, newPw);
               onUserUpdated(res.user);
             }}
+            onLogout={onLogout}
           />
         </div>
       }
@@ -169,6 +211,8 @@ function CinemaHubWorkspace({
         <MediaChannelPage
           key="movies"
           mediaType="movie"
+          browseLayout={displayPrefs.browseLayout}
+          pageSize={displayPrefs.pageSize}
           onGoSettings={() => void handleSelectTab('settings')}
         />
       )}
@@ -176,6 +220,8 @@ function CinemaHubWorkspace({
         <MediaChannelPage
           key="series"
           mediaType="tv"
+          browseLayout={displayPrefs.browseLayout}
+          pageSize={displayPrefs.pageSize}
           onGoSettings={() => void handleSelectTab('settings')}
         />
       )}
@@ -183,6 +229,8 @@ function CinemaHubWorkspace({
         <MediaChannelPage
           key="anime"
           mediaType="anime"
+          browseLayout={displayPrefs.browseLayout}
+          pageSize={displayPrefs.pageSize}
           onGoSettings={() => void handleSelectTab('settings')}
         />
       )}
@@ -190,6 +238,7 @@ function CinemaHubWorkspace({
       {activeTab === 'settings' && (
         <SettingsPage
           onSaved={loadStatus}
+          onDisplayChanged={applyDisplayPrefs}
           onLogout={onLogout}
           onDirtyChange={setSettingsDirty}
         />

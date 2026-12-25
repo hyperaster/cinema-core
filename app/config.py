@@ -13,6 +13,9 @@ DOWNLOADS_DIR = os.environ.get("CM_DOWNLOADS_DIR", "/DOWNLOADS")
 LIBRARY_DIR = os.environ.get("CM_LIBRARY_DIR", "/LIBRARY")
 
 DEFAULT_SETTINGS: dict[str, Any] = {
+    # Display preferences (aligned with VOICE HUB)
+    "browse_layout": "pagination",  # pagination | waterfall
+    "page_size": 30,                # 30 | 50 | 80 | 100
     # Proxy
     "proxy_enabled": False,
     "proxy_url": "",

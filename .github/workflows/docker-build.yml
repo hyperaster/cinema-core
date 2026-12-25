@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional release tag (e.g. v0.3.5)
+        description: Optional release tag (e.g. v0.3.6)
         required: false
-        default: v0.3.5
+        default: v0.3.6
 
 concurrency:
   group: cinema-core-docker-build
@@ -95,7 +95,7 @@ jobs:
           # 2. Health & auth guard
           st, raw = req('GET', '/api/health')
           h = json.loads(raw)
-          assert st == 200 and h['ok'] is True and h['version'] == '0.3.5'
+          assert st == 200 and h['ok'] is True and h['version'] == '0.3.6'
           st, raw = req('GET', '/api/settings')
           assert st == 401 and json.loads(raw)['setup_required'] is True
 
@@ -146,10 +146,13 @@ jobs:
           st, _ = req('DELETE', f"/api/subscriptions/{subs[0]['id']}")
           assert st == 200
 
-          # 6. Settings & template preview
+          # 6. Settings, display preferences & template preview
           st, raw = req('GET', '/api/settings')
           s = json.loads(raw)
           assert st == 200 and all(k in s['previews'] for k in ('movie', 'anime_movie', 'tv', 'anime_tv', 'anime_ova'))
+          assert s['settings']['browse_layout'] == 'pagination' and s['settings']['page_size'] == 30
+          st, raw = req('PUT', '/api/settings', {'browse_layout': 'waterfall', 'page_size': 80})
+          assert st == 200 and json.loads(raw)['settings']['browse_layout'] == 'waterfall' and json.loads(raw)['settings']['page_size'] == 80
           print('[OK] Cinema Core container smoke test passed!')
           PY
           docker stop cm-smoke
@@ -170,6 +173,6 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:${{ inputs.tag || 'v0.3.5' }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:${{ inputs.tag || 'v0.3.6' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cinemaApi } from '../api/client';
-import type { DownloaderType, MediaServerType, SettingsData } from '../api/types';
+import type { BrowseLayout, DownloaderType, MediaServerType, PosterPageSize, SettingsData } from '../api/types';
 import {
   Button,
   Field,
@@ -17,6 +17,7 @@ import {
 
 interface SettingsPageProps {
   onSaved: () => void;
+  onDisplayChanged?: (browseLayout: BrowseLayout, pageSize: PosterPageSize) => void;
   onLogout: () => Promise<void>;
   onDirtyChange: (dirty: boolean) => void;
 }
@@ -64,7 +65,7 @@ const TEMPLATE_TITLE_MAP: Record<TemplateKey, string> = {
   tpl_ova: 'OVA 命名模板',
 };
 
-export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageProps) {
+export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChange }: SettingsPageProps) {
   const { toast } = useToast();
   const { confirm } = useDialog();
 
@@ -194,6 +195,29 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
 
   const patch = <K extends keyof SettingsData>(key: K, val: SettingsData[K]) => {
     setForm(prev => (prev ? { ...prev, [key]: val } : prev));
+  };
+
+  const handleUpdateDisplay = async (next: Partial<Pick<SettingsData, 'browse_layout' | 'page_size'>>) => {
+    if (!form) return;
+    const nextLayout: BrowseLayout = next.browse_layout || form.browse_layout || 'pagination';
+    const nextSize: PosterPageSize = next.page_size || form.page_size || 30;
+    setForm(prev => (prev ? { ...prev, browse_layout: nextLayout, page_size: nextSize } : prev));
+    onDisplayChanged?.(nextLayout, nextSize);
+    try {
+      const res = await cinemaApi.saveSettings({
+        browse_layout: nextLayout,
+        page_size: nextSize,
+      });
+      setSaved(prev =>
+        prev
+          ? { ...prev, browse_layout: res.settings.browse_layout, page_size: res.settings.page_size }
+          : res.settings,
+      );
+      onSaved();
+      toast('界面显示设置已保存');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const insertVariable = (token: string) => {
@@ -327,11 +351,53 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
         <KpiCard label="NOTIFY // 推送通知" value={form.ntfy_enabled ? 'ENABLED' : 'OFF'} sub="NTFY 精简卡片通知" accentGreen />
       </div>
 
-      {/* Row 1: 01 Downloader + 02 Proxy */}
+      {/* Row 0: 01 Display Preferences (aligned with VOICE HUB, instant save) */}
+      <Panel
+        className="cm-panel"
+        idx="01"
+        title="DISPLAY // 影视库显示设置"
+        tag={form.browse_layout === 'waterfall' ? 'WATERFALL' : `${form.page_size || 30} / PAGE`}
+        tagTone="ok"
+      >
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+          <PrefRow
+            title="浏览布局模式"
+            desc="选择电影、剧集与动画频道海报目录的浏览方式，切换后立即生效。"
+            control={
+              <OptionGroup
+                value={form.browse_layout || 'pagination'}
+                onChange={v => void handleUpdateDisplay({ browse_layout: v as BrowseLayout })}
+                options={[
+                  { value: 'pagination', label: '翻页' },
+                  { value: 'waterfall', label: '瀑布流' },
+                ]}
+              />
+            }
+          />
+          <PrefRow
+            title="每页显示海报数量"
+            desc="控制翻页模式的单页海报数量，瀑布流模式下同样作为每批追加数量。"
+            control={
+              <OptionGroup
+                value={(form.page_size || 30) as PosterPageSize}
+                onChange={v => void handleUpdateDisplay({ page_size: v as PosterPageSize })}
+                options={[
+                  { value: 30 as const, label: '30' },
+                  { value: 50 as const, label: '50' },
+                  { value: 80 as const, label: '80' },
+                  { value: 100 as const, label: '100' },
+                ]}
+              />
+            }
+          />
+        </div>
+      </Panel>
+
+      {/* Row 1: 02 Downloader + 03 Proxy */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
         <Panel
           className="cm-panel"
-          idx="01"
+          idx="02"
           title="DOWNLOADER // 下载器设置"
           tag={dirtyDownloader ? 'UNSAVED' : dlLabel}
           tagTone={dirtyDownloader ? 'warn' : 'ok'}
@@ -438,7 +504,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
 
         <Panel
           className="cm-panel"
-          idx="02"
+          idx="03"
           title="PROXY // 网络代理设置"
           tag={dirtyProxy ? 'UNSAVED' : form.proxy_enabled ? 'ENABLED' : 'OFF'}
           tagTone={dirtyProxy ? 'warn' : form.proxy_enabled ? 'ok' : ''}
@@ -512,11 +578,11 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
         </Panel>
       </div>
 
-      {/* Row 2: 03 Metadata + 04 Policy */}
+      {/* Row 2: 04 Metadata + 05 Policy */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
         <Panel
           className="cm-panel"
-          idx="03"
+          idx="04"
           title="METADATA // 元数据接口"
           tag={dirtyMetadata ? 'UNSAVED' : 'SYNCED'}
           tagTone={dirtyMetadata ? 'warn' : 'ok'}
@@ -574,7 +640,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
 
         <Panel
           className="cm-panel"
-          idx="04"
+          idx="05"
           title="POLICY // 停更与过滤策略"
           tag={dirtyPolicy ? 'UNSAVED' : 'SYNCED'}
           tagTone={dirtyPolicy ? 'warn' : 'ok'}
@@ -626,10 +692,10 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
         </Panel>
       </div>
 
-      {/* Row 3: 05 Unified Library Dirs & 3 Naming Templates */}
+      {/* Row 3: 06 Unified Library Dirs & 3 Naming Templates */}
       <Panel
         className="cm-panel"
-        idx="05"
+        idx="06"
         title="TEMPLATES // 入库目录与命名模板"
         tag={dirtyOrganizer ? 'UNSAVED' : 'SYNCED'}
         tagTone={dirtyOrganizer ? 'warn' : 'ok'}
@@ -795,11 +861,11 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
         </div>
       </Panel>
 
-      {/* Row 4: 06 Media Server (Emby/Jellyfin) + 07 NTFY Push */}
+      {/* Row 4: 07 Media Server (Emby/Jellyfin) + 08 NTFY Push */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
         <Panel
           className="cm-panel"
-          idx="06"
+          idx="07"
           title="MEDIA SERVER // 媒体库接口"
           tag={dirtyMediaServer ? 'UNSAVED' : form.media_server_url ? msType.toUpperCase() : 'UNSET'}
           tagTone={dirtyMediaServer ? 'warn' : form.media_server_url ? 'ok' : ''}
@@ -861,7 +927,7 @@ export function SettingsPage({ onSaved, onLogout, onDirtyChange }: SettingsPageP
 
         <Panel
           className="cm-panel"
-          idx="07"
+          idx="08"
           title="NTFY // 通知推送设置"
           tag={dirtyNtfy ? 'UNSAVED' : form.ntfy_enabled ? 'ENABLED' : 'OFF'}
           tagTone={dirtyNtfy ? 'warn' : form.ntfy_enabled ? 'ok' : ''}

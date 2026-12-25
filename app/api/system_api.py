@@ -95,6 +95,8 @@ def handle_system(
             "tmdb_configured": bool(str(st.get("tmdb_api_key") or "").strip()),
             "proxy_enabled": bool(st.get("proxy_enabled") and str(st.get("proxy_url") or "").strip()),
             "ntfy_enabled": bool(st.get("ntfy_enabled") and str(st.get("ntfy_url") or "").strip()),
+            "browse_layout": str(st.get("browse_layout") or "pagination"),
+            "page_size": int(st.get("page_size") or 30),
             "indexers_total": len(indexers),
             "indexers_enabled": len(enabled_idx),
             "default_templates": {

@@ -209,9 +209,10 @@ class BangumiClient:
         year: str = "",
         sort_by: str = "heat",
         page: int = 1,
+        page_size: int = 30,
     ) -> dict[str, Any]:
         page = max(1, min(50, int(page or 1)))
-        limit = 20
+        limit = max(10, min(100, int(page_size or 30)))
         offset = (page - 1) * limit
         today = datetime.date.today()
         today_str = today.isoformat()
@@ -289,45 +290,59 @@ class BangumiClient:
             "sort": api_sort,
             "filter": flt,
         }
-        try:
-            data = self._req(
+
+        def _fetch_bgm_chunk(chunk_offset: int, chunk_limit: int, req_body: dict[str, Any], ttl: int = 6 * 3600) -> dict[str, Any]:
+            res_obj = self._req(
                 "POST",
                 "/v0/search/subjects",
-                params={"limit": limit, "offset": offset},
-                json_body=body,
-                ttl_sec=6 * 3600,
+                params={"limit": chunk_limit, "offset": chunk_offset},
+                json_body=req_body,
+                ttl_sec=ttl,
                 timeout=22,
             )
+            return res_obj if isinstance(res_obj, dict) else {}
+
+        def _fetch_bgm_paged(req_body: dict[str, Any], ttl: int = 6 * 3600) -> tuple[list[Any], int]:
+            # Bangumi v0 search caps limit at 50 per call; split larger page sizes into 2 calls cleanly
+            if limit <= 50:
+                d = _fetch_bgm_chunk(offset, limit, req_body, ttl=ttl)
+                r = d.get("data") or []
+                return (r if isinstance(r, list) else []), int(d.get("total") or len(r))
+            first_lim = 50
+            second_lim = min(50, limit - first_lim)
+            d1 = _fetch_bgm_chunk(offset, first_lim, req_body, ttl=ttl)
+            rows1 = d1.get("data") if isinstance(d1.get("data"), list) else []
+            tot = int(d1.get("total") or len(rows1))
+            if len(rows1) < first_lim or offset + first_lim >= tot or second_lim <= 0:
+                return rows1, tot
+            d2 = _fetch_bgm_chunk(offset + first_lim, second_lim, req_body, ttl=ttl)
+            rows2 = d2.get("data") if isinstance(d2.get("data"), list) else []
+            seen_ids = {r.get("id") for r in rows1 if isinstance(r, dict)}
+            merged = list(rows1) + [r for r in rows2 if isinstance(r, dict) and r.get("id") not in seen_ids]
+            return merged[:limit], max(tot, int(d2.get("total") or 0))
+
+        try:
+            rows, total = _fetch_bgm_paged(body, ttl=6 * 3600)
         except Exception:
             # If Bangumi's search cluster stalls on combined meta_tags + synthetic air_date range, drop synthetic air_date and retry
             if post_date_order and not year.strip() and "air_date" in flt:
                 flt_simple = {k: v for k, v in flt.items() if k != "air_date"}
-                data = self._req(
-                    "POST",
-                    "/v0/search/subjects",
-                    params={"limit": limit, "offset": offset},
-                    json_body={"keyword": query.strip(), "sort": "heat", "filter": flt_simple},
-                    ttl_sec=6 * 3600,
-                    timeout=22,
+                rows, total = _fetch_bgm_paged(
+                    {"keyword": query.strip(), "sort": "heat", "filter": flt_simple},
+                    ttl=6 * 3600,
                 )
             else:
                 raise
-        rows = data.get("data") if isinstance(data, dict) else []
 
         # Fallback if narrow ranking filters with rank>0 returned empty on page 1
         if not rows and "rank" in flt and page == 1:
             flt_relaxed = dict(flt)
             flt_relaxed.pop("rank", None)
-            data = self._req(
-                "POST",
-                "/v0/search/subjects",
-                params={"limit": limit, "offset": offset},
-                json_body={"keyword": query.strip(), "sort": "heat", "filter": flt_relaxed},
-                ttl_sec=1800,
+            rows, total = _fetch_bgm_paged(
+                {"keyword": query.strip(), "sort": "heat", "filter": flt_relaxed},
+                ttl=1800,
             )
-            rows = data.get("data") if isinstance(data, dict) else []
 
-        total = int(data.get("total") or len(rows)) if isinstance(data, dict) else len(rows)
         items = [self._normalize_subject(r) for r in rows if isinstance(r, dict)]
         if post_date_order == "desc":
             items.sort(key=lambda x: x.get("release_date") or "", reverse=True)

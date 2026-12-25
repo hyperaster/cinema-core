@@ -277,14 +277,37 @@ class DataStore:
 
     # ---- Settings ----
 
+    @staticmethod
+    def _sanitize_display_setting(key: str, val: Any) -> Any:
+        if key == "browse_layout":
+            return "waterfall" if str(val or "").strip().lower() == "waterfall" else "pagination"
+        if key == "page_size":
+            try:
+                n = int(val)
+            except Exception:
+                return 30
+            if n in (30, 50, 80, 100):
+                return n
+            if n <= 40:
+                return 30
+            if n <= 65:
+                return 50
+            if n <= 90:
+                return 80
+            return 100
+        return val
+
     def get_settings(self) -> dict[str, Any]:
         out = dict(DEFAULT_SETTINGS)
         with self._conn() as con:
             for row in con.execute("SELECT key, value_json FROM settings"):
                 try:
-                    out[str(row["key"])] = json.loads(row["value_json"])
+                    k = str(row["key"])
+                    out[k] = self._sanitize_display_setting(k, json.loads(row["value_json"]))
                 except Exception:
                     pass
+        out["browse_layout"] = self._sanitize_display_setting("browse_layout", out.get("browse_layout"))
+        out["page_size"] = self._sanitize_display_setting("page_size", out.get("page_size"))
         return out
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -297,6 +320,7 @@ class DataStore:
                 # Preserve existing secret when client sends empty string unless explicitly cleared via clear_<key>
                 if key in SECRET_SETTING_KEYS and val == "" and not patch.get(f"clear_{key}"):
                     continue
+                val = self._sanitize_display_setting(key, val)
                 current[key] = val
                 con.execute(
                     "INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?) "

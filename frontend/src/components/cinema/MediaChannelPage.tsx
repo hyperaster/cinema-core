@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cinemaApi } from '../../api/client';
 import type {
   AnimeCalendarGroup,
+  BrowseLayout,
   DiscoverFiltersMeta,
   DiscoverResponse,
   MediaItem,
   MediaKpiSummary,
   MediaType,
+  PosterPageSize,
   SubscriptionItem,
 } from '../../api/types';
 import { Button, Dropdown, HeroBanner, KpiCard, Panel, useToast } from '../endfield';
@@ -17,6 +19,8 @@ import { TaskDrawerModal } from './TaskDrawerModal';
 
 interface MediaChannelPageProps {
   mediaType: MediaType;
+  browseLayout: BrowseLayout;
+  pageSize: PosterPageSize;
   onGoSettings: () => void;
 }
 
@@ -104,7 +108,7 @@ const chipCls = (active: boolean) =>
       : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)] hover:border-[var(--text-2)]'
   }`;
 
-export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPageProps) {
+export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettings }: MediaChannelPageProps) {
   const { toast } = useToast();
   const meta = CHANNEL_META[mediaType];
   const todayWeekday = useMemo(() => getTodayWeekdayId(), []);
@@ -151,7 +155,10 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
   const [totalResults, setTotalResults] = useState(0);
   const [filtersMeta, setFiltersMeta] = useState<DiscoverFiltersMeta | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loadErr, setLoadErr] = useState('');
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const prevLayoutSizeRef = useRef(`${browseLayout}:${pageSize}`);
 
   // Seasonal calendar state (Mon-Sun only, no 全周)
   const [calendar, setCalendar] = useState<AnimeCalendarGroup[]>([]);
@@ -226,24 +233,45 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
       min_rating: minRating,
       sort_by: sortBy,
       page: String(page),
+      page_size: String(pageSize),
     }),
-    [chart, period, committedQuery, genre, region, tag, animeKind, year, minRating, sortBy, page],
+    [chart, period, committedQuery, genre, region, tag, animeKind, year, minRating, sortBy, page, pageSize],
   );
+
+  useEffect(() => {
+    const sig = `${browseLayout}:${pageSize}`;
+    if (prevLayoutSizeRef.current !== sig) {
+      prevLayoutSizeRef.current = sig;
+      setPage(1);
+      setItems([]);
+    }
+  }, [browseLayout, pageSize]);
 
   const loadDiscover = useCallback(
     async (bypassCache = false) => {
       if (mediaType === 'anime' && chart === 'seasonal' && !committedQuery) return;
+      const append = browseLayout === 'waterfall' && page > 1;
       const cacheKey = `${mediaType}:${JSON.stringify(discoverParams)}`;
+      const applyResult = (res: DiscoverResponse) => {
+        setItems(prev => {
+          if (!append) return res.items;
+          const seen = new Set(prev.map(x => `${x.source}-${x.tmdb_id || x.bgm_id || x.title}`));
+          const extra = res.items.filter(x => !seen.has(`${x.source}-${x.tmdb_id || x.bgm_id || x.title}`));
+          return prev.concat(extra);
+        });
+        setTotalPages(res.total_pages);
+        setTotalResults(res.total_results);
+        setFiltersMeta(res.filters);
+        setLoadErr('');
+      };
+
       if (!bypassCache) {
         const cached = cacheGet(cacheKey);
         if (cached) {
           discoverAbortRef.current?.abort();
-          setItems(cached.items);
-          setTotalPages(cached.total_pages);
-          setTotalResults(cached.total_results);
-          setFiltersMeta(cached.filters);
-          setLoadErr('');
+          applyResult(cached);
           setLoading(false);
+          setLoadingMore(false);
           return;
         }
       }
@@ -252,25 +280,29 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
       const ctrl = new AbortController();
       discoverAbortRef.current = ctrl;
 
-      setLoading(true);
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoading(true);
+      }
       setLoadErr('');
       try {
         const res = await cinemaApi.discoverMedia(mediaType, discoverParams, ctrl.signal);
         if (ctrl.signal.aborted) return;
         cacheSet(cacheKey, res);
-        setItems(res.items);
-        setTotalPages(res.total_pages);
-        setTotalResults(res.total_results);
-        setFiltersMeta(res.filters);
+        applyResult(res);
       } catch (e) {
         if (ctrl.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
-        setItems([]);
+        if (!append) setItems([]);
         setLoadErr(e instanceof Error ? e.message : String(e));
       } finally {
-        if (!ctrl.signal.aborted) setLoading(false);
+        if (!ctrl.signal.aborted) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
-    [mediaType, chart, committedQuery, discoverParams],
+    [mediaType, chart, committedQuery, discoverParams, browseLayout, page],
   );
 
   const loadCalendar = useCallback(
@@ -323,6 +355,25 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
       calendarAbortRef.current?.abort();
     };
   }, []);
+
+  // Waterfall IntersectionObserver (matches VOICE HUB LibraryPage)
+  useEffect(() => {
+    if (subTab !== 'discover' || browseLayout !== 'waterfall') return;
+    if (mediaType === 'anime' && chart === 'seasonal' && !committedQuery) return;
+    if (loading || loadingMore || loadErr || page >= totalPages) return;
+    const el = sentinelRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      entries => {
+        if (entries.some(e => e.isIntersecting)) {
+          setPage(p => (p < totalPages ? p + 1 : p));
+        }
+      },
+      { rootMargin: '260px' },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [subTab, browseLayout, mediaType, chart, committedQuery, loading, loadingMore, loadErr, page, totalPages]);
 
   const resetFilters = () => {
     setPeriod('all');
@@ -575,7 +626,9 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                 ? `QUERY: ${committedQuery}`
                 : isSeasonalView
                   ? activeDayTitle
-                  : `PAGE ${page}/${totalPages}`
+                  : browseLayout === 'waterfall'
+                    ? `LOADED ${items.length}/${totalResults || items.length}`
+                    : `PAGE ${page}/${totalPages}`
             }
             headRight={
               isSeasonalView ? (
@@ -885,7 +938,7 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                 <div className="min-h-[420px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
                   正在加载影视目录...
                 </div>
-              ) : loadErr ? (
+              ) : loadErr && items.length === 0 ? (
                 <div className="min-h-[260px] py-10 px-4 text-center flex flex-col items-center justify-center gap-3 border border-[var(--border)] bg-[var(--surface-2)]">
                   <div className="ef-telemetry err max-w-[520px]">{loadErr}</div>
                   <div className="flex items-center gap-2">
@@ -922,50 +975,86 @@ export function MediaChannelPage({ mediaType, onGoSettings }: MediaChannelPagePr
                     </div>
                   )}
 
-                  {/* VOICE HUB Unified Centered Pagination with Direct Jump Dropdown */}
-                  <div className="flex items-center justify-center gap-2 mt-2 pt-3 border-t border-[var(--border)]">
-                    {totalPages <= 1 ? (
-                      <span className="ef-mono text-[12px] font-extrabold px-3.5 py-1.5 bg-[var(--surface-2)] border border-[var(--border-strong)] text-[var(--text)]">
-                        PAGE 1 / 1 · {totalResults || items.length} 部
-                      </span>
-                    ) : (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={page <= 1}
-                          onClick={() => {
-                            setPage(p => Math.max(1, p - 1));
-                            window.scrollTo(0, 0);
-                          }}
-                        >
-                          ← 上一页
-                        </Button>
-                        <div className="min-w-[144px]">
-                          <Dropdown
-                            options={pageOptions}
-                            value={String(page)}
-                            alignCenter
-                            onChange={v => {
-                              setPage(Number(v));
+                  {/* Waterfall Sentinel OR VOICE HUB Unified Centered Pagination */}
+                  {browseLayout === 'waterfall' ? (
+                    <div className="mt-2 pt-3 border-t border-[var(--border)] flex flex-col items-center gap-2">
+                      {loadErr ? (
+                        <>
+                          <div className="ef-telemetry err max-w-[520px]">{loadErr}</div>
+                          <Button size="sm" variant="outline" onClick={() => void loadDiscover(true)}>
+                            ↻ 重试加载本批
+                          </Button>
+                        </>
+                      ) : page < totalPages ? (
+                        <>
+                          <div
+                            ref={sentinelRef}
+                            className="text-center py-2 ef-mono text-[12px] text-[var(--text-3)]"
+                          >
+                            {loadingMore
+                              ? `正在追加加载下一批 (${items.length} / ${totalResults || items.length})...`
+                              : `已加载 ${items.length} / ${totalResults || items.length} 部，下滑继续加载...`}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={loadingMore}
+                            onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                          >
+                            {loadingMore ? '加载中...' : '加载更多'}
+                          </Button>
+                        </>
+                      ) : (
+                        <span className="ef-mono text-[11.5px] font-bold text-[var(--text-3)] py-1.5">
+                          END // 已展示全部 {items.length} 部作品
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-center gap-2 mt-2 pt-3 border-t border-[var(--border)]">
+                      {totalPages <= 1 ? (
+                        <span className="ef-mono text-[12px] font-extrabold px-3.5 py-1.5 bg-[var(--surface-2)] border border-[var(--border-strong)] text-[var(--text)]">
+                          PAGE 1 / 1 · {totalResults || items.length} 部
+                        </span>
+                      ) : (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={page <= 1}
+                            onClick={() => {
+                              setPage(p => Math.max(1, p - 1));
                               window.scrollTo(0, 0);
                             }}
-                          />
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={page >= totalPages}
-                          onClick={() => {
-                            setPage(p => Math.min(totalPages, p + 1));
-                            window.scrollTo(0, 0);
-                          }}
-                        >
-                          下一页 →
-                        </Button>
-                      </>
-                    )}
-                  </div>
+                          >
+                            ← 上一页
+                          </Button>
+                          <div className="min-w-[144px]">
+                            <Dropdown
+                              options={pageOptions}
+                              value={String(page)}
+                              alignCenter
+                              onChange={v => {
+                                setPage(Number(v));
+                                window.scrollTo(0, 0);
+                              }}
+                            />
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={page >= totalPages}
+                            onClick={() => {
+                              setPage(p => Math.min(totalPages, p + 1));
+                              window.scrollTo(0, 0);
+                            }}
+                          >
+                            下一页 →
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </>
                 );
               })()}
