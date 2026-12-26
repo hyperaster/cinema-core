@@ -36,7 +36,15 @@ class TorznabIndexer(BaseIndexer):
         api_key = str(self.config.get("api_key") or "").strip()
         if api_key:
             params["apikey"] = api_key
-        resp = http_request(base, params=params, proxy_url=self.proxy_url, timeout=self.timeout)
+        resp = http_request(
+            base,
+            params=params,
+            headers={"Accept": "application/rss+xml, application/xml, text/xml, */*"},
+            proxy_url=self.proxy_url,
+            timeout=self.timeout,
+        )
+        if not resp.body or not resp.body.strip():
+            raise IndexerError("TORZNAB 能力探测返回空响应")
         parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
         root = etree.fromstring(resp.body, parser=parser)
         if root is None:
@@ -59,7 +67,15 @@ class TorznabIndexer(BaseIndexer):
         if api_key:
             params["apikey"] = api_key
 
-        resp = http_request(base, params=params, proxy_url=self.proxy_url, timeout=self.timeout)
+        resp = http_request(
+            base,
+            params=params,
+            headers={"Accept": "application/rss+xml, application/xml, text/xml, */*"},
+            proxy_url=self.proxy_url,
+            timeout=self.timeout,
+        )
+        if not resp.body or not resp.body.strip():
+            raise IndexerError("TORZNAB 返回空 XML")
         parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
         root = etree.fromstring(resp.body, parser=parser)
         if root is None:

@@ -13,8 +13,9 @@ DOWNLOADS_DIR = os.environ.get("CM_DOWNLOADS_DIR", "/DOWNLOADS")
 LIBRARY_DIR = os.environ.get("CM_LIBRARY_DIR", "/LIBRARY")
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    # Display preferences (aligned with VOICE HUB)
+    # Display preferences (aligned with VOICE HUB & READER HUB)
     "browse_layout": "pagination",  # pagination | waterfall
+    "card_density": "standard",     # comfortable | standard | compact
     "page_size": 30,                # 30 | 50 | 80 | 100
     # Proxy
     "proxy_enabled": False,
@@ -38,11 +39,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "organize_overwrite": False,
     "organize_keep_subtitles": True,
     "organize_min_video_mb": 40,
-    # 3 library roots + 3 unified naming templates (Movie/Anime Film, TV/Anime TV, Anime OVA)
+    # 3 library roots + unified / split naming templates
     "dir_movie": f"{LIBRARY_DIR}/Movies",
     "dir_tv": f"{LIBRARY_DIR}/TV",
     "dir_anime": f"{LIBRARY_DIR}/Anime",
+    "split_naming_templates": False,
+    "tpl_unified": "{year}-{original_title}/{season_episode}",
     "tpl_movie": "{year}-{original_title}",
+    "tpl_tv": "{year}-{original_title}/S{season:02d}E{episode:02d}",
+    "tpl_anime_tv": "{year}-{original_title}/S{season:02d}E{episode:02d}",
     "tpl_series": "{year}-{original_title}/S{season:02d}E{episode:02d}",
     "tpl_ova": "{year}-{original_title}/S00E{episode:02d}",
     # Subscription & stalled detection (Phase 2 ready)
@@ -53,8 +58,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "media_server_type": "emby",  # emby | jellyfin
     "media_server_url": "",
     "media_server_api_key": "",
-    # Notification (NTFY)
+    # Notification (NTFY: ntfy_host primary -> ntfy_base fallback)
     "ntfy_enabled": False,
+    "ntfy_host": "",
+    "ntfy_base": "",
     "ntfy_url": "",
     "ntfy_topic": "",
     "ntfy_token": "",
@@ -69,11 +76,12 @@ SECRET_SETTING_KEYS = frozenset({
 })
 
 
-def sanitize_settings_for_client(settings: dict[str, Any]) -> dict[str, Any]:
-    """Return settings with secret fields masked if populated."""
+def sanitize_settings_for_client(settings: dict[str, Any], *, include_secrets: bool = False) -> dict[str, Any]:
+    """Return settings for client; admin callers receive saved secret values for revealable Field inputs."""
     out = dict(settings)
     for key in SECRET_SETTING_KEYS:
         val = str(out.get(key) or "")
         out[f"{key}_set"] = bool(val)
-        out[key] = ""
+        if not include_secrets:
+            out[key] = ""
     return out

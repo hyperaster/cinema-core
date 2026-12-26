@@ -48,7 +48,7 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
         <div className="ef-prts-mask relative px-6 py-5 bg-[var(--panel-head-bg)] text-[var(--panel-head-fg)] border-b border-[var(--panel-head-border)] overflow-hidden">
           <div className="relative z-[1] flex items-center gap-3.5">
             <img
-              src={theme === 'light' ? '/icons/icon-light-256.png?v=0.3.5' : '/icons/icon-dark-256.png?v=0.3.5'}
+              src={theme === 'light' ? '/icons/icon-light-256.png?v=0.4.2' : '/icons/icon-dark-256.png?v=0.4.2'}
               alt="CINEMA HUB"
               width={48}
               height={48}
@@ -68,7 +68,8 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
 
         <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4">
           <Field
-            label={mode === 'setup' ? 'ADMIN // 管理员账号' : 'USERNAME // 账号'}
+            label={mode === 'setup' ? '管理员账号' : '登录账号'}
+            allowAutofill
             value={username}
             onChange={e => setUsername(e.target.value)}
             autoComplete="username"
@@ -77,7 +78,8 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
             autoFocus
           />
           <Field
-            label={mode === 'setup' ? 'PASSWORD // 管理员密码' : 'PASSWORD // 密码'}
+            label={mode === 'setup' ? '管理员密码' : '登录密码'}
+            allowAutofill
             passwordToggle
             value={password}
             onChange={e => setPassword(e.target.value)}
@@ -88,7 +90,8 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
           />
           {mode === 'setup' && (
             <Field
-              label="CONFIRM // 确认密码"
+              label="确认密码"
+              allowAutofill
               passwordToggle
               value={password2}
               onChange={e => setPassword2(e.target.value)}

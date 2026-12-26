@@ -464,7 +464,7 @@ export function MediaDetailModal({
               <div className="flex flex-wrap items-end gap-2.5">
                 {!isSingleFilm && (
                   <div className="flex flex-col gap-1 min-w-[160px]">
-                    <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)]">SEASON // 选择季号</span>
+                    <span className="text-[11.5px] font-bold text-[var(--text-2)]">选择季号</span>
                     <Dropdown
                       size="sm"
                       options={seasonOptions}
@@ -490,7 +490,7 @@ export function MediaDetailModal({
                     disabled={subbingMovie || isMovieSubscribed}
                     onClick={() => void handleSubscribeMovie()}
                   >
-                    {isMovieSubscribed ? '✓ 已订阅出源' : subbingMovie ? '订阅中...' : '+ 订阅出源'}
+                    {isMovieSubscribed ? '已订阅出源' : subbingMovie ? '订阅中...' : '+ 订阅出源'}
                   </Button>
                 )}
                 <Button variant="accent" disabled={searching} onClick={() => void runSmartSearch()}>
@@ -503,8 +503,8 @@ export function MediaDetailModal({
 
         {targetPreview && (
           <div className="px-3 py-1.5 bg-[var(--surface-2)] border border-[var(--border)] flex items-center gap-2 min-w-0">
-            <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)] shrink-0">
-              TARGET // 预计入库
+            <span className="text-[11px] font-bold text-[var(--text-3)] shrink-0">
+              预计入库路径
             </span>
             <span className="ef-mono text-[11px] text-[var(--ok)] truncate" title={targetPreview}>
               {targetPreview}
@@ -649,7 +649,7 @@ export function MediaDetailModal({
                       onClick={() => void handleDownload(tor)}
                       className="shrink-0"
                     >
-                      {done ? '✓ 已推送' : busy ? '推送中...' : '▶ 下载并整理'}
+                      {done ? '已推送' : busy ? '推送中...' : '▶ 下载并整理'}
                     </Button>
                   </div>
                 );
@@ -708,7 +708,7 @@ export function MediaDetailModal({
                         onClick={() => void handleSubscribeSubgroup(grp)}
                       >
                         {alreadySub
-                          ? '✓ 已订阅此字幕组'
+                          ? '已订阅此字幕组'
                           : isSubbing
                             ? '订阅中...'
                             : '+ 订阅追更'}
@@ -746,7 +746,7 @@ export function MediaDetailModal({
                             } ${busy ? 'opacity-50' : ''}`}
                           >
                             <span className="ef-mono text-[12px] font-extrabold">
-                              {done ? `✓ ${epLabel}` : busy ? '...' : epLabel}
+                              {done ? `${epLabel} 已推送` : busy ? '...' : epLabel}
                             </span>
                             {metaParts && (
                               <span className="ef-mono text-[10px] opacity-78">{metaParts}</span>

@@ -120,7 +120,7 @@ export function SubscriptionModal({
             取消
           </Button>
           <Button size="sm" variant="accent" disabled={saving} onClick={() => void handleSave()}>
-            {saving ? '保存中...' : '保存'}
+            {saving ? '保存中...' : 'APPLY // 保存'}
           </Button>
         </div>
       }
@@ -128,38 +128,39 @@ export function SubscriptionModal({
       <div className="flex flex-col gap-3.5">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field
-            label="TITLE // 作品中文标题"
+            label="作品中文标题"
             value={title}
             onChange={e => setTitle(e.target.value)}
             required
           />
           <Field
-            label="ORIGINAL // 原名（用于命名模板）"
+            label="作品原始片名"
             value={originalTitle}
             onChange={e => setOriginalTitle(e.target.value)}
+            hint="用于命名模板路径渲染。"
           />
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <Field label="YEAR // 年份" value={year} onChange={e => setYear(e.target.value)} />
+          <Field label="发行年份" value={year} onChange={e => setYear(e.target.value)} />
           {mediaType !== 'movie' && (
             <>
               <Field
-                label="SEASON // 季号"
+                label="所属季号"
                 type="number"
                 min={0}
                 value={season}
                 onChange={e => setSeason(Number(e.target.value) || 0)}
               />
               <Field
-                label="CURRENT // 已收至集"
+                label="已收集数"
                 type="number"
                 min={0}
                 value={currentEpisode}
                 onChange={e => setCurrentEpisode(Number(e.target.value) || 0)}
               />
               <Field
-                label="TOTAL // 总集数"
+                label="作品总集数"
                 type="number"
                 min={0}
                 value={totalEpisodes}
@@ -171,12 +172,12 @@ export function SubscriptionModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="flex flex-col gap-1.5">
-            <span className="text-[12.5px] font-bold text-[var(--text)]">STATUS // 订阅状态</span>
+            <span className="text-[12.5px] font-bold text-[var(--text)]">订阅状态</span>
             <OptionGroup
               options={[
-                { value: 'ongoing', label: '追踪中' },
+                { value: 'ongoing', label: '订阅中' },
                 { value: 'completed', label: '已完结' },
-                { value: 'paused', label: '已暂停' },
+                { value: 'paused', label: '已停更' },
               ]}
               value={status}
               onChange={v => setStatus(v as SubscriptionStatus)}
@@ -198,13 +199,15 @@ export function SubscriptionModal({
         {mediaType !== 'movie' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field
-              label="SUBGROUP // 限定字幕组"
+              label="限定字幕组"
+              optional
               value={subgroup}
               onChange={e => setSubgroup(e.target.value)}
               hint="仅追踪该字幕组发布的更新，留空则不限定。"
             />
             <Field
-              label="DEDICATED RSS // 专属 RSS 订阅地址（可选）"
+              label="专属订阅地址"
+              optional
               value={rssUrl}
               onChange={e => setRssUrl(e.target.value)}
               hint="填写后优先直接轮询该专属 RSS 源。"
@@ -214,13 +217,15 @@ export function SubscriptionModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field
-            label="INCLUDE // 必须命中关键词（可选）"
+            label="必须命中词"
+            optional
             value={includeText}
             onChange={e => setIncludeText(e.target.value)}
             hint="多个关键词以英文逗号分隔，需同时命中。"
           />
           <Field
-            label="EXCLUDE // 排除关键词（可选）"
+            label="排除关键词"
+            optional
             value={excludeText}
             onChange={e => setExcludeText(e.target.value)}
             hint="多个关键词以英文逗号分隔，命中任意一项即跳过。"

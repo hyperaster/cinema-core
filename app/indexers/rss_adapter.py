@@ -42,7 +42,17 @@ class RssIndexer(BaseIndexer):
         has_placeholder = ("{query}" in raw_url) or ("{query_encoded}" in raw_url)
         url = raw_url.replace("{query_encoded}", q_enc).replace("{query}", q_enc)
 
-        resp = http_request(url, proxy_url=self.proxy_url, timeout=self.timeout)
+        resp = http_request(
+            url,
+            headers={"Accept": "application/rss+xml, application/xml, text/xml, */*"},
+            proxy_url=self.proxy_url,
+            timeout=self.timeout,
+        )
+        if not resp.body or not resp.body.strip():
+            raise IndexerError("RSS 响应内容为空")
+        head_low = resp.body[:1500].decode("utf-8", errors="ignore").lstrip().lower()
+        if any(m in head_low for m in ("just a moment", "cf-browser-verification", "challenge-platform", "error code: 1015")):
+            raise IndexerError("RSS 站点触发 Cloudflare 防护或限流，请稍后重试")
         try:
             parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
             root = etree.fromstring(resp.body, parser=parser)

@@ -268,7 +268,13 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
       </div>
 
       {/* Indexers List: strictly ordered top-to-bottom by Movie -> TV -> Anime */}
-      <Panel className="cm-panel" idx="01" title="SOURCES // 已配置索引器列表" tag={`${items.length} SOURCES`}>
+      <Panel
+        className="cm-panel"
+        idx="01"
+        title="SOURCES // 已配置索引器列表"
+        tag={`${enabledList.length} / ${items.length} ENABLED`}
+        tagTone={okList.length === enabledList.length && enabledList.length > 0 ? 'ok' : ''}
+      >
         {loading ? (
           <div className="py-10 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载索引器列表...</div>
         ) : sortedItems.length === 0 ? (
@@ -382,7 +388,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                 取消
               </Button>
               <Button size="sm" variant="accent" disabled={saving} onClick={() => void handleSave()}>
-                {saving ? '保存中...' : '保存'}
+                {saving ? '保存中...' : 'APPLY // 保存'}
               </Button>
             </div>
           </div>
@@ -391,13 +397,13 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
         <div className="flex flex-col gap-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field
-              label="NAME // 索引器名称"
+              label="索引器名称"
               value={draft.name}
               onChange={e => setDraft(p => ({ ...p, name: e.target.value }))}
               hint="用于在列表中唯一标识该资源站。"
             />
             <div className="flex flex-col gap-1.5">
-              <span className="text-[12.5px] font-bold text-[var(--text)]">ADAPTER // 接入协议</span>
+              <span className="text-[12.5px] font-bold text-[var(--text)]">接入协议类型</span>
               <OptionGroup
                 options={ADAPTER_OPTIONS}
                 value={draft.adapter_type}
@@ -407,7 +413,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <span className="text-[12.5px] font-bold text-[var(--text)]">CATEGORIES // 适用媒体分类（可多选）</span>
+            <span className="text-[12.5px] font-bold text-[var(--text)]">适用媒体分类</span>
             <div className="flex items-center gap-2 flex-wrap">
               {CAT_META.map(c => {
                 const active = draft.categories.includes(c.id);
@@ -418,24 +424,23 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                     onClick={() => toggleDraftCategory(c.id)}
                     className={`ef-pressable px-3 py-1.5 text-[12.5px] font-extrabold border cursor-pointer transition-colors ${
                       active
-                        ? 'bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
+                        ? 'ef-active-accent bg-[var(--accent-ui)] text-[var(--accent-ui-ink)] border-[var(--accent-ui)]'
                         : 'bg-[var(--surface-2)] text-[var(--text-2)] border-[var(--border-strong)] hover:border-[var(--accent-ui)]'
                     }`}
                   >
-                    {active ? '✓ ' : ''}
                     {c.label}
                   </button>
                 );
               })}
             </div>
             <div className="text-[11.5px] text-[var(--text-2)]">
-              各频道检索与订阅调度仅调用勾选了对应分类的索引器。
+              各频道检索与订阅调度仅调用选中的对应分类索引器（支持多选）。
             </div>
           </div>
 
           {draft.adapter_type === 'rss' && (
             <Field
-              label="RSS URL // 订阅源地址"
+              label="订阅源地址"
               value={draft.rss_url}
               onChange={e => setDraft(p => ({ ...p, rss_url: e.target.value }))}
               hint="填写完整 RSS/ATOM 地址，支持在地址中使用 {query} 占位符传递检索关键词。"
@@ -445,13 +450,14 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
           {draft.adapter_type === 'torznab' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field
-                label="ENDPOINT // TORZNAB 接口地址"
+                label="接口服务地址"
                 value={draft.base_url}
                 onChange={e => setDraft(p => ({ ...p, base_url: e.target.value }))}
                 hint="填写标准 TORZNAB API 入口地址。"
               />
               <Field
-                label="API KEY // 接口密钥"
+                label="接口访问密钥"
+                optional
                 passwordToggle
                 value={draft.api_key || ''}
                 onChange={e => setDraft(p => ({ ...p, api_key: e.target.value }))}
@@ -463,13 +469,14 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
           {draft.adapter_type === 'yaml' && (
             <div className="flex flex-col gap-2.5">
               <Field
-                label="BASE URL // 站点根地址（可选覆盖）"
+                label="站点根地址"
+                optional
                 value={draft.base_url}
                 onChange={e => setDraft(p => ({ ...p, base_url: e.target.value }))}
                 hint="若留空则读取下方 YAML 规则中的 base_url 字段。"
               />
               <div className="flex flex-col gap-1.5">
-                <span className="text-[12.5px] font-bold text-[var(--text)]">YAML DEFINITION // 站点解析规则</span>
+                <span className="text-[12.5px] font-bold text-[var(--text)]">站点解析规则</span>
                 <textarea
                   rows={12}
                   value={draft.yaml_content}
@@ -497,14 +504,14 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
             />
             <div className="grid grid-cols-2 gap-2">
               <Field
-                label="优先级"
+                label="检索优先级"
                 type="number"
                 value={draft.priority}
                 onChange={e => setDraft(p => ({ ...p, priority: Number(e.target.value) || 50 }))}
                 hint="同分类内数值越小越靠前。"
               />
               <Field
-                label="超时 (S)"
+                label="超时秒数"
                 type="number"
                 min={5}
                 max={90}

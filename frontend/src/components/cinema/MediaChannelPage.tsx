@@ -3,6 +3,7 @@ import { cinemaApi } from '../../api/client';
 import type {
   AnimeCalendarGroup,
   BrowseLayout,
+  CardDensity,
   DiscoverFiltersMeta,
   DiscoverResponse,
   MediaItem,
@@ -20,6 +21,7 @@ import { TaskDrawerModal } from './TaskDrawerModal';
 interface MediaChannelPageProps {
   mediaType: MediaType;
   browseLayout: BrowseLayout;
+  cardDensity: CardDensity;
   pageSize: PosterPageSize;
   onGoSettings: () => void;
 }
@@ -108,7 +110,7 @@ const chipCls = (active: boolean) =>
       : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)] hover:border-[var(--text-2)]'
   }`;
 
-export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettings }: MediaChannelPageProps) {
+export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSize, onGoSettings }: MediaChannelPageProps) {
   const { toast } = useToast();
   const meta = CHANNEL_META[mediaType];
   const todayWeekday = useMemo(() => getTodayWeekdayId(), []);
@@ -486,11 +488,6 @@ export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettin
     [calendar, selectedWeekday],
   );
 
-  const activeDayTitle = useMemo(() => {
-    const cnt = activeCalendarGroup?.items.length ?? 0;
-    return `${WEEKDAY_SHORT[selectedWeekday] || ''}${selectedWeekday === todayWeekday ? ' · 今日' : ''} (${cnt} 部)`;
-  }, [activeCalendarGroup, selectedWeekday, todayWeekday]);
-
   const seasonalCountDisplay = summary ? (summary.seasonal_total ?? 0) : '—';
   const activeYearOptions = chart === 'ranking' ? rankingYearOptions : discoverYearOptions;
   const activeTaskCnt = (summary?.downloading ?? 0) + (summary?.pending_organize ?? 0);
@@ -622,10 +619,10 @@ export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettin
             idx="01"
             title={isSeasonalView ? 'SEASONAL // 当季新番放送表' : 'DISCOVER // 分类发现与榜单'}
             tag={
-              committedQuery
-                ? `QUERY: ${committedQuery}`
-                : isSeasonalView
-                  ? activeDayTitle
+              isSeasonalView
+                ? undefined
+                : committedQuery
+                  ? `QUERY: ${committedQuery}`
                   : browseLayout === 'waterfall'
                     ? `LOADED ${items.length}/${totalResults || items.length}`
                     : `PAGE ${page}/${totalPages}`
@@ -639,53 +636,55 @@ export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettin
             }
           >
             <div className="flex flex-col gap-3.5">
-              {/* VoiceHub-style Inline Search + Mode Chips */}
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <div className="flex-1 basis-[240px] min-w-0 flex items-center gap-2 px-3 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)]">
-                  <span className="ef-mono text-[11px] font-bold text-[var(--accent-tag-fg)] shrink-0">
-                    SEARCH &gt;
-                  </span>
-                  <input
-                    type="text"
-                    value={query}
-                    onChange={e => setQuery(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        setCommittedQuery(query.trim());
-                        setPage(1);
-                      }
-                    }}
-                    placeholder="按片名搜索"
-                    className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-1.5 text-[13px] outline-none"
-                  />
-                  {query && (
-                    <button
-                      type="button"
-                      aria-label="清空搜索"
-                      onClick={() => {
-                        setQuery('');
-                        setCommittedQuery('');
-                        setPage(1);
+              {/* Narrowed Search Left + Mode Chips & UNOWNED Right */}
+              <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
+                <div className="flex items-center gap-2 w-full sm:w-auto min-w-0">
+                  <div className="w-full sm:w-[250px] md:w-[290px] lg:w-[320px] min-w-0 flex items-center gap-2 px-3 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)]">
+                    <span className="ef-mono text-[11px] font-bold text-[var(--accent-tag-fg)] shrink-0">
+                      SEARCH &gt;
+                    </span>
+                    <input
+                      type="text"
+                      value={query}
+                      onChange={e => setQuery(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          setCommittedQuery(query.trim());
+                          setPage(1);
+                        }
                       }}
-                      className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold px-1 cursor-pointer shrink-0"
-                    >
-                      ✕
-                    </button>
-                  )}
+                      placeholder="按片名搜索"
+                      className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-1.5 text-[13px] outline-none"
+                    />
+                    {query && (
+                      <button
+                        type="button"
+                        aria-label="清空搜索"
+                        onClick={() => {
+                          setQuery('');
+                          setCommittedQuery('');
+                          setPage(1);
+                        }}
+                        className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold px-1 cursor-pointer shrink-0"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+
+                  <Button
+                    size="sm"
+                    variant="accent"
+                    onClick={() => {
+                      setCommittedQuery(query.trim());
+                      setPage(1);
+                    }}
+                  >
+                    检索
+                  </Button>
                 </div>
 
-                <Button
-                  size="sm"
-                  variant="accent"
-                  onClick={() => {
-                    setCommittedQuery(query.trim());
-                    setPage(1);
-                  }}
-                >
-                  检索
-                </Button>
-
-                <div className="flex items-center gap-1 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {chartOptions.map(c => (
                     <button
                       key={c.value}
@@ -696,13 +695,21 @@ export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettin
                       {c.label}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    title="仅展示尚未在媒体库中的作品"
+                    onClick={() => setHideInLib(v => !v)}
+                    className={`ef-mono ${chipCls(hideInLib)}`}
+                  >
+                    UNOWNED
+                  </button>
                 </div>
               </div>
 
               {/* Filter Bar for BOTH 分类筛选 AND 排行榜 */}
               {!isSeasonalView && !committedQuery && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {mediaType === 'anime' ? (
                       <>
                         <Dropdown
@@ -829,23 +836,11 @@ export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettin
                         onChange={handleSelectSort}
                       />
                     )}
-
-                    <button
-                      type="button"
-                      onClick={() => setHideInLib(v => !v)}
-                      className={chipCls(hideInLib)}
-                    >
-                      隐藏已入库
-                    </button>
-
-                    <Button size="sm" variant="outline" onClick={resetFilters}>
-                      重置筛选
-                    </Button>
                   </div>
 
-                  <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-auto text-right">
-                    {chart === 'ranking' ? 'PERIOD // 榜单周期与分类' : 'FILTER // 分类筛选条件'}
-                  </span>
+                  <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={resetFilters}>
+                    重置筛选
+                  </Button>
                 </div>
               )}
 
@@ -897,9 +892,11 @@ export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettin
               {/* Content Area */}
               {isSeasonalView ? (() => {
                 const calItems = activeCalendarGroup
-                  ? onlyUnsubbed
-                    ? activeCalendarGroup.items.filter(it => !isItemSubscribed(it))
-                    : activeCalendarGroup.items
+                  ? activeCalendarGroup.items.filter(it => {
+                      if (onlyUnsubbed && isItemSubscribed(it)) return false;
+                      if (hideInLib && it.in_library) return false;
+                      return true;
+                    })
                   : [];
                 if (calLoading && !activeCalendarGroup) {
                   return (
@@ -918,12 +915,12 @@ export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettin
                 if (calItems.length === 0) {
                   return (
                     <div className="min-h-[220px] grid place-items-center text-[13px] text-[var(--text-3)] border border-[var(--border)] bg-[var(--surface-2)]">
-                      当日新番已全部订阅。
+                      当日新番均已满足筛选过滤条件。
                     </div>
                   );
                 }
                 return (
-                  <div className={`cm-poster-grid transition-opacity duration-150 ${calLoading ? 'opacity-55 pointer-events-none' : ''}`}>
+                  <div className={`cm-poster-grid density-${cardDensity} transition-opacity duration-150 ${calLoading ? 'opacity-55 pointer-events-none' : ''}`}>
                     {calItems.map(it => (
                       <MediaCard
                         key={`cal-${activeCalendarGroup.weekday_id}-${it.bgm_id}`}
@@ -963,7 +960,7 @@ export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettin
                       <div className="text-[13px] text-[var(--text-3)]">本页影片均已在媒体库中，可翻看下一页。</div>
                     </div>
                   ) : (
-                    <div className={`cm-poster-grid transition-opacity duration-150 ${loading ? 'opacity-55 pointer-events-none' : ''}`}>
+                    <div className={`cm-poster-grid density-${cardDensity} transition-opacity duration-150 ${loading ? 'opacity-55 pointer-events-none' : ''}`}>
                       {visibleItems.map(it => (
                         <MediaCard
                           key={`${it.source}-${it.tmdb_id || it.bgm_id}`}
@@ -1068,6 +1065,7 @@ export function MediaChannelPage({ mediaType, browseLayout, pageSize, onGoSettin
         <div className="cm-anim-view">
           <SubscriptionsPanel
             mediaType={mediaType}
+            cardDensity={cardDensity}
             refreshSignal={refreshTick}
             onChanged={() => setRefreshTick(n => n + 1)}
             onQuickSearch={handleQuickSearchFromSub}

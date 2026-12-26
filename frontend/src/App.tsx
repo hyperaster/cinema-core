@@ -1,6 +1,6 @@
 import { Component, type ReactNode, useCallback, useEffect, useState } from 'react';
 import { cinemaApi, setOnAuthRequired } from './api/client';
-import type { AuthMeResponse, BrowseLayout, PosterPageSize, SystemStatus, UserInfo } from './api/types';
+import type { AuthMeResponse, BrowseLayout, CardDensity, PosterPageSize, SystemStatus, UserInfo } from './api/types';
 import { MediaChannelPage } from './components/cinema/MediaChannelPage';
 import {
   AccountMenu,
@@ -45,18 +45,28 @@ function sanitizePageSize(v: unknown): PosterPageSize {
   return 30;
 }
 
-function loadCachedDisplayPrefs(): { browseLayout: BrowseLayout; pageSize: PosterPageSize } {
+function sanitizeCardDensity(v: unknown): CardDensity {
+  if (v === 'comfortable' || v === 'compact') return v;
+  return 'standard';
+}
+
+function loadCachedDisplayPrefs(): {
+  browseLayout: BrowseLayout;
+  cardDensity: CardDensity;
+  pageSize: PosterPageSize;
+} {
   try {
     const raw = localStorage.getItem(DISPLAY_PREFS_KEY);
     if (raw) {
-      const p = JSON.parse(raw) as { browseLayout?: string; pageSize?: number };
+      const p = JSON.parse(raw) as { browseLayout?: string; cardDensity?: string; pageSize?: number };
       return {
         browseLayout: p.browseLayout === 'waterfall' ? 'waterfall' : 'pagination',
+        cardDensity: sanitizeCardDensity(p.cardDensity),
         pageSize: sanitizePageSize(p.pageSize),
       };
     }
   } catch {}
-  return { browseLayout: 'pagination', pageSize: 30 };
+  return { browseLayout: 'pagination', cardDensity: 'standard', pageSize: 30 };
 }
 
 function CinemaHubWorkspace({
@@ -80,25 +90,30 @@ function CinemaHubWorkspace({
   const [displayPrefs, setDisplayPrefs] = useState(loadCachedDisplayPrefs);
   const [settingsDirty, setSettingsDirty] = useState(false);
 
-  const applyDisplayPrefs = useCallback((browseLayout: BrowseLayout, pageSize: PosterPageSize) => {
-    const next = {
-      browseLayout: browseLayout === 'waterfall' ? ('waterfall' as const) : ('pagination' as const),
-      pageSize: sanitizePageSize(pageSize),
-    };
-    setDisplayPrefs(next);
-    try {
-      localStorage.setItem(DISPLAY_PREFS_KEY, JSON.stringify(next));
-    } catch {}
-  }, []);
+  const applyDisplayPrefs = useCallback(
+    (browseLayout: BrowseLayout, pageSize: PosterPageSize, cardDensity: CardDensity = 'standard') => {
+      const next = {
+        browseLayout: browseLayout === 'waterfall' ? ('waterfall' as const) : ('pagination' as const),
+        cardDensity: sanitizeCardDensity(cardDensity),
+        pageSize: sanitizePageSize(pageSize),
+      };
+      setDisplayPrefs(next);
+      try {
+        localStorage.setItem(DISPLAY_PREFS_KEY, JSON.stringify(next));
+      } catch {}
+    },
+    [],
+  );
 
   const loadStatus = useCallback(async () => {
     try {
       const st = await cinemaApi.systemStatus();
       setStatus(st);
-      if (st.browse_layout || st.page_size) {
+      if (st.browse_layout || st.page_size || st.card_density) {
         applyDisplayPrefs(
           st.browse_layout === 'waterfall' ? 'waterfall' : 'pagination',
           sanitizePageSize(st.page_size),
+          sanitizeCardDensity(st.card_density),
         );
       }
     } catch {}
@@ -120,7 +135,7 @@ function CinemaHubWorkspace({
   useEffect(() => {
     const fav = document.getElementById('ef-favicon') as HTMLLinkElement | null;
     if (fav) {
-      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.4.1' : '/icons/icon-dark-256.png?v=0.4.1';
+      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.4.2' : '/icons/icon-dark-256.png?v=0.4.2';
     }
   }, [theme]);
 
@@ -166,10 +181,10 @@ function CinemaHubWorkspace({
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.4.1'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.4.2'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
-      brandIconLight="/icons/icon-light-256.png?v=0.4.1"
-      brandIconDark="/icons/icon-dark-256.png?v=0.4.1"
+      brandIconLight="/icons/icon-light-256.png?v=0.4.2"
+      brandIconDark="/icons/icon-dark-256.png?v=0.4.2"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
       onSelectTab={id => {
@@ -212,6 +227,7 @@ function CinemaHubWorkspace({
           key="movies"
           mediaType="movie"
           browseLayout={displayPrefs.browseLayout}
+          cardDensity={displayPrefs.cardDensity}
           pageSize={displayPrefs.pageSize}
           onGoSettings={() => void handleSelectTab('settings')}
         />
@@ -221,6 +237,7 @@ function CinemaHubWorkspace({
           key="series"
           mediaType="tv"
           browseLayout={displayPrefs.browseLayout}
+          cardDensity={displayPrefs.cardDensity}
           pageSize={displayPrefs.pageSize}
           onGoSettings={() => void handleSelectTab('settings')}
         />
@@ -230,6 +247,7 @@ function CinemaHubWorkspace({
           key="anime"
           mediaType="anime"
           browseLayout={displayPrefs.browseLayout}
+          cardDensity={displayPrefs.cardDensity}
           pageSize={displayPrefs.pageSize}
           onGoSettings={() => void handleSelectTab('settings')}
         />
@@ -239,7 +257,6 @@ function CinemaHubWorkspace({
         <SettingsPage
           onSaved={loadStatus}
           onDisplayChanged={applyDisplayPrefs}
-          onLogout={onLogout}
           onDirtyChange={setSettingsDirty}
         />
       )}

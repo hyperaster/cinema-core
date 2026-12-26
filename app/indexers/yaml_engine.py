@@ -2,6 +2,7 @@
 """Declarative YAML indexer engine (Cardigann-inspired) supporting HTML, JSON, and XML/RSS sites."""
 from __future__ import annotations
 
+import json
 import re
 import urllib.parse
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 import yaml
 from lxml import etree, html as lxml_html
 
-from app.core.http_client import http_request
+from app.core.http_client import HttpError, HttpResponse, http_request
 from app.indexers.base import (
     BaseIndexer,
     IndexerError,
@@ -18,6 +19,75 @@ from app.indexers.base import (
     parse_pub_timestamp,
     parse_size_bytes,
 )
+
+# Known mirror domains for sites that frequently redirect, rotate domains, or rate-limit
+_KNOWN_MIRRORS: dict[str, list[str]] = {
+    "solidtorrents.to": [
+        "https://bitsearch.eu",
+        "https://solidtorrents.eu",
+        "https://bitsearch.to",
+        "https://solidtorrents.to",
+    ],
+    "solidtorrents.eu": [
+        "https://solidtorrents.eu",
+        "https://bitsearch.eu",
+        "https://bitsearch.to",
+    ],
+    "bitsearch.to": [
+        "https://bitsearch.eu",
+        "https://solidtorrents.eu",
+        "https://bitsearch.to",
+    ],
+    "bitsearch.eu": [
+        "https://bitsearch.eu",
+        "https://solidtorrents.eu",
+        "https://bitsearch.to",
+    ],
+}
+
+_CF_MARKERS = (
+    "cf-browser-verification",
+    "just a moment",
+    "challenge-platform",
+    "attention required! | cloudflare",
+    "error code: 1015",
+    "checking your browser",
+)
+
+
+def _looks_like_html_or_cf(text: str) -> tuple[bool, bool]:
+    """Return (is_html, is_cloudflare_or_waf)."""
+    s = (text or "").lstrip()
+    low = s[:2000].lower()
+    is_cf = any(m in low for m in _CF_MARKERS)
+    is_html = s.startswith("<") and ("<html" in low or "<!doctype" in low or "<head" in low or "<body" in low)
+    return is_html, is_cf
+
+
+def _candidate_base_urls(primary: str, spec: dict[str, Any]) -> list[str]:
+    urls: list[str] = []
+    host = urllib.parse.urlsplit(primary).netloc.lower()
+    if host in _KNOWN_MIRRORS:
+        urls.extend(_KNOWN_MIRRORS[host])
+    urls.append(primary)
+    for key in ("fallback_urls", "links"):
+        extra = spec.get(key)
+        if isinstance(extra, list):
+            for u in extra:
+                su = str(u or "").strip().rstrip("/")
+                if su:
+                    urls.append(su)
+    dedup: list[str] = []
+    for u in urls:
+        clean = u.strip().rstrip("/")
+        if clean and clean not in dedup:
+            dedup.append(clean)
+    return dedup
+
+
+def _is_bitsearch_family(url: str) -> bool:
+    host = urllib.parse.urlsplit(url).netloc.lower()
+    return "solidtorrents." in host or "bitsearch." in host
 
 YAML_SPEC_GUIDE = """# CINEMA HUB 声明式站点规则语法说明
 # mode 支持 html / json / xml，选择器支持常见 CSS 语法或以 xpath: 开头的原生 XPath。
@@ -195,23 +265,15 @@ class YamlIndexer(BaseIndexer):
     def _load_spec(self) -> dict[str, Any]:
         return validate_yaml_definition(str(self.config.get("yaml_content") or ""))
 
-    def search(self, query: str, media_type: str = "", limit: int = 50) -> list[TorrentResult]:
-        spec = self._load_spec()
-        base_url = str(self.config.get("base_url") or spec.get("base_url") or "").strip().rstrip("/")
-        if not base_url:
-            links = spec.get("links")
-            if isinstance(links, list) and links:
-                base_url = str(links[0]).strip().rstrip("/")
-        if not base_url:
-            raise IndexerError("未配置站点根地址 (base_url)")
-
-        search_cfg = spec.get("search") or {}
-        mode = str(spec.get("mode") or "html").lower()
-        encoding = str(spec.get("encoding") or "")
-        q = (query or "").strip()
+    def _build_request(
+        self,
+        base_url: str,
+        search_cfg: dict[str, Any],
+        mode: str,
+        q: str,
+        cat_val: str,
+    ) -> tuple[str, str, dict[str, str] | None, bytes | None, Any, dict[str, str]]:
         q_enc = urllib.parse.quote(q)
-        cat_map = search_cfg.get("category_map") or {}
-        cat_val = str(cat_map.get(media_type, "")) if isinstance(cat_map, dict) else ""
 
         def _subst(raw: Any) -> str:
             return (
@@ -226,11 +288,19 @@ class YamlIndexer(BaseIndexer):
         method = str(search_cfg.get("method") or "GET").upper()
         raw_params = search_cfg.get("params") or search_cfg.get("inputs") or {}
         params = {k: _subst(v) for k, v in raw_params.items()} if isinstance(raw_params, dict) else {}
-        headers = search_cfg.get("headers") if isinstance(search_cfg.get("headers"), dict) else {}
+        headers = dict(search_cfg.get("headers")) if isinstance(search_cfg.get("headers"), dict) else {}
+
+        if mode == "json":
+            headers.setdefault("Accept", "application/json, text/plain, */*")
+        elif mode == "xml":
+            headers.setdefault("Accept", "application/rss+xml, application/xml, text/xml, */*")
+        else:
+            headers.setdefault("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        headers.setdefault("Referer", f"{base_url}/")
 
         data_bytes = None
         json_body = None
-        req_params = params
+        req_params: dict[str, str] | None = params
         if method == "POST":
             ctype = str(search_cfg.get("content_type") or "form").lower()
             raw_body = search_cfg.get("body")
@@ -249,55 +319,193 @@ class YamlIndexer(BaseIndexer):
             else:
                 data_bytes = urllib.parse.urlencode(params).encode("utf-8")
                 req_params = None
-                headers = dict(headers)
                 headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
 
+        return url, method, req_params, data_bytes, json_body, headers
+
+    def _parse_bitsearch_html_fallback(
+        self, base_url: str, q: str, media_type: str, limit: int
+    ) -> list[TorrentResult]:
+        """Fallback HTML scraper for SolidTorrents/Bitsearch when the JSON API returns HTML or rate-limits."""
+        if not q:
+            return []
         resp = http_request(
-            url,
-            method=method,
-            params=req_params,
-            data=data_bytes,
-            json_body=json_body,
-            headers=headers,
+            f"{base_url}/search",
+            params={"q": q},
+            headers={
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Referer": f"{base_url}/",
+            },
             proxy_url=self.proxy_url,
             timeout=self.timeout,
         )
-
-        rows_cfg = spec.get("rows") or {}
-        fields_cfg = spec.get("fields") or {}
+        text = resp.text()
+        _, is_cf = _looks_like_html_or_cf(text)
+        if is_cf or not text.strip():
+            return []
+        doc = lxml_html.fromstring(text)
         results: list[TorrentResult] = []
-
-        if mode == "json":
-            data = resp.json()
-            jpath = str(rows_cfg.get("json_path") or rows_cfg.get("selector") or "")
-            rows = _json_path_get(data, jpath) if jpath else data
-            if not isinstance(rows, list):
-                rows = []
-            for row in rows:
-                item = self._extract_json_row(row, fields_cfg, base_url, media_type)
-                if item:
-                    results.append(item)
-                if len(results) >= limit:
-                    break
-            return results
-
-        if mode == "xml":
-            parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
-            doc = etree.fromstring(resp.body, parser=parser)
-        else:
-            doc = lxml_html.fromstring(resp.text(encoding))
-
-        row_sel = str(rows_cfg.get("selector") or "").strip()
-        if not row_sel:
-            raise IndexerError("YAML 缺少 rows.selector 选择器")
-        rows = doc.xpath(_css_to_xpath(row_sel))
-        for row in rows:
-            item = self._extract_elem_row(row, fields_cfg, base_url, media_type)
-            if item:
-                results.append(item)
+        seen_hashes: set[str] = set()
+        for mag_a in doc.xpath("//a[starts-with(@href, 'magnet:')]"):
+            magnet = str(mag_a.attrib.get("href") or "").strip()
+            m_hash = re.search(r"btih:([0-9a-fA-F]{32,40})", magnet)
+            info_hash = m_hash.group(1).lower() if m_hash else ""
+            if info_hash and info_hash in seen_hashes:
+                continue
+            card = mag_a.xpath("ancestor::*[self::div or self::li or self::tr][.//a[contains(@href, '/torrents/')]][1]")
+            title = ""
+            details = ""
+            size_bytes = 0
+            seeders = 0
+            leechers = 0
+            if card:
+                c = card[0]
+                t_links = c.xpath(".//a[contains(@href, '/torrents/')]")
+                if t_links:
+                    title = "".join(t_links[0].itertext()).strip()
+                    details = self._resolve_url(base_url, str(t_links[0].attrib.get("href") or ""))
+                card_txt = " ".join(t.strip() for t in c.itertext() if t.strip())
+                size_bytes = parse_size_bytes(card_txt)
+            if not title:
+                m_dn = re.search(r"[?&]dn=([^&]+)", magnet)
+                if m_dn:
+                    title = urllib.parse.unquote_plus(m_dn.group(1)).strip()
+            if not title:
+                continue
+            if info_hash:
+                seen_hashes.add(info_hash)
+            results.append(
+                TorrentResult(
+                    title=title,
+                    download_url="",
+                    magnet_url=magnet,
+                    info_hash=info_hash,
+                    details_url=details,
+                    size_bytes=size_bytes,
+                    seeders=seeders,
+                    leechers=leechers,
+                    published_at=0,
+                    indexer_id=int(self.config.get("id") or 0),
+                    indexer_name=str(self.config.get("name") or ""),
+                    category=media_type,
+                )
+            )
             if len(results) >= limit:
                 break
         return results
+
+    def _decode_json_response(self, resp: HttpResponse) -> Any:
+        raw_text = resp.text("utf-8").strip()
+        if not raw_text:
+            raise IndexerError("站点返回空响应，可能处于维护或限流状态")
+        is_html, is_cf = _looks_like_html_or_cf(raw_text)
+        if is_cf:
+            raise IndexerError("站点触发 Cloudflare 防护或频率限制，请稍后重试")
+        if is_html:
+            raise IndexerError("站点返回 HTML 网页而非 JSON 接口数据（可能被拦截或接口已迁移）")
+        try:
+            return json.loads(raw_text)
+        except Exception as e:
+            snippet = raw_text[:80].replace("\n", " ")
+            raise IndexerError(f"站点返回非标准 JSON 内容 ({snippet or e})")
+
+    def search(self, query: str, media_type: str = "", limit: int = 50) -> list[TorrentResult]:
+        spec = self._load_spec()
+        primary_base = str(self.config.get("base_url") or spec.get("base_url") or "").strip().rstrip("/")
+        if not primary_base:
+            links = spec.get("links")
+            if isinstance(links, list) and links:
+                primary_base = str(links[0]).strip().rstrip("/")
+        if not primary_base:
+            raise IndexerError("未配置站点根地址 (base_url)")
+
+        search_cfg = spec.get("search") or {}
+        mode = str(spec.get("mode") or "html").lower()
+        encoding = str(spec.get("encoding") or "")
+        q = (query or "").strip()
+        cat_map = search_cfg.get("category_map") or {}
+        cat_val = str(cat_map.get(media_type, "")) if isinstance(cat_map, dict) else ""
+
+        rows_cfg = spec.get("rows") or {}
+        fields_cfg = spec.get("fields") or {}
+        candidates = _candidate_base_urls(primary_base, spec)
+        last_err: Exception | None = None
+
+        for base_url in candidates:
+            url, method, req_params, data_bytes, json_body, headers = self._build_request(
+                base_url, search_cfg, mode, q, cat_val
+            )
+            try:
+                resp = http_request(
+                    url,
+                    method=method,
+                    params=req_params,
+                    data=data_bytes,
+                    json_body=json_body,
+                    headers=headers,
+                    proxy_url=self.proxy_url,
+                    timeout=self.timeout,
+                )
+                if mode == "json":
+                    data = self._decode_json_response(resp)
+                    jpath = str(rows_cfg.get("json_path") or rows_cfg.get("selector") or "")
+                    rows = _json_path_get(data, jpath) if jpath else data
+                    if not isinstance(rows, list):
+                        rows = []
+                    results: list[TorrentResult] = []
+                    for row in rows:
+                        item = self._extract_json_row(row, fields_cfg, base_url, media_type)
+                        if item:
+                            results.append(item)
+                        if len(results) >= limit:
+                            break
+                    return results
+
+                text = resp.text(encoding)
+                if not text.strip():
+                    raise IndexerError("站点返回空响应")
+                _, is_cf = _looks_like_html_or_cf(text)
+                if is_cf:
+                    raise IndexerError("站点触发 Cloudflare 防护或频率限制，请稍后重试")
+
+                if mode == "xml":
+                    parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
+                    doc = etree.fromstring(resp.body, parser=parser)
+                else:
+                    doc = lxml_html.fromstring(text)
+
+                row_sel = str(rows_cfg.get("selector") or "").strip()
+                if not row_sel:
+                    raise IndexerError("YAML 缺少 rows.selector 选择器")
+                rows = doc.xpath(_css_to_xpath(row_sel))
+                results = []
+                for row in rows:
+                    item = self._extract_elem_row(row, fields_cfg, base_url, media_type)
+                    if item:
+                        results.append(item)
+                    if len(results) >= limit:
+                        break
+                return results
+            except (HttpError, IndexerError) as e:
+                last_err = e
+                continue
+            except Exception as e:
+                last_err = IndexerError(str(e))
+                continue
+
+        # HTML fallback for SolidTorrents/Bitsearch when JSON API mirrors all fail or return HTML
+        if mode == "json" and _is_bitsearch_family(primary_base) and q:
+            for base_url in candidates[:2]:
+                try:
+                    fb_items = self._parse_bitsearch_html_fallback(base_url, q, media_type, limit)
+                    if fb_items:
+                        return fb_items
+                except Exception:
+                    continue
+
+        if last_err is not None:
+            raise last_err
+        return []
 
     def _extract_field_elem(self, row: Any, rule: Any) -> str:
         if isinstance(rule, str):

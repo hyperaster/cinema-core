@@ -149,7 +149,16 @@ def make_handler(ctx: AppContext):
                         return
 
                     if path.startswith("/api/settings") or path.startswith("/api/system/"):
-                        st, obj = handle_system(method, path, body, ctx.store, ctx.discover, ctx.tasks, ctx.media_server)
+                        st, obj = handle_system(
+                            method,
+                            path,
+                            body,
+                            ctx.store,
+                            ctx.discover,
+                            ctx.tasks,
+                            ctx.media_server,
+                            is_admin=bool(user.get("is_admin")),
+                        )
                         self._send_json(st, obj)
                         return
 

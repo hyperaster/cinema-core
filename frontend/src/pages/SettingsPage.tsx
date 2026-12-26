@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cinemaApi } from '../api/client';
-import type { BrowseLayout, DownloaderType, MediaServerType, PosterPageSize, SettingsData } from '../api/types';
+import type {
+  BrowseLayout,
+  CardDensity,
+  DownloaderType,
+  MediaServerType,
+  PosterPageSize,
+  SettingsData,
+} from '../api/types';
 import {
   Button,
   Field,
@@ -11,19 +18,17 @@ import {
   Panel,
   PrefRow,
   Switch,
-  useDialog,
   useToast,
 } from '../components/endfield';
 
 interface SettingsPageProps {
   onSaved: () => void;
-  onDisplayChanged?: (browseLayout: BrowseLayout, pageSize: PosterPageSize) => void;
-  onLogout: () => Promise<void>;
+  onDisplayChanged?: (browseLayout: BrowseLayout, pageSize: PosterPageSize, cardDensity: CardDensity) => void;
   onDirtyChange: (dirty: boolean) => void;
 }
 
 type SectionKey = 'downloader' | 'proxy' | 'metadata' | 'policy' | 'organizer' | 'media_server' | 'ntfy';
-type TemplateKey = 'tpl_movie' | 'tpl_series' | 'tpl_ova';
+type TemplateKey = 'tpl_unified' | 'tpl_movie' | 'tpl_tv' | 'tpl_anime_tv' | 'tpl_ova';
 
 const DOWNLOADER_OPTIONS: Array<{ value: DownloaderType; label: string }> = [
   { value: 'qbittorrent', label: 'QBITTORRENT' },
@@ -37,6 +42,9 @@ const MEDIA_SERVER_OPTIONS: Array<{ value: MediaServerType; label: string }> = [
   { value: 'jellyfin', label: 'JELLYFIN' },
 ];
 
+const ALL_TPL_SCOPES: TemplateKey[] = ['tpl_unified', 'tpl_movie', 'tpl_tv', 'tpl_anime_tv', 'tpl_ova'];
+const EP_TPL_SCOPES: TemplateKey[] = ['tpl_unified', 'tpl_tv', 'tpl_anime_tv', 'tpl_ova'];
+
 const TEMPLATE_VARIABLES: Array<{
   token: string;
   label: string;
@@ -44,30 +52,31 @@ const TEMPLATE_VARIABLES: Array<{
   sample: string;
   scopes: TemplateKey[];
 }> = [
-  { token: '{year}', label: '发行年份', desc: '4 位发行或首播年份', sample: '2023', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{title}', label: '中文标题', desc: 'TMDB / BANGUMI 中文片名', sample: '葬送的芙莉莲', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{original_title}', label: '原始片名', desc: '作品原语言官方标题（日/英/中）', sample: '葬送のフリーレン', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{season_episode}', label: '标准季集号', desc: '合并格式 S01E12（快捷推荐）', sample: 'S01E12', scopes: ['tpl_series', 'tpl_ova'] },
-  { token: '{season:02d}', label: '两位季号', desc: '补零两位季号', sample: '01', scopes: ['tpl_series', 'tpl_ova'] },
-  { token: '{episode:02d}', label: '两位集号', desc: '补零两位集号', sample: '12', scopes: ['tpl_series', 'tpl_ova'] },
-  { token: '{season}', label: '季号数字', desc: '不补零季号整数', sample: '1', scopes: ['tpl_series', 'tpl_ova'] },
-  { token: '{episode}', label: '集号数字', desc: '不补零集号整数', sample: '12', scopes: ['tpl_series', 'tpl_ova'] },
-  { token: '{resolution}', label: '视频分辨率', desc: '自动识别清晰度标识', sample: '2160P / 1080P', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{codec}', label: '视频编码', desc: '自动识别编码格式', sample: 'HEVC / AV1 / H264', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{subgroup}', label: '字幕组 / 发布组', desc: '来源字幕组或压制组名称', sample: 'ANi / LoliHouse', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{tmdb_id}', label: 'TMDB ID', desc: 'TMDB 媒体条目数字编号', sample: '157336', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
-  { token: '{bgm_id}', label: 'BANGUMI ID', desc: 'BANGUMI 番剧条目数字编号', sample: '400602', scopes: ['tpl_movie', 'tpl_series', 'tpl_ova'] },
+  { token: '{year}', label: '发行年份', desc: '4 位发行或首播年份', sample: '2023', scopes: ALL_TPL_SCOPES },
+  { token: '{title}', label: '中文标题', desc: 'TMDB / BANGUMI 中文片名', sample: '葬送的芙莉莲', scopes: ALL_TPL_SCOPES },
+  { token: '{original_title}', label: '原始片名', desc: '作品原语言官方标题（日/英/中）', sample: '葬送のフリーレン', scopes: ALL_TPL_SCOPES },
+  { token: '{season_episode}', label: '标准季集号', desc: '剧集/动画输出 S01E12，电影自动省略', sample: 'S01E12', scopes: EP_TPL_SCOPES },
+  { token: '{season:02d}', label: '两位季号', desc: '补零两位季号', sample: '01', scopes: EP_TPL_SCOPES },
+  { token: '{episode:02d}', label: '两位集号', desc: '补零两位集号', sample: '12', scopes: EP_TPL_SCOPES },
+  { token: '{season}', label: '季号数字', desc: '不补零季号整数', sample: '1', scopes: EP_TPL_SCOPES },
+  { token: '{episode}', label: '集号数字', desc: '不补零集号整数', sample: '12', scopes: EP_TPL_SCOPES },
+  { token: '{resolution}', label: '视频分辨率', desc: '自动识别清晰度标识', sample: '2160P / 1080P', scopes: ALL_TPL_SCOPES },
+  { token: '{codec}', label: '视频编码', desc: '自动识别编码格式', sample: 'HEVC / AV1 / H264', scopes: ALL_TPL_SCOPES },
+  { token: '{subgroup}', label: '字幕组 / 发布组', desc: '来源字幕组或压制组名称', sample: 'ANi / LoliHouse', scopes: ALL_TPL_SCOPES },
+  { token: '{tmdb_id}', label: 'TMDB ID', desc: 'TMDB 媒体条目数字编号', sample: '157336', scopes: ALL_TPL_SCOPES },
+  { token: '{bgm_id}', label: 'BANGUMI ID', desc: 'BANGUMI 番剧条目数字编号', sample: '400602', scopes: ALL_TPL_SCOPES },
 ];
 
 const TEMPLATE_TITLE_MAP: Record<TemplateKey, string> = {
+  tpl_unified: '通用命名模板',
   tpl_movie: '电影命名模板',
-  tpl_series: '剧集命名模板',
-  tpl_ova: 'OVA 命名模板',
+  tpl_tv: '剧集命名模板',
+  tpl_anime_tv: '动画 TV 模板',
+  tpl_ova: '动画 OVA 模板',
 };
 
-export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChange }: SettingsPageProps) {
+export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: SettingsPageProps) {
   const { toast } = useToast();
-  const { confirm } = useDialog();
 
   const [form, setForm] = useState<SettingsData | null>(null);
   const [saved, setSaved] = useState<SettingsData | null>(null);
@@ -79,8 +88,10 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
 
   const [varPickerTarget, setVarPickerTarget] = useState<TemplateKey | null>(null);
   const tplRefs = useRef<Record<TemplateKey, HTMLInputElement | null>>({
+    tpl_unified: null,
     tpl_movie: null,
-    tpl_series: null,
+    tpl_tv: null,
+    tpl_anime_tv: null,
     tpl_ova: null,
   });
 
@@ -110,7 +121,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
       form.qb_url !== saved.qb_url ||
       form.qb_category !== saved.qb_category ||
       form.qb_username !== saved.qb_username ||
-      form.qb_password !== '' ||
+      form.qb_password !== saved.qb_password ||
       form.qb_save_root !== saved.qb_save_root ||
       form.qb_remote_root !== saved.qb_remote_root
     );
@@ -128,7 +139,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
 
   const dirtyMetadata = useMemo(() => {
     if (!form || !saved) return false;
-    return form.tmdb_api_key !== '' || form.bgm_token !== '';
+    return form.tmdb_api_key !== saved.tmdb_api_key || form.bgm_token !== saved.bgm_token;
   }, [form, saved]);
 
   const dirtyPolicy = useMemo(() => {
@@ -141,11 +152,14 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
     return (
       form.organize_keep_subtitles !== saved.organize_keep_subtitles ||
       form.organize_overwrite !== saved.organize_overwrite ||
+      form.split_naming_templates !== saved.split_naming_templates ||
       form.dir_movie !== saved.dir_movie ||
       form.dir_tv !== saved.dir_tv ||
       form.dir_anime !== saved.dir_anime ||
+      form.tpl_unified !== saved.tpl_unified ||
       form.tpl_movie !== saved.tpl_movie ||
-      form.tpl_series !== saved.tpl_series ||
+      form.tpl_tv !== saved.tpl_tv ||
+      form.tpl_anime_tv !== saved.tpl_anime_tv ||
       form.tpl_ova !== saved.tpl_ova
     );
   }, [form, saved]);
@@ -155,7 +169,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
     return (
       form.media_server_type !== saved.media_server_type ||
       form.media_server_url !== saved.media_server_url ||
-      form.media_server_api_key !== ''
+      form.media_server_api_key !== saved.media_server_api_key
     );
   }, [form, saved]);
 
@@ -163,9 +177,10 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
     if (!form || !saved) return false;
     return (
       form.ntfy_enabled !== saved.ntfy_enabled ||
-      form.ntfy_url !== saved.ntfy_url ||
+      form.ntfy_host !== saved.ntfy_host ||
+      form.ntfy_base !== saved.ntfy_base ||
       form.ntfy_topic !== saved.ntfy_topic ||
-      form.ntfy_token !== ''
+      form.ntfy_token !== saved.ntfy_token
     );
   }, [form, saved]);
 
@@ -197,20 +212,31 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
     setForm(prev => (prev ? { ...prev, [key]: val } : prev));
   };
 
-  const handleUpdateDisplay = async (next: Partial<Pick<SettingsData, 'browse_layout' | 'page_size'>>) => {
+  const handleUpdateDisplay = async (
+    next: Partial<Pick<SettingsData, 'browse_layout' | 'card_density' | 'page_size'>>,
+  ) => {
     if (!form) return;
     const nextLayout: BrowseLayout = next.browse_layout || form.browse_layout || 'pagination';
+    const nextDensity: CardDensity = next.card_density || form.card_density || 'standard';
     const nextSize: PosterPageSize = next.page_size || form.page_size || 30;
-    setForm(prev => (prev ? { ...prev, browse_layout: nextLayout, page_size: nextSize } : prev));
-    onDisplayChanged?.(nextLayout, nextSize);
+    setForm(prev =>
+      prev ? { ...prev, browse_layout: nextLayout, card_density: nextDensity, page_size: nextSize } : prev,
+    );
+    onDisplayChanged?.(nextLayout, nextSize, nextDensity);
     try {
       const res = await cinemaApi.saveSettings({
         browse_layout: nextLayout,
+        card_density: nextDensity,
         page_size: nextSize,
       });
       setSaved(prev =>
         prev
-          ? { ...prev, browse_layout: res.settings.browse_layout, page_size: res.settings.page_size }
+          ? {
+              ...prev,
+              browse_layout: res.settings.browse_layout,
+              card_density: res.settings.card_density,
+              page_size: res.settings.page_size,
+            }
           : res.settings,
       );
       onSaved();
@@ -235,25 +261,33 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
     toast(`已插入变量 ${token} 至${TEMPLATE_TITLE_MAP[key]}`);
   };
 
-  const refreshPreview = async () => {
+  const refreshPreview = async (override?: Partial<SettingsData>, silent = false) => {
     if (!form) return;
+    const src = { ...form, ...(override || {}) };
     try {
       const res = await cinemaApi.previewTemplates({
-        dir_movie: form.dir_movie,
-        dir_tv: form.dir_tv,
-        dir_anime: form.dir_anime,
-        tpl_movie: form.tpl_movie,
-        tpl_series: form.tpl_series,
-        tpl_ova: form.tpl_ova,
+        split_naming_templates: Boolean(src.split_naming_templates),
+        dir_movie: src.dir_movie,
+        dir_tv: src.dir_tv,
+        dir_anime: src.dir_anime,
+        tpl_unified: src.tpl_unified,
+        tpl_movie: src.tpl_movie,
+        tpl_tv: src.tpl_tv,
+        tpl_anime_tv: src.tpl_anime_tv,
+        tpl_ova: src.tpl_ova,
       });
       setPreviews(res.previews);
-      toast('模板预览已刷新');
+      if (!silent) toast('模板预览已刷新');
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      if (!silent) toast(e instanceof Error ? e.message : String(e));
     }
   };
 
-  const saveSection = async (section: SectionKey, payload: Partial<SettingsData>, okMsg: string) => {
+  const saveSection = async (
+    section: SectionKey,
+    payload: Partial<SettingsData> & Record<string, unknown>,
+    okMsg: string,
+  ) => {
     setSavingSection(section);
     try {
       const res = await cinemaApi.saveSettings(payload);
@@ -264,8 +298,11 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
       setForm(prev => {
         if (!prev) return nextSaved;
         const merged = { ...prev };
-        for (const k of Object.keys(payload) as Array<keyof SettingsData>) {
-          merged[k] = nextSaved[k] as never;
+        for (const k of Object.keys(payload)) {
+          if (k in nextSaved) {
+            const sk = k as keyof SettingsData;
+            merged[sk] = nextSaved[sk] as never;
+          }
         }
         merged.qb_password_set = nextSaved.qb_password_set;
         merged.tmdb_api_key_set = nextSaved.tmdb_api_key_set;
@@ -290,17 +327,25 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
   const runTest = async (kind: 'qb' | 'tmdb' | 'bgm' | 'media_server' | 'ntfy') => {
     setTesting(kind);
     try {
-      const fn =
+      const res =
         kind === 'qb'
-          ? cinemaApi.testQb
+          ? await cinemaApi.testQb()
           : kind === 'tmdb'
-            ? cinemaApi.testTmdb
+            ? await cinemaApi.testTmdb()
             : kind === 'bgm'
-              ? cinemaApi.testBgm
+              ? await cinemaApi.testBgm()
               : kind === 'media_server'
-                ? cinemaApi.testMediaServer
-                : cinemaApi.testNtfy;
-      const res = await fn();
+                ? await cinemaApi.testMediaServer()
+                : await cinemaApi.testNtfy(
+                    form
+                      ? {
+                          ntfy_host: form.ntfy_host.trim(),
+                          ntfy_base: form.ntfy_base.trim(),
+                          ntfy_topic: form.ntfy_topic.trim(),
+                          ntfy_token: form.ntfy_token.trim(),
+                        }
+                      : undefined,
+                  );
       toast(res.message);
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
@@ -309,17 +354,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
     }
   };
 
-  const handleLogoutClick = async () => {
-    const ok = await confirm({
-      title: '退出当前登录',
-      message: '确认退出管理员会话并返回登录门禁？',
-      confirmLabel: '确认退出',
-      danger: true,
-    });
-    if (ok) await onLogout();
-  };
-
-  if (!form) {
+  if (!form || !saved) {
     return (
       <section className="ef-anim-page w-full py-16 text-center ef-mono text-[12px] text-[var(--text-3)]">
         正在加载系统设置...
@@ -330,77 +365,136 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
   const dlType = form.downloader_type || 'qbittorrent';
   const dlLabel = DOWNLOADER_OPTIONS.find(d => d.value === dlType)?.label || 'QBITTORRENT';
   const msType = form.media_server_type || 'emby';
+  const densityLabel = (form.card_density || 'standard').toUpperCase();
+
+  const templateItems = form.split_naming_templates
+    ? [
+        {
+          key: 'tpl_movie' as TemplateKey,
+          title: '电影命名模板',
+          defaultTpl: '{year}-{original_title}',
+          hint: '电影与动画剧场版使用此命名模板。',
+          previewRows: [
+            previews.movie ? `电影: ${previews.movie}` : '',
+            previews.anime_movie ? `剧场版: ${previews.anime_movie}` : '',
+          ].filter(Boolean),
+        },
+        {
+          key: 'tpl_tv' as TemplateKey,
+          title: '剧集命名模板',
+          defaultTpl: '{year}-{original_title}/S{season:02d}E{episode:02d}',
+          hint: '电视剧归档重命名模板。',
+          previewRows: previews.tv ? [`剧集: ${previews.tv}`] : [],
+        },
+        {
+          key: 'tpl_anime_tv' as TemplateKey,
+          title: '动画 TV 模板',
+          defaultTpl: '{year}-{original_title}/S{season:02d}E{episode:02d}',
+          hint: '动画 TV 番剧归档重命名模板。',
+          previewRows: previews.anime_tv ? [`动画 TV: ${previews.anime_tv}`] : [],
+        },
+        {
+          key: 'tpl_ova' as TemplateKey,
+          title: '动画 OVA 模板',
+          defaultTpl: '{year}-{original_title}/S00E{episode:02d}',
+          hint: '动画 OVA / OAD / 特别篇归档重命名模板。',
+          previewRows: previews.anime_ova ? [`动画 OVA: ${previews.anime_ova}`] : [],
+        },
+      ]
+    : [
+        {
+          key: 'tpl_unified' as TemplateKey,
+          title: '通用命名模板',
+          defaultTpl: '{year}-{original_title}/{season_episode}',
+          hint: '电影自动省略季集号，剧集与动画自动补全 SxxExx。',
+          previewRows: [
+            previews.movie ? `电影: ${previews.movie}` : '',
+            previews.tv ? `剧集: ${previews.tv}` : '',
+            previews.anime_tv ? `动画 TV: ${previews.anime_tv}` : '',
+            previews.anime_ova ? `动画 OVA: ${previews.anime_ova}` : '',
+          ].filter(Boolean),
+        },
+      ];
 
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
         kicker="CHANNEL 05 // SETTINGS"
         title="SETTINGS // 系统设置"
-        desc="分板块管理下载器接入、网络代理、元数据接口、停更过滤策略、命名模板、媒体服务器与 NTFY 通知。"
-        actions={
-          <Button size="sm" variant="danger" onClick={() => void handleLogoutClick()}>
-            退出当前登录
-          </Button>
-        }
+        desc="分板块管理界面显示、下载器接入、网络代理、元数据接口、停更过滤策略、命名模板、媒体服务器与 NTFY 通知。"
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard label="DOWNLOADER // 下载器" value={dlLabel} sub={form.qb_url ? '已配置服务地址' : '尚未配置地址'} />
         <KpiCard label="MEDIA SERVER // 媒体库" value={form.media_server_url && form.media_server_api_key_set ? msType.toUpperCase() : 'UNSET'} sub="EMBY / JELLYFIN 库内核查" accentGreen />
         <KpiCard label="PROXY // 网络代理" value={form.proxy_enabled ? 'ENABLED' : 'DIRECT'} sub="外网索引与元数据路由" />
-        <KpiCard label="NOTIFY // 推送通知" value={form.ntfy_enabled ? 'ENABLED' : 'OFF'} sub="NTFY 精简卡片通知" accentGreen />
+        <KpiCard label="NOTIFY // 推送通知" value={form.ntfy_enabled ? 'ENABLED' : 'OFF'} sub="NTFY 内网优先自动回退" accentGreen />
       </div>
 
-      {/* Row 0: 01 Display Preferences (aligned with VOICE HUB, instant save) */}
-      <Panel
-        className="cm-panel"
-        idx="01"
-        title="DISPLAY // 界面显示设置"
-        tag={form.browse_layout === 'waterfall' ? 'WATERFALL' : `${form.page_size || 30} / PAGE`}
-        tagTone="ok"
-      >
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-          <PrefRow
-            title="浏览布局模式"
-            desc="选择列表的翻页或瀑布流自动追加方式。"
-            control={
-              <OptionGroup
-                value={form.browse_layout || 'pagination'}
-                onChange={v => void handleUpdateDisplay({ browse_layout: v as BrowseLayout })}
-                options={[
-                  { value: 'pagination', label: '分页模式' },
-                  { value: 'waterfall', label: '瀑布流' },
-                ]}
-              />
-            }
-          />
-          <PrefRow
-            title="每页加载数量"
-            desc="控制分页模式的单页数量或瀑布流的单次追加数量。"
-            control={
-              <OptionGroup
-                value={(form.page_size || 30) as PosterPageSize}
-                onChange={v => void handleUpdateDisplay({ page_size: v as PosterPageSize })}
-                options={[
-                  { value: 30 as const, label: '30' },
-                  { value: 50 as const, label: '50' },
-                  { value: 80 as const, label: '80' },
-                  { value: 100 as const, label: '100' },
-                ]}
-              />
-            }
-          />
-        </div>
-      </Panel>
+      {/* Tight 2-column masonry layout eliminating vertical blank voids on wide PC screens */}
+      <div className="ef-masonry-2">
+        {/* 01 Display Preferences (aligned with VOICE HUB & READER HUB, instant save) */}
+        <Panel
+          className="cm-panel"
+          idx="01"
+          title="DISPLAY // 界面显示设置"
+          tag={`${form.browse_layout === 'waterfall' ? 'WATERFALL' : `${form.page_size || 30}/PAGE`} · ${densityLabel}`}
+          tagTone="ok"
+        >
+          <div className="flex flex-col gap-3">
+            <PrefRow
+              title="浏览布局模式"
+              desc="选择列表的翻页或瀑布流自动追加方式。"
+              control={
+                <OptionGroup
+                  value={form.browse_layout || 'pagination'}
+                  onChange={v => void handleUpdateDisplay({ browse_layout: v as BrowseLayout })}
+                  options={[
+                    { value: 'pagination', label: '分页模式' },
+                    { value: 'waterfall', label: '瀑布流' },
+                  ]}
+                />
+              }
+            />
+            <PrefRow
+              title="卡片显示密度"
+              desc="调整频道与订阅列表单行展示的封面尺寸与列数。"
+              control={
+                <OptionGroup
+                  value={(form.card_density || 'standard') as CardDensity}
+                  onChange={v => void handleUpdateDisplay({ card_density: v as CardDensity })}
+                  options={[
+                    { value: 'comfortable', label: '舒适' },
+                    { value: 'standard', label: '标准' },
+                    { value: 'compact', label: '紧凑' },
+                  ]}
+                />
+              }
+            />
+            <PrefRow
+              title="每页加载数量"
+              desc="控制分页模式的单页数量或瀑布流的单次追加数量。"
+              control={
+                <OptionGroup
+                  value={(form.page_size || 30) as PosterPageSize}
+                  onChange={v => void handleUpdateDisplay({ page_size: v as PosterPageSize })}
+                  options={[
+                    { value: 30 as const, label: '30' },
+                    { value: 50 as const, label: '50' },
+                    { value: 80 as const, label: '80' },
+                    { value: 100 as const, label: '100' },
+                  ]}
+                />
+              }
+            />
+          </div>
+        </Panel>
 
-      {/* Row 1: 02 Downloader + 03 Proxy */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+        {/* 02 Downloader */}
         <Panel
           className="cm-panel"
           idx="02"
           title="DOWNLOADER // 下载终端设置"
-          tag={dirtyDownloader ? 'UNSAVED' : dlLabel}
-          tagTone={dirtyDownloader ? 'warn' : 'ok'}
           headRight={
             <Button size="sm" variant="topbar" disabled={testing === 'qb'} onClick={() => void runTest('qb')}>
               {testing === 'qb' ? '检测中...' : '▶ 测试连接'}
@@ -448,7 +542,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
                 passwordToggle
                 value={form.qb_password}
                 onChange={e => patch('qb_password', e.target.value)}
-                hint={form.qb_password_set ? '已保存凭据，留空则保持不变。' : '填写对应下载器登录凭据。'}
+                hint="已保存凭据默认圆点遮蔽，点击显示可核对。"
               />
 
               <Field
@@ -483,6 +577,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
                       qb_category: form.qb_category,
                       qb_username: form.qb_username,
                       qb_password: form.qb_password,
+                      clear_qb_password: form.qb_password === '' && Boolean(saved.qb_password),
                       qb_save_root: form.qb_save_root,
                       qb_remote_root: form.qb_remote_root,
                     },
@@ -490,17 +585,18 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
                   )
                 }
               >
-                {savingSection === 'downloader' ? '保存中...' : '保存'}
+                {savingSection === 'downloader' ? '保存中...' : 'APPLY // 保存'}
               </Button>
             </div>
           </div>
         </Panel>
 
+        {/* 03 Proxy */}
         <Panel
           className="cm-panel"
           idx="03"
           title="PROXY // 网络代理设置"
-          tag={dirtyProxy ? 'UNSAVED' : form.proxy_enabled ? 'ENABLED' : 'OFF'}
+          tag={dirtyProxy ? 'UNSAVED' : form.proxy_enabled ? 'ENABLED' : 'DIRECT'}
           tagTone={dirtyProxy ? 'warn' : form.proxy_enabled ? 'ok' : ''}
         >
           <div className="flex flex-col gap-3">
@@ -555,21 +651,17 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
                   )
                 }
               >
-                {savingSection === 'proxy' ? '保存中...' : '保存'}
+                {savingSection === 'proxy' ? '保存中...' : 'APPLY // 保存'}
               </Button>
             </div>
           </div>
         </Panel>
-      </div>
 
-      {/* Row 2: 04 Metadata + 05 Policy */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+        {/* 04 Metadata */}
         <Panel
           className="cm-panel"
           idx="04"
           title="METADATA // 元数据接口"
-          tag={dirtyMetadata ? 'UNSAVED' : 'SYNCED'}
-          tagTone={dirtyMetadata ? 'warn' : 'ok'}
           headRight={
             <div className="flex items-center gap-1.5">
               <Button size="sm" variant="topbar" disabled={testing === 'tmdb'} onClick={() => void runTest('tmdb')}>
@@ -587,7 +679,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
               passwordToggle
               value={form.tmdb_api_key}
               onChange={e => patch('tmdb_api_key', e.target.value)}
-              hint={form.tmdb_api_key_set ? '已保存密钥，留空保持不变，支持 V3 KEY 与 V4 TOKEN。' : '用于电影、剧集榜单及官方海报拉取。'}
+              hint="用于电影、剧集榜单及官方海报拉取，支持 V3 KEY 与 V4 TOKEN。"
             />
             <Field
               label="番剧访问令牌"
@@ -595,7 +687,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
               passwordToggle
               value={form.bgm_token}
               onChange={e => patch('bgm_token', e.target.value)}
-              hint={form.bgm_token_set ? '已保存令牌，留空保持不变。' : '留空亦可匿名访问公开榜单与放送表。'}
+              hint="留空亦可匿名访问公开榜单与放送表。"
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
@@ -611,23 +703,26 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
                     'metadata',
                     {
                       tmdb_api_key: form.tmdb_api_key,
+                      clear_tmdb_api_key: form.tmdb_api_key === '' && Boolean(saved.tmdb_api_key),
                       bgm_token: form.bgm_token,
+                      clear_bgm_token: form.bgm_token === '' && Boolean(saved.bgm_token),
                     },
                     '元数据配置已保存',
                   )
                 }
               >
-                {savingSection === 'metadata' ? '保存中...' : '保存'}
+                {savingSection === 'metadata' ? '保存中...' : 'APPLY // 保存'}
               </Button>
             </div>
           </div>
         </Panel>
 
+        {/* 05 Policy */}
         <Panel
           className="cm-panel"
           idx="05"
           title="POLICY // 停更过滤策略"
-          tag={dirtyPolicy ? 'UNSAVED' : 'SYNCED'}
+          tag={dirtyPolicy ? 'UNSAVED' : `STALLED ${form.stalled_days}D`}
           tagTone={dirtyPolicy ? 'warn' : 'ok'}
         >
           <div className="flex flex-col gap-3">
@@ -638,7 +733,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
               max={90}
               value={form.stalled_days}
               onChange={e => patch('stalled_days', Math.max(3, Number(e.target.value) || 14))}
-              hint="连载作品超出该天数未检出新集时标记为疑似停更。"
+              hint="连载作品超出该天数未检出新集时标记为已停更。"
             />
             <Field
               label="全局排除词"
@@ -671,28 +766,24 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
                   );
                 }}
               >
-                {savingSection === 'policy' ? '保存中...' : '保存'}
+                {savingSection === 'policy' ? '保存中...' : 'APPLY // 保存'}
               </Button>
             </div>
           </div>
         </Panel>
-      </div>
 
-      {/* Row 3: 06 Unified Library Dirs & 3 Naming Templates */}
-      <Panel
-        className="cm-panel"
-        idx="06"
-        title="TEMPLATES // 目录命名模板"
-        tag={dirtyOrganizer ? 'UNSAVED' : 'SYNCED'}
-        tagTone={dirtyOrganizer ? 'warn' : 'ok'}
-        headRight={
-          <Button size="sm" variant="topbar" onClick={() => void refreshPreview()}>
-            ↻ 预览模板输出
-          </Button>
-        }
-      >
-        <div className="flex flex-col gap-3.5">
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        {/* 06 Library Dirs & Naming Templates */}
+        <Panel
+          className="cm-panel"
+          idx="06"
+          title="TEMPLATES // 目录命名模板"
+          headRight={
+            <Button size="sm" variant="topbar" onClick={() => void refreshPreview()}>
+              ↻ 预览输出
+            </Button>
+          }
+        >
+          <div className="flex flex-col gap-3">
             <PrefRow
               title="同步迁移字幕"
               desc="自动匹配并重命名同集外挂字幕文件一并迁移。"
@@ -703,148 +794,135 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
               desc="目标路径已存在同名文件时执行覆盖替换，关闭则跳过。"
               control={<Switch checked={form.organize_overwrite} onCheckedChange={v => patch('organize_overwrite', v)} />}
             />
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 pt-2 border-t border-[var(--border)]">
-            <Field
-              label="电影归档目录"
-              value={form.dir_movie}
-              onChange={e => patch('dir_movie', e.target.value)}
-              className="ef-mono text-[12.5px]"
-              hint="电影与动画剧场版迁移根目录。"
-            />
-            <Field
-              label="剧集归档目录"
-              value={form.dir_tv}
-              onChange={e => patch('dir_tv', e.target.value)}
-              className="ef-mono text-[12.5px]"
-              hint="电视剧迁移根目录。"
-            />
-            <Field
-              label="动画归档目录"
-              value={form.dir_anime}
-              onChange={e => patch('dir_anime', e.target.value)}
-              className="ef-mono text-[12.5px]"
-              hint="动画与 OVA 迁移根目录。"
-            />
-          </div>
-
-          <div className="flex flex-col gap-3.5 pt-2 border-t border-[var(--border)]">
-            {(
-              [
-                {
-                  key: 'tpl_movie' as TemplateKey,
-                  title: '电影命名模板',
-                  defaultTpl: '{year}-{original_title}',
-                  hint: '电影与动画剧场版共用此命名模板。',
-                  previewRows: [
-                    previews.movie ? `电影: ${previews.movie}` : '',
-                    previews.anime_movie ? `剧场版: ${previews.anime_movie}` : '',
-                  ].filter(Boolean),
-                },
-                {
-                  key: 'tpl_series' as TemplateKey,
-                  title: '剧集命名模板',
-                  defaultTpl: '{year}-{original_title}/S{season:02d}E{episode:02d}',
-                  hint: '电视剧与动画 TV 番剧共用此命名模板。',
-                  previewRows: [
-                    previews.tv ? `剧集: ${previews.tv}` : '',
-                    previews.anime_tv ? `动画 TV: ${previews.anime_tv}` : '',
-                  ].filter(Boolean),
-                },
-                {
-                  key: 'tpl_ova' as TemplateKey,
-                  title: 'OVA 命名模板',
-                  defaultTpl: '{year}-{original_title}/S00E{episode:02d}',
-                  hint: '单独控制动画 OVA / OAD / 特别篇输出命名规则。',
-                  previewRows: previews.anime_ova ? [`动画 OVA: ${previews.anime_ova}`] : [],
-                },
-              ]
-            ).map(item => (
-              <div key={item.key} className="flex flex-col gap-1.5">
-                <span className="text-[12.5px] font-bold text-[var(--text)]">{item.title}</span>
-                <div className="flex items-stretch gap-2">
-                  <input
-                    ref={el => {
-                      tplRefs.current[item.key] = el;
-                    }}
-                    type="text"
-                    value={String(form[item.key] || '')}
-                    onChange={e => patch(item.key, e.target.value as never)}
-                    className="ef-mono flex-1 min-w-0 px-3 py-2 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[12.5px] outline-none focus:border-[var(--accent-ui)]"
-                  />
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setVarPickerTarget(item.key)}
-                    className="shrink-0"
-                  >
-                    选择变量
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={String(form[item.key] || '').trim() === item.defaultTpl}
-                    onClick={() => {
-                      patch(item.key, item.defaultTpl as never);
-                      toast(`${item.title}已恢复默认`);
-                    }}
-                    className="shrink-0"
-                  >
-                    恢复默认
-                  </Button>
-                </div>
-                <div className="text-[11.5px] text-[var(--text-3)]">{item.hint}</div>
-                {item.previewRows.length > 0 && (
-                  <div className="ef-mono text-[11px] text-[var(--ok)] px-2.5 py-1.5 bg-[var(--surface-2)] border border-[var(--border)] flex flex-col gap-0.5 break-all">
-                    {item.previewRows.map(r => (
-                      <div key={r}>{r}</div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-            <span className={`ef-mono text-[11px] font-bold ${dirtyOrganizer ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-              {dirtyOrganizer ? '存在未保存的入库目录与命名模板改动。' : '入库目录与命名模板已同步。'}
-            </span>
-            <Button
-              size="sm"
-              variant="accent"
-              disabled={savingSection === 'organizer' || !dirtyOrganizer}
-              onClick={() =>
-                void saveSection(
-                  'organizer',
-                  {
-                    organize_keep_subtitles: form.organize_keep_subtitles,
-                    organize_overwrite: form.organize_overwrite,
-                    dir_movie: form.dir_movie,
-                    dir_tv: form.dir_tv,
-                    dir_anime: form.dir_anime,
-                    tpl_movie: form.tpl_movie,
-                    tpl_series: form.tpl_series,
-                    tpl_ova: form.tpl_ova,
-                  },
-                  '入库目录与命名模板已保存',
-                )
+            <PrefRow
+              title="独立影视模板"
+              desc={
+                <>
+                  <div>开启：分别定制电影、剧集、动画 TV 与动画 OVA 命名规则。</div>
+                  <div>关闭：收敛为单条通用命名模板统一应用于所有入库作品。</div>
+                </>
               }
-            >
-              {savingSection === 'organizer' ? '保存中...' : '保存'}
-            </Button>
-          </div>
-        </div>
-      </Panel>
+              control={
+                <Switch
+                  checked={Boolean(form.split_naming_templates)}
+                  onCheckedChange={v => {
+                    patch('split_naming_templates', v);
+                    void refreshPreview({ split_naming_templates: v }, true);
+                  }}
+                />
+              }
+            />
 
-      {/* Row 4: 07 Media Server (Emby/Jellyfin) + 08 NTFY Push */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+            <div className="grid grid-cols-1 gap-2.5 pt-2 border-t border-[var(--border)]">
+              <Field
+                label="电影归档目录"
+                value={form.dir_movie}
+                onChange={e => patch('dir_movie', e.target.value)}
+                className="ef-mono text-[12.5px]"
+                hint="电影与动画剧场版迁移根目录。"
+              />
+              <Field
+                label="剧集归档目录"
+                value={form.dir_tv}
+                onChange={e => patch('dir_tv', e.target.value)}
+                className="ef-mono text-[12.5px]"
+                hint="电视剧迁移根目录。"
+              />
+              <Field
+                label="动画归档目录"
+                value={form.dir_anime}
+                onChange={e => patch('dir_anime', e.target.value)}
+                className="ef-mono text-[12.5px]"
+                hint="动画 TV 与 OVA 迁移根目录。"
+              />
+            </div>
+
+            <div className="flex flex-col gap-3 pt-2 border-t border-[var(--border)]">
+              {templateItems.map(item => (
+                <div key={item.key} className="flex flex-col gap-1.5">
+                  <span className="text-[12.5px] font-bold text-[var(--text)]">{item.title}</span>
+                  <div className="flex items-stretch gap-1.5">
+                    <input
+                      ref={el => {
+                        tplRefs.current[item.key] = el;
+                      }}
+                      type="text"
+                      value={String(form[item.key] || '')}
+                      onChange={e => patch(item.key, e.target.value as never)}
+                      className="ef-mono flex-1 min-w-0 px-2.5 py-2 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[12px] outline-none focus:border-[var(--accent-ui)]"
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setVarPickerTarget(item.key)}
+                      className="shrink-0"
+                    >
+                      变量
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={String(form[item.key] || '').trim() === item.defaultTpl}
+                      onClick={() => {
+                        patch(item.key, item.defaultTpl as never);
+                        toast(`${item.title}已恢复默认`);
+                      }}
+                      className="shrink-0"
+                    >
+                      默认
+                    </Button>
+                  </div>
+                  <div className="text-[11.5px] text-[var(--text-3)]">{item.hint}</div>
+                  {item.previewRows.length > 0 && (
+                    <div className="ef-mono text-[11px] text-[var(--ok)] px-2.5 py-1.5 bg-[var(--surface-2)] border border-[var(--border)] flex flex-col gap-0.5 break-all">
+                      {item.previewRows.map(r => (
+                        <div key={r}>{r}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
+              <span className={`ef-mono text-[11px] font-bold ${dirtyOrganizer ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
+                {dirtyOrganizer ? '存在未保存的目录与命名模板改动。' : '目录与命名模板已同步。'}
+              </span>
+              <Button
+                size="sm"
+                variant="accent"
+                disabled={savingSection === 'organizer' || !dirtyOrganizer}
+                onClick={() =>
+                  void saveSection(
+                    'organizer',
+                    {
+                      organize_keep_subtitles: form.organize_keep_subtitles,
+                      organize_overwrite: form.organize_overwrite,
+                      split_naming_templates: form.split_naming_templates,
+                      dir_movie: form.dir_movie,
+                      dir_tv: form.dir_tv,
+                      dir_anime: form.dir_anime,
+                      tpl_unified: form.tpl_unified,
+                      tpl_movie: form.tpl_movie,
+                      tpl_tv: form.tpl_tv,
+                      tpl_anime_tv: form.tpl_anime_tv,
+                      tpl_ova: form.tpl_ova,
+                    },
+                    '入库目录与命名模板已保存',
+                  )
+                }
+              >
+                {savingSection === 'organizer' ? '保存中...' : 'APPLY // 保存'}
+              </Button>
+            </div>
+          </div>
+        </Panel>
+
+        {/* 07 Media Server (Emby/Jellyfin) */}
         <Panel
           className="cm-panel"
           idx="07"
           title="MEDIA // 媒体库接口"
-          tag={dirtyMediaServer ? 'UNSAVED' : form.media_server_url ? msType.toUpperCase() : 'UNSET'}
-          tagTone={dirtyMediaServer ? 'warn' : form.media_server_url ? 'ok' : ''}
           headRight={
             <Button size="sm" variant="topbar" disabled={testing === 'media_server'} onClick={() => void runTest('media_server')}>
               {testing === 'media_server' ? '检测中...' : '▶ 测试连接'}
@@ -872,7 +950,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
               passwordToggle
               value={form.media_server_api_key}
               onChange={e => patch('media_server_api_key', e.target.value)}
-              hint={form.media_server_api_key_set ? '已保存密钥，留空保持不变。' : '于媒体服务器后台 API 密钥页面生成。'}
+              hint="于媒体服务器后台 API 密钥页面生成。"
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
@@ -890,17 +968,20 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
                       media_server_type: form.media_server_type,
                       media_server_url: form.media_server_url,
                       media_server_api_key: form.media_server_api_key,
+                      clear_media_server_api_key:
+                        form.media_server_api_key === '' && Boolean(saved.media_server_api_key),
                     },
                     '媒体库接口配置已保存',
                   )
                 }
               >
-                {savingSection === 'media_server' ? '保存中...' : '保存'}
+                {savingSection === 'media_server' ? '保存中...' : 'APPLY // 保存'}
               </Button>
             </div>
           </div>
         </Panel>
 
+        {/* 08 NTFY Push (aligned base fields + host->base fallback) */}
         <Panel
           className="cm-panel"
           idx="08"
@@ -921,10 +1002,17 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field
-                label="推送服务地址"
-                value={form.ntfy_url}
-                onChange={e => patch('ntfy_url', e.target.value)}
-                hint="自建或公共 NTFY 服务端根地址。"
+                label="内网直连地址"
+                value={form.ntfy_host}
+                onChange={e => patch('ntfy_host', e.target.value)}
+                hint="同网络环境下优先使用的推送服务地址。"
+              />
+              <Field
+                label="公网备用地址"
+                optional
+                value={form.ntfy_base}
+                onChange={e => patch('ntfy_base', e.target.value)}
+                hint="内网不可达时自动回退的外部推送地址。"
               />
               <Field
                 label="推送目标话题"
@@ -932,19 +1020,19 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
                 onChange={e => patch('ntfy_topic', e.target.value)}
                 hint="不含空格的订阅主题名称。"
               />
+              <Field
+                label="访问鉴权令牌"
+                optional
+                passwordToggle
+                value={form.ntfy_token}
+                onChange={e => patch('ntfy_token', e.target.value)}
+                hint="服务端启用访问控制时填写。"
+              />
             </div>
-            <Field
-              label="访问鉴权令牌"
-              optional
-              passwordToggle
-              value={form.ntfy_token}
-              onChange={e => patch('ntfy_token', e.target.value)}
-              hint={form.ntfy_token_set ? '已保存令牌，留空保持不变。' : '服务端启用访问控制时填写。'}
-            />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
               <span className={`ef-mono text-[11px] font-bold ${dirtyNtfy ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-                {dirtyNtfy ? '存在未保存的通知推送配置改动。' : '通知推送配置已同步。'}
+                {dirtyNtfy ? '存在未保存的通知推送改动。' : '通知推送配置已同步。'}
               </span>
               <div className="flex items-center gap-2">
                 <Button size="sm" variant="outline" disabled={testing === 'ntfy'} onClick={() => void runTest('ntfy')}>
@@ -959,15 +1047,17 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
                       'ntfy',
                       {
                         ntfy_enabled: form.ntfy_enabled,
-                        ntfy_url: form.ntfy_url,
-                        ntfy_topic: form.ntfy_topic,
-                        ntfy_token: form.ntfy_token,
+                        ntfy_host: form.ntfy_host.trim(),
+                        ntfy_base: form.ntfy_base.trim(),
+                        ntfy_topic: form.ntfy_topic.trim(),
+                        ntfy_token: form.ntfy_token.trim(),
+                        clear_ntfy_token: form.ntfy_token.trim() === '' && Boolean(saved.ntfy_token),
                       },
                       'NTFY 通知推送配置已保存',
                     )
                   }
                 >
-                  {savingSection === 'ntfy' ? '保存中...' : '保存'}
+                  {savingSection === 'ntfy' ? '保存中...' : 'APPLY // 保存'}
                 </Button>
               </div>
             </div>

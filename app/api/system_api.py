@@ -6,7 +6,7 @@ from typing import Any
 
 from app import APP_NAME, APP_VERSION
 from app.config import DEFAULT_SETTINGS, sanitize_settings_for_client
-from app.core.notify import send_ntfy
+from app.core.notify import resolve_ntfy_endpoints, send_ntfy
 from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient
 from app.organizer.templates import build_template_previews, render_target_path
@@ -22,18 +22,20 @@ def handle_system(
     discover: DiscoverService,
     tasks: TaskService,
     media_server: MediaServerClient | None = None,
+    *,
+    is_admin: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     if method == "GET" and path == "/api/settings":
         st = store.get_settings()
         return 200, {
-            "settings": sanitize_settings_for_client(st),
+            "settings": sanitize_settings_for_client(st, include_secrets=is_admin),
             "previews": build_template_previews(st),
         }
 
     if method == "PUT" and path == "/api/settings":
         updated = store.update_settings(body)
         return 200, {
-            "settings": sanitize_settings_for_client(updated),
+            "settings": sanitize_settings_for_client(updated, include_secrets=is_admin),
             "previews": build_template_previews(updated),
         }
 
@@ -77,7 +79,12 @@ def handle_system(
 
     if method == "POST" and path == "/api/settings/test-ntfy":
         st = store.get_settings()
-        ok, msg = send_ntfy(st, "测试通知", "CINEMA HUB 通知通道工作正常。")
+        # Allow testing with unsaved NTFY form values if supplied in request body
+        if isinstance(body, dict):
+            for k in ("ntfy_host", "ntfy_base", "ntfy_url", "ntfy_topic", "ntfy_token"):
+                if k in body and body[k] is not None:
+                    st[k] = str(body[k])
+        ok, msg = send_ntfy(st, "测试通知", "CINEMA HUB 通知通道工作正常。", force=True)
         return (200 if ok else 400), {"ok": ok, "message": msg}
 
     if method == "GET" and path == "/api/system/status":
@@ -85,6 +92,7 @@ def handle_system(
         indexers = store.list_indexers()
         enabled_idx = [i for i in indexers if i["enabled"]]
         dl_health = tasks.get_downloader_health()
+        ntfy_ready = bool(st.get("ntfy_enabled") and resolve_ntfy_endpoints(st) and str(st.get("ntfy_topic") or "").strip())
         return 200, {
             "app": APP_NAME,
             "version": APP_VERSION,
@@ -94,13 +102,17 @@ def handle_system(
             "downloader_checked_at": dl_health["checked_at"],
             "tmdb_configured": bool(str(st.get("tmdb_api_key") or "").strip()),
             "proxy_enabled": bool(st.get("proxy_enabled") and str(st.get("proxy_url") or "").strip()),
-            "ntfy_enabled": bool(st.get("ntfy_enabled") and str(st.get("ntfy_url") or "").strip()),
+            "ntfy_enabled": ntfy_ready,
             "browse_layout": str(st.get("browse_layout") or "pagination"),
+            "card_density": str(st.get("card_density") or "standard"),
             "page_size": int(st.get("page_size") or 30),
             "indexers_total": len(indexers),
             "indexers_enabled": len(enabled_idx),
             "default_templates": {
+                "tpl_unified": DEFAULT_SETTINGS["tpl_unified"],
                 "tpl_movie": DEFAULT_SETTINGS["tpl_movie"],
+                "tpl_tv": DEFAULT_SETTINGS["tpl_tv"],
+                "tpl_anime_tv": DEFAULT_SETTINGS["tpl_anime_tv"],
                 "tpl_series": DEFAULT_SETTINGS["tpl_series"],
                 "tpl_ova": DEFAULT_SETTINGS["tpl_ova"],
             },

@@ -4,6 +4,7 @@ export type IndexerAdapter = 'rss' | 'torznab' | 'yaml';
 export type DownloaderType = 'qbittorrent' | 'transmission' | 'aria2' | 'deluge';
 export type MediaServerType = 'emby' | 'jellyfin';
 export type BrowseLayout = 'pagination' | 'waterfall';
+export type CardDensity = 'comfortable' | 'standard' | 'compact';
 export type PosterPageSize = 30 | 50 | 80 | 100;
 
 export interface UserInfo {
@@ -242,6 +243,7 @@ export interface OrganizeLog {
 
 export interface SettingsData {
   browse_layout: BrowseLayout;
+  card_density: CardDensity;
   page_size: PosterPageSize;
   proxy_enabled: boolean;
   proxy_url: string;
@@ -267,7 +269,11 @@ export interface SettingsData {
   dir_movie: string;
   dir_tv: string;
   dir_anime: string;
+  split_naming_templates: boolean;
+  tpl_unified: string;
   tpl_movie: string;
+  tpl_tv: string;
+  tpl_anime_tv: string;
   tpl_series: string;
   tpl_ova: string;
   sub_poll_minutes: number;
@@ -278,6 +284,8 @@ export interface SettingsData {
   media_server_api_key: string;
   media_server_api_key_set?: boolean;
   ntfy_enabled: boolean;
+  ntfy_host: string;
+  ntfy_base: string;
   ntfy_url: string;
   ntfy_topic: string;
   ntfy_token: string;
@@ -295,11 +303,15 @@ export interface SystemStatus {
   proxy_enabled: boolean;
   ntfy_enabled: boolean;
   browse_layout?: BrowseLayout;
+  card_density?: CardDensity;
   page_size?: PosterPageSize;
   indexers_total: number;
   indexers_enabled: number;
   default_templates?: {
+    tpl_unified: string;
     tpl_movie: string;
+    tpl_tv: string;
+    tpl_anime_tv: string;
     tpl_series: string;
     tpl_ova: string;
   };

@@ -281,6 +281,9 @@ class DataStore:
     def _sanitize_display_setting(key: str, val: Any) -> Any:
         if key == "browse_layout":
             return "waterfall" if str(val or "").strip().lower() == "waterfall" else "pagination"
+        if key == "card_density":
+            v = str(val or "").strip().lower()
+            return v if v in ("comfortable", "standard", "compact") else "standard"
         if key == "page_size":
             try:
                 n = int(val)
@@ -299,26 +302,51 @@ class DataStore:
 
     def get_settings(self) -> dict[str, Any]:
         out = dict(DEFAULT_SETTINGS)
+        stored_keys: set[str] = set()
         with self._conn() as con:
             for row in con.execute("SELECT key, value_json FROM settings"):
                 try:
                     k = str(row["key"])
+                    stored_keys.add(k)
                     out[k] = self._sanitize_display_setting(k, json.loads(row["value_json"]))
                 except Exception:
                     pass
         out["browse_layout"] = self._sanitize_display_setting("browse_layout", out.get("browse_layout"))
+        out["card_density"] = self._sanitize_display_setting("card_density", out.get("card_density"))
         out["page_size"] = self._sanitize_display_setting("page_size", out.get("page_size"))
+        # Seamless migration from legacy ntfy_url -> ntfy_host
+        if not str(out.get("ntfy_host") or "").strip() and not str(out.get("ntfy_base") or "").strip():
+            legacy_ntfy = str(out.get("ntfy_url") or "").strip()
+            if legacy_ntfy:
+                out["ntfy_host"] = legacy_ntfy
+        # Seamless migration from legacy tpl_series -> tpl_tv & tpl_anime_tv
+        legacy_series = str(out.get("tpl_series") or "").strip()
+        if legacy_series:
+            if "tpl_tv" not in stored_keys:
+                out["tpl_tv"] = legacy_series
+            if "tpl_anime_tv" not in stored_keys:
+                out["tpl_anime_tv"] = legacy_series
         return out
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         current = self.get_settings()
         now = _now()
+        effective_patch = dict(patch)
+        # Keep legacy ntfy_url in sync when ntfy_host / ntfy_base are updated
+        if "ntfy_host" in effective_patch or "ntfy_base" in effective_patch:
+            nh = str(effective_patch.get("ntfy_host", current.get("ntfy_host") or "")).strip()
+            nb = str(effective_patch.get("ntfy_base", current.get("ntfy_base") or "")).strip()
+            effective_patch["ntfy_url"] = nh or nb
+        # Keep legacy tpl_series aligned if tpl_tv is updated without explicit tpl_series
+        if "tpl_tv" in effective_patch and "tpl_series" not in effective_patch:
+            effective_patch["tpl_series"] = effective_patch["tpl_tv"]
+
         with self._conn() as con:
-            for key, val in patch.items():
+            for key, val in effective_patch.items():
                 if key not in DEFAULT_SETTINGS:
                     continue
                 # Preserve existing secret when client sends empty string unless explicitly cleared via clear_<key>
-                if key in SECRET_SETTING_KEYS and val == "" and not patch.get(f"clear_{key}"):
+                if key in SECRET_SETTING_KEYS and val == "" and not effective_patch.get(f"clear_{key}"):
                     continue
                 val = self._sanitize_display_setting(key, val)
                 current[key] = val
@@ -328,7 +356,7 @@ class DataStore:
                     (key, json.dumps(val, ensure_ascii=False), now),
                 )
             for key in SECRET_SETTING_KEYS:
-                if patch.get(f"clear_{key}"):
+                if effective_patch.get(f"clear_{key}"):
                     current[key] = ""
                     con.execute(
                         "INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?) "

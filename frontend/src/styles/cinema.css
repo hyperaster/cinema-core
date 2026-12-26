@@ -5,7 +5,7 @@ html {
   scrollbar-gutter: stable;
 }
 
-/* Adaptive full-width poster grid tuned for both wide desktop and half-screen windows */
+/* Adaptive full-width poster grid with card display density aligned to VOICE HUB & READER HUB */
 .cm-poster-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
@@ -13,17 +13,47 @@ html {
   min-width: 0;
 }
 
+.cm-poster-grid.density-comfortable {
+  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+  gap: 16px;
+}
+
+.cm-poster-grid.density-standard {
+  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  gap: 12px;
+}
+
+.cm-poster-grid.density-compact {
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: 10px;
+}
+
 @media (max-width: 767px) {
-  .cm-poster-grid {
+  .cm-poster-grid,
+  .cm-poster-grid.density-standard {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
+  }
+  .cm-poster-grid.density-comfortable {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .cm-poster-grid.density-compact {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
   }
 }
 
 @media (max-width: 520px) {
-  .cm-poster-grid {
+  .cm-poster-grid,
+  .cm-poster-grid.density-standard,
+  .cm-poster-grid.density-comfortable {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
+  }
+  .cm-poster-grid.density-compact {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
   }
 }
 

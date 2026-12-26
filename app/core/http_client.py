@@ -93,8 +93,10 @@ def build_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
 
 
 def _decode_body(raw: bytes, headers: dict[str, str]) -> bytes:
+    if not raw:
+        return raw
     enc = headers.get("content-encoding", "").lower()
-    if enc == "gzip":
+    if enc == "gzip" or (not enc and raw[:2] == b"\x1f\x8b"):
         try:
             return gzip.decompress(raw)
         except Exception:
@@ -132,6 +134,8 @@ def http_request(
 
     req_headers: dict[str, str] = {
         "User-Agent": DEFAULT_UA,
+        "Accept": "*/*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
         "Accept-Encoding": "gzip, deflate",
     }
     if headers:
@@ -168,6 +172,11 @@ def http_request(
                 status = int(resp.status)
                 resp_headers = {k.lower(): v for k, v in resp.headers.items()}
                 raw = _decode_body(resp.data, resp_headers)
+                if status == 429:
+                    raise HttpError("HTTP 429 触发站点频率限制，请稍后重试", status=429)
+                if 300 <= status < 400:
+                    loc = resp_headers.get("location", "")
+                    raise HttpError(f"HTTP {status} 重定向未完成" + (f" ({loc[:100]})" if loc else ""), status=status)
                 if status >= 400:
                     snippet = raw[:300].decode("utf-8", errors="replace").strip()
                     if status in (502, 503, 504) and attempt + 1 < max_attempts:
@@ -209,11 +218,14 @@ def http_request(
                 url=resp.geturl(),
             )
     except urllib.error.HTTPError as e:
+        err_headers = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
         err_body = b""
         try:
-            err_body = e.read()[:300]
+            err_body = _decode_body(e.read(), err_headers)[:300]
         except Exception:
             pass
+        if int(e.code) == 429:
+            raise HttpError("HTTP 429 触发站点频率限制，请稍后重试", status=429)
         snippet = err_body.decode("utf-8", errors="replace").strip()
         raise HttpError(f"HTTP {e.code}: {e.reason}" + (f" ({snippet[:120]})" if snippet else ""), status=int(e.code))
     except urllib.error.URLError as e:

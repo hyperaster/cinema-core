@@ -109,20 +109,34 @@ class BaseIndexer(ABC):
     def search(self, query: str, media_type: str = "", limit: int = 50) -> list[TorrentResult]:
         raise NotImplementedError
 
+    def _prefers_query_probe(self) -> bool:
+        """Return True when the indexer expects a search query (e.g. {query} template), avoiding HTTP 400 / rate-limit burn."""
+        atype = str(self.config.get("adapter_type") or "").lower()
+        if atype == "yaml":
+            yml = str(self.config.get("yaml_content") or "")
+            return "{query}" in yml or "{query_encoded}" in yml
+        if atype == "rss":
+            rss = str(self.config.get("rss_url") or "")
+            return "{query}" in rss or "{query_encoded}" in rss
+        return atype == "torznab"
+
     def test(self) -> dict[str, Any]:
         cats = self.config.get("categories") or []
-        probe_q = "frieren" if ("anime" in cats and "movie" not in cats and "tv" not in cats) else "1080p"
+        probe_q = "frieren" if ("anime" in cats and "movie" not in cats and "tv" not in cats) else "matrix"
+        probe_order = [probe_q, ""] if self._prefers_query_probe() else ["", probe_q]
         items: list[TorrentResult] = []
-        first_err: Exception | None = None
-        try:
-            items = self.search("", media_type="", limit=10)
-        except Exception as e:
-            first_err = e
-        if not items:
+        last_err: Exception | None = None
+        for idx, q in enumerate(probe_order):
             try:
-                items = self.search(probe_q, media_type="", limit=10)
+                items = self.search(q, media_type="", limit=10)
+                if items:
+                    return {"ok": True, "sample_count": len(items), "message": f"连通正常，返回 {len(items)} 条样本"}
+                last_err = None
             except Exception as e:
-                if first_err is not None:
-                    raise e
-                raise
+                last_err = e
+                # If the primary non-empty query failed with rate-limit or network error, don't double-hit with empty query
+                if idx == 0 and q and ("429" in str(e) or "超时" in str(e)):
+                    raise
+        if last_err is not None:
+            raise last_err
         return {"ok": True, "sample_count": len(items), "message": f"连通正常，返回 {len(items)} 条样本"}

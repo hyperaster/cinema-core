@@ -96,7 +96,7 @@ export const cinemaApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  previewTemplates: (payload: Record<string, string>) =>
+  previewTemplates: (payload: Record<string, unknown>) =>
     request<{ previews: Record<string, string> }>('/api/settings/preview-templates', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -111,7 +111,11 @@ export const cinemaApi = {
   testBgm: () => request<{ ok: boolean; message: string }>('/api/settings/test-bgm', { method: 'POST' }),
   testMediaServer: () =>
     request<{ ok: boolean; message: string }>('/api/settings/test-media-server', { method: 'POST' }),
-  testNtfy: () => request<{ ok: boolean; message: string }>('/api/settings/test-ntfy', { method: 'POST' }),
+  testNtfy: (payload?: Record<string, unknown>) =>
+    request<{ ok: boolean; message: string }>('/api/settings/test-ntfy', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
 
   // Indexers
   listIndexers: () => request<{ items: IndexerItem[] }>('/api/indexers'),
