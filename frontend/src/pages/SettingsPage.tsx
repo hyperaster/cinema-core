@@ -840,13 +840,13 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               }
             />
 
-            <div className="grid grid-cols-1 gap-2.5 pt-2 border-t border-[var(--border)]">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[var(--border)]">
               <Field
                 label="电影归档目录"
                 value={form.dir_movie}
                 onChange={e => patch('dir_movie', e.target.value)}
                 className="ef-mono text-[12.5px]"
-                hint="电影与动画剧场版迁移根目录。"
+                hint="电影与剧场版根目录。"
               />
               <Field
                 label="剧集归档目录"
@@ -860,7 +860,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                 value={form.dir_anime}
                 onChange={e => patch('dir_anime', e.target.value)}
                 className="ef-mono text-[12.5px]"
-                hint="动画 TV 与 OVA 迁移根目录。"
+                hint="动画 TV 与 OVA 目录。"
               />
             </div>
 
@@ -868,7 +868,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               {templateItems.map(item => (
                 <div key={item.key} className="flex flex-col gap-1.5">
                   <span className="text-[12.5px] font-bold text-[var(--text)]">{item.title}</span>
-                  <div className="flex items-stretch gap-1.5">
+                  <div className="flex items-center gap-1.5">
                     <input
                       ref={el => {
                         tplRefs.current[item.key] = el;
@@ -876,25 +876,25 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                       type="text"
                       value={String(form[item.key] || '')}
                       onChange={e => patch(item.key, e.target.value as never)}
-                      className="ef-mono flex-1 min-w-0 px-2.5 py-2 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[12px] outline-none focus:border-[var(--accent-ui)]"
+                      className="ef-mono flex-1 min-w-0 h-[36px] px-2.5 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[12px] outline-none focus:border-[var(--accent-ui)]"
                     />
                     <Button
-                      size="sm"
+                      size="md"
                       variant="outline"
                       onClick={() => setVarPickerTarget(item.key)}
-                      className="shrink-0"
+                      className="shrink-0 !px-3 text-[12px]"
                     >
                       变量
                     </Button>
                     <Button
-                      size="sm"
+                      size="md"
                       variant="outline"
                       disabled={String(form[item.key] || '').trim() === item.defaultTpl}
                       onClick={() => {
                         patch(item.key, item.defaultTpl as never);
                         toast(`${item.title}已恢复默认`);
                       }}
-                      className="shrink-0"
+                      className="shrink-0 !px-3 text-[12px]"
                     >
                       默认
                     </Button>
@@ -1108,14 +1108,14 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
         );
 
         const ordered = [
-          { key: '01', node: panelDisplay, h: 290 },
-          { key: '02', node: panelDownloader, h: 520 },
-          { key: '03', node: panelProxy, h: 360 },
-          { key: '04', node: panelMetadata, h: 310 },
-          { key: '05', node: panelPolicy, h: 310 },
-          { key: '06', node: panelTemplates, h: form.split_naming_templates ? 600 : 380 },
-          { key: '07', node: panelMediaServer, h: 360 },
-          { key: '08', node: panelNtfy, h: 430 },
+          { key: '01', node: panelDisplay, h: 310 },
+          { key: '02', node: panelDownloader, h: 480 },
+          { key: '03', node: panelProxy, h: 420 },
+          { key: '04', node: panelMetadata, h: 300 },
+          { key: '05', node: panelPolicy, h: 300 },
+          { key: '06', node: panelTemplates, h: form.split_naming_templates ? 1050 : 720 },
+          { key: '07', node: panelMediaServer, h: 380 },
+          { key: '08', node: panelNtfy, h: 410 },
         ];
 
         if (!isXl) {

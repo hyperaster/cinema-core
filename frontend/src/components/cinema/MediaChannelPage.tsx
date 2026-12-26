@@ -191,7 +191,6 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
   const [calendar, setCalendar] = useState<AnimeCalendarGroup[]>([]);
   const [calLoading, setCalLoading] = useState(false);
   const [selectedWeekday, setSelectedWeekday] = useState<number>(todayWeekday);
-  const [onlyUnsubbed, setOnlyUnsubbed] = useState(false);
 
   // Detail modal, task drawer & subscriptions cache
   const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
@@ -840,7 +839,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
 
                     <button
                       type="button"
-                      title="仅展示尚未在媒体库中的作品"
+                      title="隐藏已入库及已订阅的作品"
                       onClick={() => setHideInLib(v => !v)}
                       className={`ef-mono ${row2ChipCls(hideInLib)}`}
                     >
@@ -886,16 +885,9 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                     })}
                     <button
                       type="button"
-                      onClick={() => setOnlyUnsubbed(v => !v)}
-                      className={`${row2ChipCls(onlyUnsubbed)} ml-1`}
-                    >
-                      仅看未订阅
-                    </button>
-                    <button
-                      type="button"
-                      title="仅展示尚未在媒体库中的作品"
+                      title="隐藏已入库及已订阅的作品"
                       onClick={() => setHideInLib(v => !v)}
-                      className={`ef-mono ${row2ChipCls(hideInLib)}`}
+                      className={`ef-mono ${row2ChipCls(hideInLib)} ml-1`}
                     >
                       UNOWNED
                     </button>
@@ -907,8 +899,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
               {isSeasonalView ? (() => {
                 const calItems = activeCalendarGroup
                   ? activeCalendarGroup.items.filter(it => {
-                      if (onlyUnsubbed && isItemSubscribed(it)) return false;
-                      if (hideInLib && it.in_library) return false;
+                      if (hideInLib && (it.in_library || isItemSubscribed(it))) return false;
                       return true;
                     })
                   : [];
@@ -966,12 +957,14 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                   <div className="text-[13px] text-[var(--text-3)]">{meta.emptyHint}</div>
                 </div>
               ) : (() => {
-                const visibleItems = hideInLib ? items.filter(it => !it.in_library) : items;
+                const visibleItems = hideInLib
+                  ? items.filter(it => !it.in_library && !isItemSubscribed(it))
+                  : items;
                 return (
                 <>
                   {visibleItems.length === 0 ? (
                     <div className="min-h-[220px] py-10 px-4 text-center flex items-center justify-center border border-[var(--border)] bg-[var(--surface-2)]">
-                      <div className="text-[13px] text-[var(--text-3)]">本页影片均已在媒体库中，可翻看下一页。</div>
+                      <div className="text-[13px] text-[var(--text-3)]">本页作品均已入库或已订阅，可翻看下一页。</div>
                     </div>
                   ) : (
                     <div className={`cm-poster-grid density-${cardDensity} transition-opacity duration-150 ${loading ? 'opacity-55 pointer-events-none' : ''}`}>
