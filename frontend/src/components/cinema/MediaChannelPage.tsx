@@ -606,9 +606,6 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
             </button>
           )}
         </div>
-        <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-auto">
-          VIEW // 视图切换
-        </span>
       </div>
 
       {/* SubView 1: Discover */}
@@ -882,10 +879,6 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                       仅看未订阅
                     </button>
                   </div>
-
-                  <span className="ef-mono text-[11px] font-bold text-[var(--text-3)] ml-auto text-right">
-                    AIR DAY // 当季放送日
-                  </span>
                 </div>
               )}
 

@@ -87,6 +87,16 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
   const [testing, setTesting] = useState<string>('');
 
   const [varPickerTarget, setVarPickerTarget] = useState<TemplateKey | null>(null);
+  const [isXl, setIsXl] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1280px)').matches : true,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const onChange = (e: MediaQueryListEvent) => setIsXl(e.matches);
+    setIsXl(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const tplRefs = useRef<Record<TemplateKey, HTMLInputElement | null>>({
     tpl_unified: null,
     tpl_movie: null,
@@ -431,9 +441,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
         <KpiCard label="NOTIFY // 推送通知" value={form.ntfy_enabled ? 'ENABLED' : 'OFF'} sub="NTFY 内网优先自动回退" accentGreen />
       </div>
 
-      {/* Tight 2-column masonry layout eliminating vertical blank voids on wide PC screens */}
-      <div className="ef-masonry-2">
-        {/* 01 Display Preferences (aligned with VOICE HUB & READER HUB, instant save) */}
+      {/* True left-to-right shortest-column 2-col layout on fullscreen, sequential 01..08 on half-screen */}
+      {(() => {
+        const panelDisplay = (
         <Panel
           className="cm-panel"
           idx="01"
@@ -489,8 +499,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             />
           </div>
         </Panel>
+        );
 
-        {/* 02 Downloader */}
+        const panelDownloader = (
         <Panel
           className="cm-panel"
           idx="02"
@@ -590,8 +601,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
           </div>
         </Panel>
+        );
 
-        {/* 03 Proxy */}
+        const panelProxy = (
         <Panel
           className="cm-panel"
           idx="03"
@@ -656,8 +668,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
           </div>
         </Panel>
+        );
 
-        {/* 04 Metadata */}
+        const panelMetadata = (
         <Panel
           className="cm-panel"
           idx="04"
@@ -716,8 +729,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
           </div>
         </Panel>
+        );
 
-        {/* 05 Policy */}
+        const panelPolicy = (
         <Panel
           className="cm-panel"
           idx="05"
@@ -771,8 +785,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
           </div>
         </Panel>
+        );
 
-        {/* 06 Library Dirs & Naming Templates */}
+        const panelTemplates = (
         <Panel
           className="cm-panel"
           idx="06"
@@ -917,8 +932,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
           </div>
         </Panel>
+        );
 
-        {/* 07 Media Server (Emby/Jellyfin) */}
+        const panelMediaServer = (
         <Panel
           className="cm-panel"
           idx="07"
@@ -980,8 +996,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
           </div>
         </Panel>
+        );
 
-        {/* 08 NTFY Push (aligned base fields + host->base fallback) */}
+        const panelNtfy = (
         <Panel
           className="cm-panel"
           idx="08"
@@ -1063,7 +1080,48 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
           </div>
         </Panel>
-      </div>
+        );
+
+        const ordered = [
+          { key: '01', node: panelDisplay, h: 290 },
+          { key: '02', node: panelDownloader, h: 520 },
+          { key: '03', node: panelProxy, h: 360 },
+          { key: '04', node: panelMetadata, h: 310 },
+          { key: '05', node: panelPolicy, h: 310 },
+          { key: '06', node: panelTemplates, h: form.split_naming_templates ? 600 : 380 },
+          { key: '07', node: panelMediaServer, h: 360 },
+          { key: '08', node: panelNtfy, h: 430 },
+        ];
+
+        if (!isXl) {
+          return <div className="flex flex-col gap-4">{ordered.map(x => <div key={x.key}>{x.node}</div>)}</div>;
+        }
+
+        const leftCol: typeof ordered = [];
+        const rightCol: typeof ordered = [];
+        let leftH = 0;
+        let rightH = 0;
+        for (const item of ordered) {
+          if (leftH <= rightH) {
+            leftCol.push(item);
+            leftH += item.h;
+          } else {
+            rightCol.push(item);
+            rightH += item.h;
+          }
+        }
+
+        return (
+          <div className="grid grid-cols-2 gap-4 items-start">
+            <div className="flex flex-col gap-4 min-w-0">
+              {leftCol.map(x => <div key={x.key}>{x.node}</div>)}
+            </div>
+            <div className="flex flex-col gap-4 min-w-0">
+              {rightCol.map(x => <div key={x.key}>{x.node}</div>)}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Template Variables Picker Modal */}
       <Modal
