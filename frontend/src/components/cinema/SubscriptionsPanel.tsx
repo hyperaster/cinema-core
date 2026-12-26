@@ -290,49 +290,49 @@ export function SubscriptionsPanel({
     );
   };
 
-  // Channel-specific sectioning:
-  // - Anime: 3 boxed Panels (TV 番剧 / 剧场版 / OVA)
-  // - Movie: 2 boxed Panels (待出源 / 已出源, with 已入库 grouped into 已出源)
-  // - TV: single unified list (no multi-box split)
+  // Channel-specific inline hairline sectioning inside the single WATCHLIST Panel:
+  // - Anime: TV 番剧 / 剧场版 / OVA
+  // - Movie: 待出源 / 已出源 (已入库 grouped into 已出源)
+  // - TV: single unified list
   const sections = useMemo(() => {
     if (mediaType === 'anime') {
       const tvItems = filtered.filter(i => !i.anime_kind || i.anime_kind === 'tv');
       const movieItems = filtered.filter(i => i.anime_kind === 'movie');
       const ovaItems = filtered.filter(i => i.anime_kind === 'ova');
       return [
-        { key: 'tv', idx: '02', title: 'TV // TV 番剧', items: tvItems, tone: '' as const },
-        { key: 'movie', idx: '03', title: 'FILM // 剧场版', items: movieItems, tone: '' as const },
-        { key: 'ova', idx: '04', title: 'OVA // OVA', items: ovaItems, tone: '' as const },
+        { key: 'tv', label: 'TV 番剧', items: tvItems },
+        { key: 'movie', label: '剧场版', items: movieItems },
+        { key: 'ova', label: 'OVA', items: ovaItems },
       ].filter(sec => sec.items.length > 0);
     }
     if (mediaType === 'movie') {
       const pendingItems = filtered.filter(i => !isMovieReady(i));
       const readyItems = filtered.filter(isMovieReady);
       return [
-        { key: 'pending', idx: '02', title: 'PENDING // 待出源', items: pendingItems, tone: 'warn' as const },
-        { key: 'ready', idx: '03', title: 'RELEASED // 已出源', items: readyItems, tone: 'ok' as const },
+        { key: 'pending', label: '待出源', items: pendingItems },
+        { key: 'ready', label: '已出源', items: readyItems },
       ].filter(sec => sec.items.length > 0);
     }
     return null;
   }, [mediaType, filtered]);
 
   const filterBar = (
-    <div className="flex items-center gap-2.5 flex-wrap">
-      <div className="flex items-center gap-1.5 px-2.5 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)] w-full sm:w-[240px] md:w-[280px] shrink-0">
-        <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)] shrink-0">FIND &gt;</span>
+    <div className="flex items-center gap-2 flex-wrap min-w-0">
+      <div className="flex-1 basis-[240px] min-w-0 flex items-center gap-2 px-3 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)]">
+        <span className="ef-mono text-[11px] font-bold text-[var(--accent-tag-fg)] shrink-0">SEARCH &gt;</span>
         <input
           type="text"
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
           placeholder="搜索片名或字幕组"
-          className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-1.5 text-[12px] outline-none"
+          className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-2 text-[13px] outline-none"
         />
         {searchQuery && (
           <button
             type="button"
             aria-label="清空订阅搜索"
             onClick={() => setSearchQuery('')}
-            className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[11px] font-bold px-0.5 cursor-pointer shrink-0"
+            className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold px-1 cursor-pointer shrink-0"
           >
             ✕
           </button>
@@ -387,28 +387,31 @@ export function SubscriptionsPanel({
         <div className="flex flex-col gap-3.5">
           {filterBar}
           {emptyOrLoadingNode}
-          {/* TV Channel: single unified list inside one panel */}
+          {/* TV Channel: single unified list separated by hairline divider */}
           {!emptyOrLoadingNode && sections === null && (
-            <div className={cardGridCls}>{filtered.map(renderCard)}</div>
+            <div className="pt-3.5 border-t border-[var(--border)]">
+              <div className={cardGridCls}>{filtered.map(renderCard)}</div>
+            </div>
           )}
+          {/* Anime (TV 番剧 / 剧场版 / OVA) & Movie (待出源 / 已出源): hairline dividers + top-left section title */}
+          {!emptyOrLoadingNode &&
+            sections &&
+            sections.map(sec => (
+              <div key={sec.key} className="pt-3.5 border-t border-[var(--border)]">
+                <div className="flex items-center gap-2 mb-2.5">
+                  <span className="w-1.5 h-3.5 bg-[var(--accent-ui)] shrink-0" />
+                  <span className="text-[12.5px] font-extrabold tracking-[0.03em] text-[var(--text)]">
+                    {sec.label}
+                  </span>
+                  <span className="ef-mono text-[11px] font-bold text-[var(--text-3)]">
+                    {sec.items.length}
+                  </span>
+                </div>
+                <div className={cardGridCls}>{sec.items.map(renderCard)}</div>
+              </div>
+            ))}
         </div>
       </Panel>
-
-      {/* Anime (3 boxes) & Movie (2 boxes): distinct boxed Panels, hiding empty sections cleanly */}
-      {!emptyOrLoadingNode &&
-        sections &&
-        sections.map(sec => (
-          <Panel
-            key={sec.key}
-            className="cm-panel"
-            idx={sec.idx}
-            title={sec.title}
-            tag={`${sec.items.length} ITEMS`}
-            tagTone={sec.tone}
-          >
-            <div className={cardGridCls}>{sec.items.map(renderCard)}</div>
-          </Panel>
-        ))}
 
       <SubscriptionModal
         open={modalOpen}

@@ -134,8 +134,11 @@ class BaseIndexer(ABC):
                 last_err = None
             except Exception as e:
                 last_err = e
-                # If the primary non-empty query failed with rate-limit or network error, don't double-hit with empty query
-                if idx == 0 and q and ("429" in str(e) or "超时" in str(e)):
+                # If the primary non-empty query failed with rate-limit or transport error, don't double-hit with empty query
+                err_s = str(e)
+                if idx == 0 and q and any(
+                    k in err_s for k in ("429", "超时", "Connection reset", "Connection refused", "Max retries")
+                ):
                     raise
         if last_err is not None:
             raise last_err

@@ -142,6 +142,17 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
   const [period, setPeriod] = useState('all');
   const [query, setQuery] = useState('');
   const [committedQuery, setCommittedQuery] = useState('');
+
+  // Auto-commit search input after brief debounce so no separate 检索 button is needed (matches VOICE HUB)
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed === committedQuery) return;
+    const t = window.setTimeout(() => {
+      setCommittedQuery(trimmed);
+      setPage(1);
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [query, committedQuery]);
   const [genre, setGenre] = useState('');
   const [region, setRegion] = useState('');
   const [tag, setTag] = useState('');
@@ -633,55 +644,42 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
             }
           >
             <div className="flex flex-col gap-3.5">
-              {/* Narrowed Search Left + Mode Chips & UNOWNED Right */}
-              <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
-                <div className="flex items-center gap-2 w-full sm:w-auto min-w-0">
-                  <div className="w-full sm:w-[250px] md:w-[290px] lg:w-[320px] min-w-0 flex items-center gap-2 px-3 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)]">
-                    <span className="ef-mono text-[11px] font-bold text-[var(--accent-tag-fg)] shrink-0">
-                      SEARCH &gt;
-                    </span>
-                    <input
-                      type="text"
-                      value={query}
-                      onChange={e => setQuery(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') {
-                          setCommittedQuery(query.trim());
-                          setPage(1);
-                        }
-                      }}
-                      placeholder="按片名搜索"
-                      className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-1.5 text-[13px] outline-none"
-                    />
-                    {query && (
-                      <button
-                        type="button"
-                        aria-label="清空搜索"
-                        onClick={() => {
-                          setQuery('');
-                          setCommittedQuery('');
-                          setPage(1);
-                        }}
-                        className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold px-1 cursor-pointer shrink-0"
-                      >
-                        ✕
-                      </button>
-                    )}
-                  </div>
-
-                  <Button
-                    size="sm"
-                    variant="accent"
-                    onClick={() => {
-                      setCommittedQuery(query.trim());
-                      setPage(1);
+              {/* Row 1: Full-width Search stretched right up to mode buttons (matches VOICE HUB) */}
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <div className="flex-1 basis-[240px] min-w-0 flex items-center gap-2 px-3 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)]">
+                  <span className="ef-mono text-[11px] font-bold text-[var(--accent-tag-fg)] shrink-0">
+                    SEARCH &gt;
+                  </span>
+                  <input
+                    type="text"
+                    value={query}
+                    onChange={e => setQuery(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        setCommittedQuery(query.trim());
+                        setPage(1);
+                      }
                     }}
-                  >
-                    检索
-                  </Button>
+                    placeholder="按片名搜索"
+                    className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-2 text-[13px] outline-none"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      aria-label="清空搜索"
+                      onClick={() => {
+                        setQuery('');
+                        setCommittedQuery('');
+                        setPage(1);
+                      }}
+                      className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold px-1 cursor-pointer shrink-0"
+                    >
+                      ✕
+                    </button>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                   {chartOptions.map(c => (
                     <button
                       key={c.value}
@@ -692,147 +690,151 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                       {c.label}
                     </button>
                   ))}
-                  <button
-                    type="button"
-                    title="仅展示尚未在媒体库中的作品"
-                    onClick={() => setHideInLib(v => !v)}
-                    className={`ef-mono ${chipCls(hideInLib)}`}
-                  >
-                    UNOWNED
-                  </button>
                 </div>
               </div>
 
-              {/* Filter Bar for BOTH 分类筛选 AND 排行榜 */}
-              {!isSeasonalView && !committedQuery && (
+              {/* Row 2: Filter dropdowns + UNOWNED left-aligned, 重置筛选 flush-right (matches VOICE HUB) */}
+              {!isSeasonalView && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {mediaType === 'anime' ? (
+                    {!committedQuery && (
                       <>
-                        <Dropdown
-                          size="sm"
-                          active={Boolean(animeKind)}
-                          options={(filtersMeta?.kinds || [{ id: '', name: '全部类型' }]).map(k => ({
-                            value: k.id,
-                            label: k.name,
-                          }))}
-                          value={animeKind}
-                          onChange={v => {
-                            setAnimeKind(v);
-                            setPage(1);
-                          }}
-                        />
-                        <Dropdown
-                          size="sm"
-                          active={Boolean(region)}
-                          options={(filtersMeta?.regions || [{ id: '', name: '全部地区' }]).map(r => ({
-                            value: r.id,
-                            label: r.name,
-                          }))}
-                          value={region}
-                          onChange={v => {
-                            setRegion(v);
-                            setPage(1);
-                          }}
-                        />
-                        {filtersMeta?.genres && filtersMeta.genres.length > 0 ? (
+                        {mediaType === 'anime' ? (
+                          <>
+                            <Dropdown
+                              size="sm"
+                              active={Boolean(animeKind)}
+                              options={(filtersMeta?.kinds || [{ id: '', name: '全部类型' }]).map(k => ({
+                                value: k.id,
+                                label: k.name,
+                              }))}
+                              value={animeKind}
+                              onChange={v => {
+                                setAnimeKind(v);
+                                setPage(1);
+                              }}
+                            />
+                            <Dropdown
+                              size="sm"
+                              active={Boolean(region)}
+                              options={(filtersMeta?.regions || [{ id: '', name: '全部地区' }]).map(r => ({
+                                value: r.id,
+                                label: r.name,
+                              }))}
+                              value={region}
+                              onChange={v => {
+                                setRegion(v);
+                                setPage(1);
+                              }}
+                            />
+                            {filtersMeta?.genres && filtersMeta.genres.length > 0 ? (
+                              <Dropdown
+                                size="sm"
+                                active={Boolean(genre)}
+                                options={filtersMeta.genres.map(g => ({
+                                  value: g.id,
+                                  label: g.name,
+                                }))}
+                                value={genre}
+                                onChange={v => {
+                                  setGenre(v);
+                                  setPage(1);
+                                }}
+                              />
+                            ) : (
+                              <Dropdown
+                                size="sm"
+                                active={Boolean(tag)}
+                                options={(filtersMeta?.tags || [{ id: '', name: '全部标签' }]).map(t => ({
+                                  value: t.id,
+                                  label: t.name,
+                                }))}
+                                value={tag}
+                                onChange={v => {
+                                  setTag(v);
+                                  setPage(1);
+                                }}
+                              />
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <Dropdown
+                              size="sm"
+                              active={Boolean(genre)}
+                              options={(filtersMeta?.genres || [{ id: '', name: '全部类型' }]).map(g => ({
+                                value: g.id,
+                                label: g.name,
+                              }))}
+                              value={genre}
+                              onChange={v => {
+                                setGenre(v);
+                                setPage(1);
+                              }}
+                            />
+                            <Dropdown
+                              size="sm"
+                              active={Boolean(region)}
+                              options={(filtersMeta?.regions || [{ id: '', name: '全部地区' }]).map(r => ({
+                                value: r.id,
+                                label: r.name,
+                              }))}
+                              value={region}
+                              onChange={v => {
+                                setRegion(v);
+                                setPage(1);
+                              }}
+                            />
+                            <Dropdown
+                              size="sm"
+                              active={Boolean(minRating)}
+                              options={MIN_RATINGS}
+                              value={minRating}
+                              onChange={v => {
+                                setMinRating(v);
+                                setPage(1);
+                              }}
+                            />
+                          </>
+                        )}
+
+                        {!hideYearControl && (
                           <Dropdown
                             size="sm"
-                            active={Boolean(genre)}
-                            options={filtersMeta.genres.map(g => ({
-                              value: g.id,
-                              label: g.name,
-                            }))}
-                            value={genre}
-                            onChange={v => {
-                              setGenre(v);
-                              setPage(1);
-                            }}
+                            active={Boolean(year)}
+                            options={activeYearOptions}
+                            value={year}
+                            onChange={handleSelectYear}
+                          />
+                        )}
+
+                        {chart === 'ranking' ? (
+                          <Dropdown
+                            size="sm"
+                            active={period !== 'all'}
+                            options={periodOptions}
+                            value={period}
+                            onChange={handleSelectPeriod}
                           />
                         ) : (
                           <Dropdown
                             size="sm"
-                            active={Boolean(tag)}
-                            options={(filtersMeta?.tags || [{ id: '', name: '全部标签' }]).map(t => ({
-                              value: t.id,
-                              label: t.name,
-                            }))}
-                            value={tag}
-                            onChange={v => {
-                              setTag(v);
-                              setPage(1);
-                            }}
+                            options={sortOptions}
+                            value={sortBy}
+                            onChange={handleSelectSort}
                           />
                         )}
                       </>
-                    ) : (
-                      <>
-                        <Dropdown
-                          size="sm"
-                          active={Boolean(genre)}
-                          options={(filtersMeta?.genres || [{ id: '', name: '全部类型' }]).map(g => ({
-                            value: g.id,
-                            label: g.name,
-                          }))}
-                          value={genre}
-                          onChange={v => {
-                            setGenre(v);
-                            setPage(1);
-                          }}
-                        />
-                        <Dropdown
-                          size="sm"
-                          active={Boolean(region)}
-                          options={(filtersMeta?.regions || [{ id: '', name: '全部地区' }]).map(r => ({
-                            value: r.id,
-                            label: r.name,
-                          }))}
-                          value={region}
-                          onChange={v => {
-                            setRegion(v);
-                            setPage(1);
-                          }}
-                        />
-                        <Dropdown
-                          size="sm"
-                          active={Boolean(minRating)}
-                          options={MIN_RATINGS}
-                          value={minRating}
-                          onChange={v => {
-                            setMinRating(v);
-                            setPage(1);
-                          }}
-                        />
-                      </>
                     )}
 
-                    {!hideYearControl && (
-                      <Dropdown
-                        size="sm"
-                        active={Boolean(year)}
-                        options={activeYearOptions}
-                        value={year}
-                        onChange={handleSelectYear}
-                      />
-                    )}
-
-                    {/* Ranking: Period dropdown (default 历史榜 unhighlighted; incompatible rolling options hidden when year chosen) */}
-                    {chart === 'ranking' ? (
-                      <Dropdown
-                        size="sm"
-                        active={period !== 'all'}
-                        options={periodOptions}
-                        value={period}
-                        onChange={handleSelectPeriod}
-                      />
-                    ) : (
-                      <Dropdown
-                        size="sm"
-                        options={sortOptions}
-                        value={sortBy}
-                        onChange={handleSelectSort}
-                      />
-                    )}
+                    <button
+                      type="button"
+                      title="仅展示尚未在媒体库中的作品"
+                      onClick={() => setHideInLib(v => !v)}
+                      className={`ef-mono ${chipCls(hideInLib)}`}
+                    >
+                      UNOWNED
+                    </button>
                   </div>
 
                   <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={resetFilters}>
@@ -877,6 +879,14 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                       className={`${chipCls(onlyUnsubbed)} ml-1`}
                     >
                       仅看未订阅
+                    </button>
+                    <button
+                      type="button"
+                      title="仅展示尚未在媒体库中的作品"
+                      onClick={() => setHideInLib(v => !v)}
+                      className={`ef-mono ${chipCls(hideInLib)}`}
+                    >
+                      UNOWNED
                     </button>
                   </div>
                 </div>
