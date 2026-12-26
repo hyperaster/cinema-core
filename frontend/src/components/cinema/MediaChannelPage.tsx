@@ -30,19 +30,19 @@ const CHANNEL_META: Record<
 > = {
   movie: {
     kicker: 'CHANNEL 01 // MOVIES',
-    title: 'MOVIES // 电影频道',
+    title: 'MOVIES // 电影档案库',
     subtitle: '提供分类筛选、排行榜与新片出源订阅监控，自动检索资源并下载迁移入库。',
     emptyHint: '请先在系统设置中配置 TMDB API KEY，或调整当前筛选条件。',
   },
   tv: {
     kicker: 'CHANNEL 02 // SERIES',
-    title: 'SERIES // 剧集频道',
+    title: 'SERIES // 剧集档案库',
     subtitle: '专注纯电视剧分类榜单发现、按字幕组订阅更新、单集点按下载与媒体库状态同步。',
     emptyHint: '请先在系统设置中配置 TMDB API KEY，或调整当前筛选条件。',
   },
   anime: {
     kicker: 'CHANNEL 03 // ANIME',
-    title: 'ANIME // 动画频道',
+    title: 'ANIME // 动画档案库',
     subtitle: '整合分类筛选、当季新番放送表与排行榜，按字幕组精准订阅并自动归类入库。',
     emptyHint: '暂无匹配动画作品，请尝试切换筛选条件或关键词。',
   },

@@ -241,7 +241,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
     <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
         kicker="CHANNEL 04 // INDEXERS"
-        title="INDEXERS // 索引管理"
+        title="INDEXERS // 资源索引站"
         desc="以声明式 YAML 规则、通用 RSS 与 TORZNAB 适配器灵活增删资源站，按电影、电视剧与动画片分类路由检索。"
         actions={
           <div className="flex items-center gap-2 flex-wrap">

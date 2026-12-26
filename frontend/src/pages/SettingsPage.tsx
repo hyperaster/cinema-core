@@ -355,28 +355,28 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
       <Panel
         className="cm-panel"
         idx="01"
-        title="DISPLAY // 影视库显示设置"
+        title="DISPLAY // 界面显示设置"
         tag={form.browse_layout === 'waterfall' ? 'WATERFALL' : `${form.page_size || 30} / PAGE`}
         tagTone="ok"
       >
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
           <PrefRow
             title="浏览布局模式"
-            desc="选择电影、剧集与动画频道海报目录的浏览方式，切换后立即生效。"
+            desc="选择列表的翻页或瀑布流自动追加方式。"
             control={
               <OptionGroup
                 value={form.browse_layout || 'pagination'}
                 onChange={v => void handleUpdateDisplay({ browse_layout: v as BrowseLayout })}
                 options={[
-                  { value: 'pagination', label: '翻页' },
+                  { value: 'pagination', label: '分页模式' },
                   { value: 'waterfall', label: '瀑布流' },
                 ]}
               />
             }
           />
           <PrefRow
-            title="每页显示海报数量"
-            desc="控制翻页模式的单页海报数量，瀑布流模式下同样作为每批追加数量。"
+            title="每页加载数量"
+            desc="控制分页模式的单页数量或瀑布流的单次追加数量。"
             control={
               <OptionGroup
                 value={(form.page_size || 30) as PosterPageSize}
@@ -398,7 +398,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
         <Panel
           className="cm-panel"
           idx="02"
-          title="DOWNLOADER // 下载器设置"
+          title="DOWNLOADER // 下载终端设置"
           tag={dirtyDownloader ? 'UNSAVED' : dlLabel}
           tagTone={dirtyDownloader ? 'warn' : 'ok'}
           headRight={
@@ -409,7 +409,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
         >
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
-              <span className="text-[12.5px] font-bold text-[var(--text)]">CLIENT // 下载器类型</span>
+              <span className="text-[12.5px] font-bold text-[var(--text)]">下载器类型</span>
               <OptionGroup
                 options={DOWNLOADER_OPTIONS}
                 value={dlType}
@@ -419,56 +419,50 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field
-                label={
-                  dlType === 'aria2'
-                    ? 'RPC URL // ARIA2 JSON-RPC 地址'
-                    : dlType === 'transmission'
-                      ? 'RPC URL // TRANSMISSION 地址'
-                      : dlType === 'deluge'
-                        ? 'WEBUI URL // DELUGE WEBUI 地址'
-                        : 'WEBUI URL // QBITTORRENT 地址'
-                }
+                label="下载服务地址"
                 value={form.qb_url}
                 onChange={e => patch('qb_url', e.target.value)}
-                hint="填写可从本容器直连访问的下载器接口地址。"
+                hint="本容器可直连访问的下载器接口地址。"
               />
 
               {(dlType === 'qbittorrent' || dlType === 'transmission') && (
                 <Field
-                  label={dlType === 'transmission' ? 'LABEL // 统一下载标签' : 'CATEGORY // 统一下载分类'}
+                  label={dlType === 'transmission' ? '统一下载标签' : '统一下载分类'}
+                  optional
                   value={form.qb_category}
                   onChange={e => patch('qb_category', e.target.value)}
-                  hint="由本终端推送的任务统一附带该标识。"
+                  hint="推送至下载器的任务统一附带该标识。"
                 />
               )}
 
               {(dlType === 'qbittorrent' || dlType === 'transmission') && (
                 <Field
-                  label="USERNAME // 登录账号"
+                  label="登录账号"
                   value={form.qb_username}
                   onChange={e => patch('qb_username', e.target.value)}
                 />
               )}
 
               <Field
-                label={dlType === 'aria2' ? 'RPC SECRET // 访问密钥' : 'PASSWORD // 登录密码'}
+                label={dlType === 'aria2' ? '访问鉴权密钥' : '登录密码'}
                 passwordToggle
                 value={form.qb_password}
                 onChange={e => patch('qb_password', e.target.value)}
-                hint={form.qb_password_set ? '当前已保存密钥，留空则保持不变。' : '填写对应下载器登录凭据。'}
+                hint={form.qb_password_set ? '已保存凭据，留空则保持不变。' : '填写对应下载器登录凭据。'}
               />
 
               <Field
-                label="LOCAL DOWNLOADS // 本容器下载目录"
+                label="本地下载目录"
                 value={form.qb_save_root}
                 onChange={e => patch('qb_save_root', e.target.value)}
-                hint="本容器内读取已完成文件的下载根目录。"
+                hint="本容器读取已完成文件的根目录。"
               />
               <Field
-                label="REMOTE DOWNLOADS // 下载器侧目录"
+                label="远端映射目录"
+                optional
                 value={form.qb_remote_root}
                 onChange={e => patch('qb_remote_root', e.target.value)}
-                hint="与本容器挂载一致时保持相同即可。"
+                hint="下载器侧路径，与本容器挂载一致时保持相同。"
               />
             </div>
 
@@ -511,42 +505,32 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
         >
           <div className="flex flex-col gap-3">
             <PrefRow
-              title="启用全局 HTTP 代理"
+              title="启用网络代理"
               desc={
                 <>
-                  <div>开启：允许索引器、TMDB 与 BANGUMI 按需经代理访问。</div>
-                  <div>关闭：全部外网请求直连发出。</div>
+                  <div>开启：外网索引与元数据接口按需经下方代理出口访问。</div>
+                  <div>关闭：全部外网请求走容器直连网络。</div>
                 </>
               }
               control={<Switch checked={form.proxy_enabled} onCheckedChange={v => patch('proxy_enabled', v)} />}
             />
 
             <Field
-              label="PROXY URL // 代理服务地址"
+              label="代理服务地址"
               value={form.proxy_url}
               onChange={e => patch('proxy_url', e.target.value)}
               hint="填写 HTTP 代理完整地址与端口。"
             />
 
             <PrefRow
-              title="TMDB 请求走代理"
-              desc={
-                <>
-                  <div>开启：TMDB 元数据与官方海报经代理拉取。</div>
-                  <div>关闭：直连 TMDB 官方接口。</div>
-                </>
-              }
+              title="影视接口代理"
+              desc="开启后 TMDB 元数据与海报经代理拉取，关闭则直连。"
               control={<Switch checked={form.tmdb_use_proxy} onCheckedChange={v => patch('tmdb_use_proxy', v)} />}
             />
 
             <PrefRow
-              title="BANGUMI 请求走代理"
-              desc={
-                <>
-                  <div>开启：BANGUMI 接口与番剧封面经代理拉取。</div>
-                  <div>关闭：直连 BANGUMI 官方接口。</div>
-                </>
-              }
+              title="番剧接口代理"
+              desc="开启后 BANGUMI 接口与封面经代理拉取，关闭则直连。"
               control={<Switch checked={form.bgm_use_proxy} onCheckedChange={v => patch('bgm_use_proxy', v)} />}
             />
 
@@ -599,18 +583,19 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
         >
           <div className="flex flex-col gap-3">
             <Field
-              label="TMDB API KEY // 影视接口密钥"
+              label="影视接口密钥"
               passwordToggle
               value={form.tmdb_api_key}
               onChange={e => patch('tmdb_api_key', e.target.value)}
-              hint={form.tmdb_api_key_set ? '当前已配置密钥，留空则保持不变。支持 V3 KEY 或 V4 TOKEN。' : '用于电影、剧集榜单及当季动画官方海报补全。'}
+              hint={form.tmdb_api_key_set ? '已保存密钥，留空保持不变，支持 V3 KEY 与 V4 TOKEN。' : '用于电影、剧集榜单及官方海报拉取。'}
             />
             <Field
-              label="BANGUMI TOKEN // 番剧访问令牌（可选）"
+              label="番剧访问令牌"
+              optional
               passwordToggle
               value={form.bgm_token}
               onChange={e => patch('bgm_token', e.target.value)}
-              hint={form.bgm_token_set ? '当前已保存令牌，留空则保持不变。' : '留空也可匿名访问公开新番表与榜单。'}
+              hint={form.bgm_token_set ? '已保存令牌，留空保持不变。' : '留空亦可匿名访问公开榜单与放送表。'}
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
@@ -641,25 +626,26 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
         <Panel
           className="cm-panel"
           idx="05"
-          title="POLICY // 停更与过滤策略"
+          title="POLICY // 停更过滤策略"
           tag={dirtyPolicy ? 'UNSAVED' : 'SYNCED'}
           tagTone={dirtyPolicy ? 'warn' : 'ok'}
         >
           <div className="flex flex-col gap-3">
             <Field
-              label="STALLED DAYS // 疑似停更判定天数"
+              label="停更判定天数"
               type="number"
               min={3}
               max={90}
               value={form.stalled_days}
               onChange={e => patch('stalled_days', Math.max(3, Number(e.target.value) || 14))}
-              hint="连载剧集与动画超过该天数未检出新集时归入疑似停更列表。"
+              hint="连载作品超出该天数未检出新集时标记为疑似停更。"
             />
             <Field
-              label="EXCLUDE KEYWORDS // 全局种子排除词"
+              label="全局排除词"
+              optional
               value={excludeText}
               onChange={e => setExcludeText(e.target.value)}
-              hint="多个关键词使用英文逗号分隔，命中后自动从检索结果排除。"
+              hint="以英文逗号分隔多个词条，命中项自动移出检索结果。"
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
@@ -696,7 +682,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
       <Panel
         className="cm-panel"
         idx="06"
-        title="TEMPLATES // 入库目录与命名模板"
+        title="TEMPLATES // 目录命名模板"
         tag={dirtyOrganizer ? 'UNSAVED' : 'SYNCED'}
         tagTone={dirtyOrganizer ? 'warn' : 'ok'}
         headRight={
@@ -708,48 +694,38 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
         <div className="flex flex-col gap-3.5">
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
             <PrefRow
-              title="同步迁移外挂字幕"
-              desc={
-                <>
-                  <div>开启：自动匹配并重命名同集 .ASS/.SRT/.VTT/.SUP 外挂字幕一并迁移。</div>
-                  <div>关闭：仅迁移主视频文件。</div>
-                </>
-              }
+              title="同步迁移字幕"
+              desc="自动匹配并重命名同集外挂字幕文件一并迁移。"
               control={<Switch checked={form.organize_keep_subtitles} onCheckedChange={v => patch('organize_keep_subtitles', v)} />}
             />
             <PrefRow
-              title="覆盖同名已存在文件"
-              desc={
-                <>
-                  <div>开启：目标路径已存在同名文件时执行覆盖替换。</div>
-                  <div>关闭：跳过已存在文件避免重复覆盖。</div>
-                </>
-              }
+              title="覆盖同名文件"
+              desc="目标路径已存在同名文件时执行覆盖替换，关闭则跳过。"
               control={<Switch checked={form.organize_overwrite} onCheckedChange={v => patch('organize_overwrite', v)} />}
             />
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 pt-2 border-t border-[var(--border)]">
             <Field
-              label="FILM DIR // 电影与剧场版目录"
+              label="电影归档目录"
               value={form.dir_movie}
               onChange={e => patch('dir_movie', e.target.value)}
               className="ef-mono text-[12.5px]"
               hint="电影与动画剧场版迁移根目录。"
             />
             <Field
-              label="DRAMA DIR // 剧集目录"
+              label="剧集归档目录"
               value={form.dir_tv}
               onChange={e => patch('dir_tv', e.target.value)}
               className="ef-mono text-[12.5px]"
               hint="电视剧迁移根目录。"
             />
             <Field
-              label="ANIME DIR // 动画与 OVA 目录"
+              label="动画归档目录"
               value={form.dir_anime}
               onChange={e => patch('dir_anime', e.target.value)}
               className="ef-mono text-[12.5px]"
-              hint="动画 TV 与 OVA 迁移根目录。"
+              hint="动画与 OVA 迁移根目录。"
             />
           </div>
 
@@ -866,7 +842,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
         <Panel
           className="cm-panel"
           idx="07"
-          title="MEDIA SERVER // 媒体库接口"
+          title="MEDIA // 媒体库接口"
           tag={dirtyMediaServer ? 'UNSAVED' : form.media_server_url ? msType.toUpperCase() : 'UNSET'}
           tagTone={dirtyMediaServer ? 'warn' : form.media_server_url ? 'ok' : ''}
           headRight={
@@ -877,7 +853,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
         >
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
-              <span className="text-[12.5px] font-bold text-[var(--text)]">SERVER TYPE // 服务器类型</span>
+              <span className="text-[12.5px] font-bold text-[var(--text)]">媒体库类型</span>
               <OptionGroup
                 options={MEDIA_SERVER_OPTIONS}
                 value={msType}
@@ -886,17 +862,17 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
             </div>
 
             <Field
-              label="SERVER URL // 服务地址"
+              label="媒体库地址"
               value={form.media_server_url}
               onChange={e => patch('media_server_url', e.target.value)}
-              hint="填写 EMBY 或 JELLYFIN 内网地址，用于实时检测库内影片与剧集集数是否齐全。"
+              hint="填写 EMBY 或 JELLYFIN 内网地址以核查在库状态。"
             />
             <Field
-              label="API KEY // 接口密钥"
+              label="接口访问密钥"
               passwordToggle
               value={form.media_server_api_key}
               onChange={e => patch('media_server_api_key', e.target.value)}
-              hint={form.media_server_api_key_set ? '当前已保存 API KEY，留空则保持不变。' : '在媒体服务器后台「高级 → API 密钥」生成。'}
+              hint={form.media_server_api_key_set ? '已保存密钥，留空保持不变。' : '于媒体服务器后台 API 密钥页面生成。'}
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
@@ -934,33 +910,36 @@ export function SettingsPage({ onSaved, onDisplayChanged, onLogout, onDirtyChang
         >
           <div className="flex flex-col gap-3">
             <PrefRow
-              title="启用 NTFY 推送通知"
+              title="启用通知推送"
               desc={
                 <>
-                  <div>开启：电影出源、订阅命中与入库完成时推送精简通知卡片。</div>
-                  <div>关闭：静默运行不发送外部通知。</div>
+                  <div>开启：触发出源、命中或入库事件时自动向目标话题推送通知卡片。</div>
+                  <div>关闭：停用推送服务，仅在界面记录状态。</div>
                 </>
               }
               control={<Switch checked={form.ntfy_enabled} onCheckedChange={v => patch('ntfy_enabled', v)} />}
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field
-                label="NTFY URL // 通知服务地址"
+                label="推送服务地址"
                 value={form.ntfy_url}
                 onChange={e => patch('ntfy_url', e.target.value)}
+                hint="自建或公共 NTFY 服务端根地址。"
               />
               <Field
-                label="NTFY TOPIC // 推送话题名"
+                label="推送目标话题"
                 value={form.ntfy_topic}
                 onChange={e => patch('ntfy_topic', e.target.value)}
+                hint="不含空格的订阅主题名称。"
               />
             </div>
             <Field
-              label="NTFY TOKEN // 访问令牌（可选）"
+              label="访问鉴权令牌"
+              optional
               passwordToggle
               value={form.ntfy_token}
               onChange={e => patch('ntfy_token', e.target.value)}
-              hint={form.ntfy_token_set ? '当前已保存令牌，留空则保持不变。' : '公开话题可留空。'}
+              hint={form.ntfy_token_set ? '已保存令牌，留空保持不变。' : '服务端启用访问控制时填写。'}
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
