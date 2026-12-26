@@ -48,7 +48,7 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
         <div className="ef-prts-mask relative px-6 py-5 bg-[var(--panel-head-bg)] text-[var(--panel-head-fg)] border-b border-[var(--panel-head-border)] overflow-hidden">
           <div className="relative z-[1] flex items-center gap-3.5">
             <img
-              src={theme === 'light' ? '/icons/icon-light-256.png?v=0.4.2' : '/icons/icon-dark-256.png?v=0.4.2'}
+              src={theme === 'light' ? '/icons/icon-light-256.png?v=0.4.5' : '/icons/icon-dark-256.png?v=0.4.5'}
               alt="CINEMA HUB"
               width={48}
               height={48}
@@ -56,7 +56,7 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
             />
             <div className="min-w-0">
               <div className="ef-mono text-[10.5px] font-bold tracking-[0.12em] opacity-75">
-                {mode === 'setup' ? 'FIRST-BOOT // INITIALIZATION' : 'ACCESS GATE // AUTHENTICATION'}
+                {mode === 'setup' ? 'FIRST-BOOT // 终端初始化' : 'ACCESS GATE // 身份认证'}
               </div>
               <h1 className="mt-0.5 mb-0.5 text-[22px] font-extrabold tracking-[0.08em]">CINEMA HUB</h1>
               <p className="m-0 text-[12px] opacity-78">

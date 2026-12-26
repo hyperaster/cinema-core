@@ -246,14 +246,14 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
         actions={
           <div className="flex items-center gap-2 flex-wrap">
             <Button
-              size="sm"
-              variant="topbar"
+              size="md"
+              variant="outline"
               disabled={testingAll || enabledList.length === 0}
               onClick={() => void handleTestAll()}
             >
               {testingAll ? '测速中...' : '▶ 全部测速'}
             </Button>
-            <Button size="sm" variant="accent" onClick={openCreate}>
+            <Button size="md" variant="accent" onClick={openCreate}>
               + 添加索引器
             </Button>
           </div>
@@ -261,10 +261,10 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <KpiCard label="ENABLED // 已启用站点" value={`${enabledList.length} / ${items.length}`} sub={`健康连通 ${okList.length} 个`} />
-        <KpiCard label="MOVIES // 电影索引" value={movieCnt} sub="参与电影频道检索" accentGreen />
-        <KpiCard label="SERIES // 电视剧索引" value={tvCnt} sub="参与剧集频道检索与订阅" />
-        <KpiCard label="ANIME // 动画片索引" value={animeCnt} sub="参与动画频道检索与追番" accentGreen />
+        <KpiCard label="ENABLED // 已启用站点" value={`${enabledList.length} / ${items.length}`} sub={`健康连通 ${okList.length} 个`} tone="default" />
+        <KpiCard label="MOVIES // 电影索引" value={movieCnt} sub="参与电影频道检索" tone="default" />
+        <KpiCard label="SERIES // 电视剧索引" value={tvCnt} sub="参与剧集频道检索与订阅" tone="default" />
+        <KpiCard label="ANIME // 动画片索引" value={animeCnt} sub="参与动画频道检索与追番" tone="default" />
       </div>
 
       {/* Indexers List: strictly ordered top-to-bottom by Movie -> TV -> Anime */}
@@ -380,14 +380,14 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
         dismissOnBackdrop={false}
         footer={
           <div className="w-full flex items-center justify-between gap-2 flex-wrap">
-            <Button size="sm" variant="outline" disabled={testingDraft} onClick={() => void handleTestDraft()}>
+            <Button size="md" variant="outline" disabled={testingDraft} onClick={() => void handleTestDraft()}>
               {testingDraft ? '测试中...' : '▶ 测试连通性'}
             </Button>
             <div className="flex items-center gap-2">
-              <Button size="sm" variant="outline" onClick={() => setModalOpen(false)}>
+              <Button size="md" variant="outline" onClick={() => setModalOpen(false)}>
                 取消
               </Button>
-              <Button size="sm" variant="accent" disabled={saving} onClick={() => void handleSave()}>
+              <Button size="md" variant="accent" disabled={saving} onClick={() => void handleSave()}>
                 {saving ? '保存中...' : 'APPLY // 保存'}
               </Button>
             </div>

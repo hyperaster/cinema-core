@@ -104,10 +104,10 @@ export function TaskDrawerModal({ open, mediaType, onClose, onChanged }: TaskDra
             下载完成后后台自动移库并清理下载器任务，异常项可在此查看报错并重试。
           </span>
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" disabled={syncing} onClick={() => void handleSync()}>
+            <Button size="md" variant="outline" disabled={syncing} onClick={() => void handleSync()}>
               {syncing ? '同步中...' : '↻ 同步状态'}
             </Button>
-            <Button size="sm" variant="accent" onClick={onClose}>
+            <Button size="md" variant="accent" onClick={onClose}>
               关闭
             </Button>
           </div>

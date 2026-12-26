@@ -435,10 +435,15 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <KpiCard label="DOWNLOADER // 下载器" value={dlLabel} sub={form.qb_url ? '已配置服务地址' : '尚未配置地址'} />
-        <KpiCard label="MEDIA SERVER // 媒体库" value={form.media_server_url && form.media_server_api_key_set ? msType.toUpperCase() : 'UNSET'} sub="EMBY / JELLYFIN 库内核查" accentGreen />
-        <KpiCard label="PROXY // 网络代理" value={form.proxy_enabled ? 'ENABLED' : 'DIRECT'} sub="外网索引与元数据路由" />
-        <KpiCard label="NOTIFY // 推送通知" value={form.ntfy_enabled ? 'ENABLED' : 'OFF'} sub="NTFY 内网优先自动回退" accentGreen />
+        <KpiCard label="DOWNLOADER // 下载器" value={dlLabel} sub={form.qb_url ? '已配置服务地址' : '尚未配置地址'} tone={form.qb_url ? 'ok' : 'default'} />
+        <KpiCard
+          label="MEDIA SERVER // 媒体库"
+          value={form.media_server_url && form.media_server_api_key_set ? msType.toUpperCase() : 'UNSET'}
+          sub="EMBY / JELLYFIN 库内核查"
+          tone={form.media_server_url && form.media_server_api_key_set ? 'ok' : 'default'}
+        />
+        <KpiCard label="PROXY // 网络代理" value={form.proxy_enabled ? 'ENABLED' : 'DIRECT'} sub="外网索引与元数据路由" tone={form.proxy_enabled ? 'ok' : 'default'} />
+        <KpiCard label="NOTIFY // 推送通知" value={form.ntfy_enabled ? 'ENABLED' : 'OFF'} sub="NTFY 内网优先自动回退" tone={form.ntfy_enabled ? 'ok' : 'default'} />
       </div>
 
       {/* True left-to-right shortest-column 2-col layout on fullscreen, sequential 01..08 on half-screen */}
@@ -506,11 +511,8 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           className="cm-panel"
           idx="02"
           title="DOWNLOADER // 下载终端设置"
-          headRight={
-            <Button size="sm" variant="topbar" disabled={testing === 'qb'} onClick={() => void runTest('qb')}>
-              {testing === 'qb' ? '检测中...' : '▶ 测试连接'}
-            </Button>
-          }
+          tag={dirtyDownloader ? 'UNSAVED' : form.qb_url ? 'READY' : 'UNSET'}
+          tagTone={dirtyDownloader ? 'warn' : form.qb_url ? 'ok' : ''}
         >
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
@@ -572,32 +574,39 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-              <span className={`ef-mono text-[11px] font-bold ${dirtyDownloader ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-                {dirtyDownloader ? '存在未保存的下载器改动。' : '下载器配置已同步。'}
-              </span>
-              <Button
-                size="sm"
-                variant="accent"
-                disabled={savingSection === 'downloader' || !dirtyDownloader}
-                onClick={() =>
-                  void saveSection(
-                    'downloader',
-                    {
-                      downloader_type: form.downloader_type,
-                      qb_url: form.qb_url,
-                      qb_category: form.qb_category,
-                      qb_username: form.qb_username,
-                      qb_password: form.qb_password,
-                      clear_qb_password: form.qb_password === '' && Boolean(saved.qb_password),
-                      qb_save_root: form.qb_save_root,
-                      qb_remote_root: form.qb_remote_root,
-                    },
-                    '下载器配置已保存',
-                  )
-                }
-              >
-                {savingSection === 'downloader' ? '保存中...' : 'APPLY // 保存'}
-              </Button>
+              {dirtyDownloader ? (
+                <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
+              ) : (
+                <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
+              )}
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button size="md" variant="outline" disabled={testing === 'qb'} onClick={() => void runTest('qb')}>
+                  {testing === 'qb' ? '检测中...' : '▶ 测试连接'}
+                </Button>
+                <Button
+                  size="md"
+                  variant="accent"
+                  disabled={savingSection === 'downloader' || !dirtyDownloader}
+                  onClick={() =>
+                    void saveSection(
+                      'downloader',
+                      {
+                        downloader_type: form.downloader_type,
+                        qb_url: form.qb_url,
+                        qb_category: form.qb_category,
+                        qb_username: form.qb_username,
+                        qb_password: form.qb_password,
+                        clear_qb_password: form.qb_password === '' && Boolean(saved.qb_password),
+                        qb_save_root: form.qb_save_root,
+                        qb_remote_root: form.qb_remote_root,
+                      },
+                      '下载器配置已保存',
+                    )
+                  }
+                >
+                  {savingSection === 'downloader' ? '保存中...' : 'APPLY // 保存'}
+                </Button>
+              </div>
             </div>
           </div>
         </Panel>
@@ -643,11 +652,13 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-              <span className={`ef-mono text-[11px] font-bold ${dirtyProxy ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-                {dirtyProxy ? '存在未保存的网络代理改动。' : '网络代理配置已同步。'}
-              </span>
+              {dirtyProxy ? (
+                <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
+              ) : (
+                <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
+              )}
               <Button
-                size="sm"
+                size="md"
                 variant="accent"
                 disabled={savingSection === 'proxy' || !dirtyProxy}
                 onClick={() =>
@@ -675,16 +686,8 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           className="cm-panel"
           idx="04"
           title="METADATA // 元数据接口"
-          headRight={
-            <div className="flex items-center gap-1.5">
-              <Button size="sm" variant="topbar" disabled={testing === 'tmdb'} onClick={() => void runTest('tmdb')}>
-                {testing === 'tmdb' ? '检测中...' : '▶ 测试 TMDB'}
-              </Button>
-              <Button size="sm" variant="topbar" disabled={testing === 'bgm'} onClick={() => void runTest('bgm')}>
-                {testing === 'bgm' ? '检测中...' : '▶ 测试 BANGUMI'}
-              </Button>
-            </div>
-          }
+          tag={dirtyMetadata ? 'UNSAVED' : form.tmdb_api_key ? 'READY' : 'UNSET'}
+          tagTone={dirtyMetadata ? 'warn' : form.tmdb_api_key ? 'ok' : ''}
         >
           <div className="flex flex-col gap-3">
             <Field
@@ -704,28 +707,38 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-              <span className={`ef-mono text-[11px] font-bold ${dirtyMetadata ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-                {dirtyMetadata ? '存在未保存的元数据密钥改动。' : '元数据接口已同步。'}
-              </span>
-              <Button
-                size="sm"
-                variant="accent"
-                disabled={savingSection === 'metadata' || !dirtyMetadata}
-                onClick={() =>
-                  void saveSection(
-                    'metadata',
-                    {
-                      tmdb_api_key: form.tmdb_api_key,
-                      clear_tmdb_api_key: form.tmdb_api_key === '' && Boolean(saved.tmdb_api_key),
-                      bgm_token: form.bgm_token,
-                      clear_bgm_token: form.bgm_token === '' && Boolean(saved.bgm_token),
-                    },
-                    '元数据配置已保存',
-                  )
-                }
-              >
-                {savingSection === 'metadata' ? '保存中...' : 'APPLY // 保存'}
-              </Button>
+              {dirtyMetadata ? (
+                <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
+              ) : (
+                <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
+              )}
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button size="md" variant="outline" disabled={testing === 'tmdb'} onClick={() => void runTest('tmdb')}>
+                  {testing === 'tmdb' ? '检测中...' : '▶ 测试 TMDB'}
+                </Button>
+                <Button size="md" variant="outline" disabled={testing === 'bgm'} onClick={() => void runTest('bgm')}>
+                  {testing === 'bgm' ? '检测中...' : '▶ 测试 BANGUMI'}
+                </Button>
+                <Button
+                  size="md"
+                  variant="accent"
+                  disabled={savingSection === 'metadata' || !dirtyMetadata}
+                  onClick={() =>
+                    void saveSection(
+                      'metadata',
+                      {
+                        tmdb_api_key: form.tmdb_api_key,
+                        clear_tmdb_api_key: form.tmdb_api_key === '' && Boolean(saved.tmdb_api_key),
+                        bgm_token: form.bgm_token,
+                        clear_bgm_token: form.bgm_token === '' && Boolean(saved.bgm_token),
+                      },
+                      '元数据配置已保存',
+                    )
+                  }
+                >
+                  {savingSection === 'metadata' ? '保存中...' : 'APPLY // 保存'}
+                </Button>
+              </div>
             </div>
           </div>
         </Panel>
@@ -758,11 +771,13 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-              <span className={`ef-mono text-[11px] font-bold ${dirtyPolicy ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-                {dirtyPolicy ? '存在未保存的策略改动。' : '停更与过滤策略已同步。'}
-              </span>
+              {dirtyPolicy ? (
+                <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
+              ) : (
+                <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
+              )}
               <Button
-                size="sm"
+                size="md"
                 variant="accent"
                 disabled={savingSection === 'policy' || !dirtyPolicy}
                 onClick={() => {
@@ -792,11 +807,8 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           className="cm-panel"
           idx="06"
           title="TEMPLATES // 目录命名模板"
-          headRight={
-            <Button size="sm" variant="topbar" onClick={() => void refreshPreview()}>
-              ↻ 预览输出
-            </Button>
-          }
+          tag={dirtyOrganizer ? 'UNSAVED' : form.split_naming_templates ? 'SPLIT' : 'UNIFIED'}
+          tagTone={dirtyOrganizer ? 'warn' : 'ok'}
         >
           <div className="flex flex-col gap-3">
             <PrefRow
@@ -900,35 +912,42 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-              <span className={`ef-mono text-[11px] font-bold ${dirtyOrganizer ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-                {dirtyOrganizer ? '存在未保存的目录与命名模板改动。' : '目录与命名模板已同步。'}
-              </span>
-              <Button
-                size="sm"
-                variant="accent"
-                disabled={savingSection === 'organizer' || !dirtyOrganizer}
-                onClick={() =>
-                  void saveSection(
-                    'organizer',
-                    {
-                      organize_keep_subtitles: form.organize_keep_subtitles,
-                      organize_overwrite: form.organize_overwrite,
-                      split_naming_templates: form.split_naming_templates,
-                      dir_movie: form.dir_movie,
-                      dir_tv: form.dir_tv,
-                      dir_anime: form.dir_anime,
-                      tpl_unified: form.tpl_unified,
-                      tpl_movie: form.tpl_movie,
-                      tpl_tv: form.tpl_tv,
-                      tpl_anime_tv: form.tpl_anime_tv,
-                      tpl_ova: form.tpl_ova,
-                    },
-                    '入库目录与命名模板已保存',
-                  )
-                }
-              >
-                {savingSection === 'organizer' ? '保存中...' : 'APPLY // 保存'}
-              </Button>
+              {dirtyOrganizer ? (
+                <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
+              ) : (
+                <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
+              )}
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button size="md" variant="outline" onClick={() => void refreshPreview()}>
+                  ↻ 预览输出
+                </Button>
+                <Button
+                  size="md"
+                  variant="accent"
+                  disabled={savingSection === 'organizer' || !dirtyOrganizer}
+                  onClick={() =>
+                    void saveSection(
+                      'organizer',
+                      {
+                        organize_keep_subtitles: form.organize_keep_subtitles,
+                        organize_overwrite: form.organize_overwrite,
+                        split_naming_templates: form.split_naming_templates,
+                        dir_movie: form.dir_movie,
+                        dir_tv: form.dir_tv,
+                        dir_anime: form.dir_anime,
+                        tpl_unified: form.tpl_unified,
+                        tpl_movie: form.tpl_movie,
+                        tpl_tv: form.tpl_tv,
+                        tpl_anime_tv: form.tpl_anime_tv,
+                        tpl_ova: form.tpl_ova,
+                      },
+                      '入库目录与命名模板已保存',
+                    )
+                  }
+                >
+                  {savingSection === 'organizer' ? '保存中...' : 'APPLY // 保存'}
+                </Button>
+              </div>
             </div>
           </div>
         </Panel>
@@ -939,11 +958,8 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           className="cm-panel"
           idx="07"
           title="MEDIA // 媒体库接口"
-          headRight={
-            <Button size="sm" variant="topbar" disabled={testing === 'media_server'} onClick={() => void runTest('media_server')}>
-              {testing === 'media_server' ? '检测中...' : '▶ 测试连接'}
-            </Button>
-          }
+          tag={dirtyMediaServer ? 'UNSAVED' : form.media_server_url ? 'READY' : 'UNSET'}
+          tagTone={dirtyMediaServer ? 'warn' : form.media_server_url ? 'ok' : ''}
         >
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
@@ -970,29 +986,36 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-              <span className={`ef-mono text-[11px] font-bold ${dirtyMediaServer ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-                {dirtyMediaServer ? '存在未保存的媒体库接口改动。' : '媒体库接口配置已同步。'}
-              </span>
-              <Button
-                size="sm"
-                variant="accent"
-                disabled={savingSection === 'media_server' || !dirtyMediaServer}
-                onClick={() =>
-                  void saveSection(
-                    'media_server',
-                    {
-                      media_server_type: form.media_server_type,
-                      media_server_url: form.media_server_url,
-                      media_server_api_key: form.media_server_api_key,
-                      clear_media_server_api_key:
-                        form.media_server_api_key === '' && Boolean(saved.media_server_api_key),
-                    },
-                    '媒体库接口配置已保存',
-                  )
-                }
-              >
-                {savingSection === 'media_server' ? '保存中...' : 'APPLY // 保存'}
-              </Button>
+              {dirtyMediaServer ? (
+                <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
+              ) : (
+                <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
+              )}
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button size="md" variant="outline" disabled={testing === 'media_server'} onClick={() => void runTest('media_server')}>
+                  {testing === 'media_server' ? '检测中...' : '▶ 测试连接'}
+                </Button>
+                <Button
+                  size="md"
+                  variant="accent"
+                  disabled={savingSection === 'media_server' || !dirtyMediaServer}
+                  onClick={() =>
+                    void saveSection(
+                      'media_server',
+                      {
+                        media_server_type: form.media_server_type,
+                        media_server_url: form.media_server_url,
+                        media_server_api_key: form.media_server_api_key,
+                        clear_media_server_api_key:
+                          form.media_server_api_key === '' && Boolean(saved.media_server_api_key),
+                      },
+                      '媒体库接口配置已保存',
+                    )
+                  }
+                >
+                  {savingSection === 'media_server' ? '保存中...' : 'APPLY // 保存'}
+                </Button>
+              </div>
             </div>
           </div>
         </Panel>
@@ -1048,15 +1071,17 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
-              <span className={`ef-mono text-[11px] font-bold ${dirtyNtfy ? 'text-[var(--warn)]' : 'text-[var(--text-3)]'}`}>
-                {dirtyNtfy ? '存在未保存的通知推送改动。' : '通知推送配置已同步。'}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button size="sm" variant="outline" disabled={testing === 'ntfy'} onClick={() => void runTest('ntfy')}>
+              {dirtyNtfy ? (
+                <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
+              ) : (
+                <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
+              )}
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button size="md" variant="outline" disabled={testing === 'ntfy'} onClick={() => void runTest('ntfy')}>
                   {testing === 'ntfy' ? '发送中...' : '发送测试通知'}
                 </Button>
                 <Button
-                  size="sm"
+                  size="md"
                   variant="accent"
                   disabled={savingSection === 'ntfy' || !dirtyNtfy}
                   onClick={() =>

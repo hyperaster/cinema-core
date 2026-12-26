@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cinemaApi, posterProxyUrl } from '../../api/client';
 import type { CardDensity, MediaType, SubscriptionItem } from '../../api/types';
-import { Button, OptionGroup, Panel, Switch, useDialog, useToast } from '../endfield';
+import { Button, OptionGroup, Panel, SearchBar, Switch, useDialog, useToast } from '../endfield';
 import { SubscriptionModal } from './SubscriptionModal';
 
 interface SubscriptionsPanelProps {
@@ -318,28 +318,15 @@ export function SubscriptionsPanel({
 
   const filterBar = (
     <div className="flex items-center gap-2 flex-wrap min-w-0">
-      <div className="flex-1 basis-[240px] min-w-0 flex items-center gap-2 px-3 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)]">
-        <span className="ef-mono text-[11px] font-bold text-[var(--accent-tag-fg)] shrink-0">SEARCH &gt;</span>
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={e => setSearchQuery(e.target.value)}
-          placeholder="搜索片名或字幕组"
-          className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-2 text-[13px] outline-none"
-        />
-        {searchQuery && (
-          <button
-            type="button"
-            aria-label="清空订阅搜索"
-            onClick={() => setSearchQuery('')}
-            className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold px-1 cursor-pointer shrink-0"
-          >
-            ✕
-          </button>
-        )}
-      </div>
+      <SearchBar
+        value={searchQuery}
+        onChange={setSearchQuery}
+        placeholder="搜索片名或字幕组"
+        clearLabel="清空订阅搜索"
+      />
 
       <OptionGroup
+        size="md"
         options={STATUS_FILTERS.map(f => ({
           value: f.value,
           label: f.value === 'stalled' && stalledCount > 0 ? `${f.label} (${stalledCount})` : f.label,

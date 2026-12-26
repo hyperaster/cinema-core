@@ -116,10 +116,10 @@ export function SubscriptionModal({
       dismissOnBackdrop={false}
       footer={
         <div className="w-full flex items-center justify-end gap-2">
-          <Button size="sm" variant="outline" onClick={onClose}>
+          <Button size="md" variant="outline" onClick={onClose}>
             取消
           </Button>
-          <Button size="sm" variant="accent" disabled={saving} onClick={() => void handleSave()}>
+          <Button size="md" variant="accent" disabled={saving} onClick={() => void handleSave()}>
             {saving ? '保存中...' : 'APPLY // 保存'}
           </Button>
         </div>

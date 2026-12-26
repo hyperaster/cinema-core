@@ -12,7 +12,7 @@ import type {
   PosterPageSize,
   SubscriptionItem,
 } from '../../api/types';
-import { Button, Dropdown, HeroBanner, KpiCard, Panel, useToast } from '../endfield';
+import { Button, Dropdown, HeroBanner, KpiCard, Panel, SearchBar, useToast } from '../endfield';
 import { MediaCard } from './MediaCard';
 import { MediaDetailModal } from './MediaDetailModal';
 import { SubscriptionsPanel } from './SubscriptionsPanel';
@@ -103,8 +103,22 @@ const WEEKDAY_SHORT: Record<number, string> = {
   7: '周日',
 };
 
-const chipCls = (active: boolean) =>
-  `ef-pressable px-3 py-1.5 text-[12px] font-bold border cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+const viewChipCls = (active: boolean) =>
+  `ef-pressable h-[32px] px-3 text-[12px] font-bold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+    active
+      ? 'ef-active-accent bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)]'
+      : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)] hover:border-[var(--text-2)]'
+  }`;
+
+const row1ChipCls = (active: boolean) =>
+  `ef-pressable h-[36px] px-3 text-[12.5px] font-bold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+    active
+      ? 'ef-active-accent bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)]'
+      : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)] hover:border-[var(--text-2)]'
+  }`;
+
+const row2ChipCls = (active: boolean) =>
+  `ef-pressable h-[32px] px-2.5 text-[12px] font-bold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
     active
       ? 'ef-active-accent bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)]'
       : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)] hover:border-[var(--text-2)]'
@@ -508,39 +522,49 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
     <section className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner kicker={meta.kicker} title={meta.title} desc={meta.subtitle} />
 
-      {/* 4-cell alternating white/green Endfield KPI Cards */}
+      {/* 4-cell Semantic 3-Color Endfield KPI Cards */}
       {mediaType === 'movie' ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
-            <KpiCard label="SUBSCRIPTIONS // 电影订阅" value={summary ? summary.sub_active : '—'} sub="持续监控出源的新片数" />
+            <KpiCard label="SUBSCRIPTIONS // 电影订阅" value={summary ? summary.sub_active : '—'} sub="持续监控出源的新片数" tone="default" />
           </div>
           <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
-            <KpiCard label="ORGANIZED // 累计入库" value={summary ? summary.organized : '—'} sub="已按电影模板迁移入库" accentGreen />
+            <KpiCard label="ORGANIZED // 累计入库" value={summary ? summary.organized : '—'} sub="已按电影模板迁移入库" tone="default" />
           </div>
           <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
-            <KpiCard label="DOWNLOADING // 后台任务" value={summary ? activeTaskCnt : '—'} sub="点击查看下载与异常重试" />
+            <KpiCard
+              label="DOWNLOADING // 后台任务"
+              value={summary ? activeTaskCnt : '—'}
+              sub="点击查看下载与异常重试"
+              tone={failedOrManualCnt > 0 ? 'danger' : 'default'}
+            />
           </div>
-          <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub="已启用且覆盖电影分类" accentGreen />
+          <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub="已启用且覆盖电影分类" tone="default" />
         </div>
       ) : mediaType === 'tv' ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
-            <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary ? summary.sub_active : '—'} sub="持续追踪更新的连载剧集" />
+            <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary ? summary.sub_active : '—'} sub="持续追踪更新的连载剧集" tone="default" />
           </div>
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
-            <KpiCard label="COMPLETED // 已完结" value={summary ? summary.sub_completed : '—'} sub="已完结归档订阅数" accentGreen />
+            <KpiCard label="COMPLETED // 已完结" value={summary ? summary.sub_completed : '—'} sub="已完结归档订阅数" tone="default" />
           </div>
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
-            <KpiCard label="STALLED // 疑似停更" value={summary ? summary.sub_stalled : '—'} sub="超过阈值未检出新集" />
+            <KpiCard
+              label="STALLED // 疑似停更"
+              value={summary ? summary.sub_stalled : '—'}
+              sub="超过阈值未检出新集"
+              tone={(summary?.sub_stalled ?? 0) > 0 ? 'danger' : 'default'}
+            />
           </div>
           <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
-            <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} accentGreen />
+            <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} tone="default" />
           </div>
         </div>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
-            <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary ? summary.sub_active : '—'} sub="持续追踪更新的动画订阅数" />
+            <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary ? summary.sub_active : '—'} sub="持续追踪更新的动画订阅数" tone="default" />
           </div>
           <div
             className="cursor-pointer"
@@ -559,14 +583,19 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                   ? `TV ${summary.anime_kinds.tv} · 剧场 ${summary.anime_kinds.movie} · OVA ${summary.anime_kinds.ova}`
                   : '正在读取放送统计'
               }
-              accentGreen
+              tone="default"
             />
           </div>
           <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
-            <KpiCard label="STALLED // 疑似停更" value={summary ? summary.sub_stalled : '—'} sub="超过阈值未检出新话" />
+            <KpiCard
+              label="STALLED // 疑似停更"
+              value={summary ? summary.sub_stalled : '—'}
+              sub="超过阈值未检出新话"
+              tone={(summary?.sub_stalled ?? 0) > 0 ? 'danger' : 'default'}
+            />
           </div>
           <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
-            <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} accentGreen />
+            <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} tone="default" />
           </div>
         </div>
       )}
@@ -583,7 +612,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                 role="tab"
                 aria-selected={active}
                 onClick={() => setSubTab(tab.id)}
-                className={chipCls(active)}
+                className={viewChipCls(active)}
               >
                 <span>{tab.label}</span>
                 {tab.badge && (
@@ -606,7 +635,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
             <button
               type="button"
               onClick={() => setTaskDrawerOpen(true)}
-              className={`ef-pressable px-2.5 py-1.5 text-[11.5px] font-bold border cursor-pointer inline-flex items-center gap-1.5 ${
+              className={`ef-pressable h-[32px] px-3 text-[12px] font-bold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
                 failedOrManualCnt > 0
                   ? 'bg-[var(--warn-bg)] border-[var(--warn)] text-[var(--warn)]'
                   : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)]'
@@ -644,40 +673,22 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
             }
           >
             <div className="flex flex-col gap-3.5">
-              {/* Row 1: Full-width Search stretched right up to mode buttons (matches VOICE HUB) */}
+              {/* Row 1: Shared SearchBar (36px) stretched flush against Row-1 mode buttons (36px) */}
               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <div className="flex-1 basis-[240px] min-w-0 flex items-center gap-2 px-3 bg-[var(--surface-2)] border border-[var(--border-strong)] focus-within:border-[var(--accent-ui)]">
-                  <span className="ef-mono text-[11px] font-bold text-[var(--accent-tag-fg)] shrink-0">
-                    SEARCH &gt;
-                  </span>
-                  <input
-                    type="text"
-                    value={query}
-                    onChange={e => setQuery(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        setCommittedQuery(query.trim());
-                        setPage(1);
-                      }
-                    }}
-                    placeholder="按片名搜索"
-                    className="flex-1 min-w-0 border-0 bg-transparent text-[var(--text)] py-2 text-[13px] outline-none"
-                  />
-                  {query && (
-                    <button
-                      type="button"
-                      aria-label="清空搜索"
-                      onClick={() => {
-                        setQuery('');
-                        setCommittedQuery('');
-                        setPage(1);
-                      }}
-                      className="border-0 bg-transparent text-[var(--text-3)] hover:text-[var(--text)] text-[12px] font-bold px-1 cursor-pointer shrink-0"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
+                <SearchBar
+                  value={query}
+                  onChange={setQuery}
+                  onClear={() => {
+                    setQuery('');
+                    setCommittedQuery('');
+                    setPage(1);
+                  }}
+                  onEnter={() => {
+                    setCommittedQuery(query.trim());
+                    setPage(1);
+                  }}
+                  placeholder="按片名搜索"
+                />
 
                 <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                   {chartOptions.map(c => (
@@ -685,7 +696,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                       key={c.value}
                       type="button"
                       onClick={() => handleSelectChart(c.value)}
-                      className={chipCls(chart === c.value && !committedQuery)}
+                      className={row1ChipCls(chart === c.value && !committedQuery)}
                     >
                       {c.label}
                     </button>
@@ -831,13 +842,13 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                       type="button"
                       title="仅展示尚未在媒体库中的作品"
                       onClick={() => setHideInLib(v => !v)}
-                      className={`ef-mono ${chipCls(hideInLib)}`}
+                      className={`ef-mono ${row2ChipCls(hideInLib)}`}
                     >
                       UNOWNED
                     </button>
                   </div>
 
-                  <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={resetFilters}>
+                  <Button size="sm" variant="outline" className="ml-auto shrink-0 h-[32px] !px-2.5 text-[12px]" onClick={resetFilters}>
                     重置筛选
                   </Button>
                 </div>
@@ -857,7 +868,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                           key={wd}
                           type="button"
                           onClick={() => setSelectedWeekday(wd)}
-                          className={chipCls(active)}
+                          className={row2ChipCls(active)}
                         >
                           <span>{WEEKDAY_SHORT[wd]}</span>
                           {isToday && (
@@ -876,7 +887,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                     <button
                       type="button"
                       onClick={() => setOnlyUnsubbed(v => !v)}
-                      className={`${chipCls(onlyUnsubbed)} ml-1`}
+                      className={`${row2ChipCls(onlyUnsubbed)} ml-1`}
                     >
                       仅看未订阅
                     </button>
@@ -884,7 +895,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                       type="button"
                       title="仅展示尚未在媒体库中的作品"
                       onClick={() => setHideInLib(v => !v)}
-                      className={`ef-mono ${chipCls(hideInLib)}`}
+                      className={`ef-mono ${row2ChipCls(hideInLib)}`}
                     >
                       UNOWNED
                     </button>
