@@ -128,6 +128,8 @@ export interface MediaItem {
   overview: string;
   poster_url: string;
   eps?: number;
+  season_episode_count?: number;
+  season_episode_offset?: number;
   platform?: string;
   tags?: string[];
   genres?: string[];
@@ -181,6 +183,7 @@ export interface AnimeCalendarGroup {
 export interface MediaKpiSummary {
   downloading: number;
   pending_organize: number;
+  failed_manual?: number;
   organized: number;
   indexers: number;
   sub_active: number;

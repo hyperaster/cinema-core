@@ -221,26 +221,31 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     const nextLayout: BrowseLayout = next.browse_layout || form.browse_layout || 'pagination';
     const nextDensity: CardDensity = next.card_density || form.card_density || 'standard';
     const nextSize: PosterPageSize = next.page_size || form.page_size || 30;
-    setForm(prev =>
-      prev ? { ...prev, browse_layout: nextLayout, card_density: nextDensity, page_size: nextSize } : prev,
-    );
-    onDisplayChanged?.(nextLayout, nextSize, nextDensity);
     try {
       const res = await cinemaApi.saveSettings({
         browse_layout: nextLayout,
         card_density: nextDensity,
         page_size: nextSize,
       });
+      const savedLayout = res.settings.browse_layout;
+      const savedDensity = res.settings.card_density;
+      const savedSize = res.settings.page_size;
+      setForm(prev =>
+        prev
+          ? { ...prev, browse_layout: savedLayout, card_density: savedDensity, page_size: savedSize }
+          : prev,
+      );
       setSaved(prev =>
         prev
           ? {
               ...prev,
-              browse_layout: res.settings.browse_layout,
-              card_density: res.settings.card_density,
-              page_size: res.settings.page_size,
+              browse_layout: savedLayout,
+              card_density: savedDensity,
+              page_size: savedSize,
             }
           : res.settings,
       );
+      onDisplayChanged?.(savedLayout, savedSize, savedDensity);
       onSaved();
       toast('界面显示设置已保存');
     } catch (e) {

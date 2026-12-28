@@ -1008,6 +1008,10 @@ class DataStore:
                 "SELECT COUNT(1) FROM download_tasks WHERE media_type=? AND status IN ('organizing','manual','failed')",
                 (media_type,),
             ).fetchone()[0]
+            t_failed_manual = con.execute(
+                "SELECT COUNT(1) FROM download_tasks WHERE media_type=? AND status IN ('manual','failed')",
+                (media_type,),
+            ).fetchone()[0]
             t_done = con.execute(
                 "SELECT COUNT(1) FROM download_tasks WHERE media_type=? AND status='organized'",
                 (media_type,),
@@ -1031,10 +1035,12 @@ class DataStore:
                 (media_type,),
             ).fetchone()[0]
             sub_stalled = con.execute(
-                "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND enabled=1 AND status='ongoing' "
-                "AND media_type != 'movie' AND anime_kind != 'movie' "
+                "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND ("
+                "status='paused' OR ("
+                "enabled=1 AND status='ongoing' AND media_type != 'movie' AND anime_kind != 'movie' "
                 "AND (total_episodes = 0 OR current_episode < total_episodes) "
-                "AND ((last_episode_at > 0 AND last_episode_at < ?) OR (last_episode_at = 0 AND created_at < ?))",
+                "AND ((last_episode_at > 0 AND last_episode_at < ?) OR (last_episode_at = 0 AND created_at < ?))"
+                "))",
                 (media_type, cutoff, cutoff),
             ).fetchone()[0]
             anime_kinds = {"tv": 0, "movie": 0, "ova": 0}
@@ -1049,6 +1055,7 @@ class DataStore:
             return {
                 "downloading": int(t_active),
                 "pending_organize": int(t_pending),
+                "failed_manual": int(t_failed_manual),
                 "organized": int(t_done),
                 "indexers": int(idx_count),
                 "sub_active": int(sub_active),

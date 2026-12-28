@@ -166,8 +166,11 @@ function subscriptionMatchesItem(sub: SubscriptionItem, item: MediaItem): boolea
 
   const skipSeason = item.media_type !== 'anime' || item.anime_kind === 'movie' || sub.anime_kind === 'movie';
   if (!skipSeason && itemSeasonNumber(item) !== (Number(sub.season) || 1)) return false;
-
   if (itemTmdb && subTmdb && itemTmdb === subTmdb) return true;
+
+  const itemYear = String(item.year || '').trim();
+  const subYear = String(sub.year || '').trim();
+  if (itemYear && subYear && itemYear !== subYear) return false;
   return (
     titlesOverlap(item.title, sub.title) ||
     (Boolean(item.original_title) && Boolean(sub.original_title) && titlesOverlap(item.original_title, sub.original_title))
@@ -273,6 +276,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
   const [loadErr, setLoadErr] = useState('');
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const prevLayoutSizeRef = useRef(`${browseLayout}:${pageSize}`);
+  const discoverReqSeqRef = useRef(0);
 
   // Seasonal calendar state (Mon-Sun only, no 全周)
   const [calendar, setCalendar] = useState<AnimeCalendarGroup[]>([]);
@@ -300,6 +304,8 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
       overview: '',
       poster_url: sub.poster_url,
       eps: sub.total_episodes || undefined,
+      season_episode_count: sub.total_episodes || undefined,
+      season_episode_offset: Math.abs(Number(sub.episode_offset) || 0) || undefined,
     };
     setSelectedSeason(sub.season || 1);
     setSelectedItem(item);
@@ -320,6 +326,17 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
   }, [mediaType]);
 
   const isItemSubscribed = (it: MediaItem) => subsList.some(sub => subscriptionMatchesItem(sub, it));
+
+  const bumpRefresh = useCallback(() => {
+    DISCOVER_CACHE.clear();
+    setRefreshTick(n => n + 1);
+  }, []);
+
+  const requestNextPage = () => {
+    if (loading || loadingMore || page >= totalPages) return;
+    setLoadingMore(true);
+    setPage(p => (p < totalPages ? p + 1 : p));
+  };
 
   const discoverParams = useMemo(() => {
     const params: Record<string, string> = {
@@ -367,11 +384,15 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
         setTotalResults(res.total_results);
         setFiltersMeta(res.filters);
         setLoadErr('');
+        if (Number.isInteger(res.page) && res.page > 0 && res.page !== page) {
+          setPage(res.page);
+        }
       };
 
       if (!bypassCache) {
         const cached = cacheGet(cacheKey);
         if (cached) {
+          discoverReqSeqRef.current += 1;
           discoverAbortRef.current?.abort();
           applyResult(cached);
           setLoading(false);
@@ -380,6 +401,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
         }
       }
 
+      const reqSeq = ++discoverReqSeqRef.current;
       discoverAbortRef.current?.abort();
       const ctrl = new AbortController();
       discoverAbortRef.current = ctrl;
@@ -392,15 +414,15 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
       setLoadErr('');
       try {
         const res = await cinemaApi.discoverMedia(mediaType, discoverParams, ctrl.signal);
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || reqSeq !== discoverReqSeqRef.current) return;
         cacheSet(cacheKey, res);
         applyResult(res);
       } catch (e) {
-        if (ctrl.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
+        if (ctrl.signal.aborted || reqSeq !== discoverReqSeqRef.current || (e instanceof DOMException && e.name === 'AbortError')) return;
         if (!append) setItems([]);
         setLoadErr(e instanceof Error ? e.message : String(e));
       } finally {
-        if (!ctrl.signal.aborted) {
+        if (!ctrl.signal.aborted && reqSeq === discoverReqSeqRef.current) {
           setLoading(false);
           setLoadingMore(false);
         }
@@ -437,8 +459,12 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
 
   // Debounce rapid filter switches (200ms) while aborting stale requests so clicks never pile up
   useEffect(() => {
-    if (subTab !== 'discover') return;
+    if (subTab !== 'discover') {
+      discoverAbortRef.current?.abort();
+      return;
+    }
     if (mediaType === 'anime' && chart === 'seasonal' && !committedQuery) {
+      discoverAbortRef.current?.abort();
       void loadCalendar(selectedWeekday);
       return;
     }
@@ -447,11 +473,12 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
       void loadDiscover(false);
       return;
     }
+    discoverAbortRef.current?.abort();
     const timer = window.setTimeout(() => {
       void loadDiscover(false);
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [subTab, mediaType, chart, committedQuery, selectedWeekday, discoverParams, loadDiscover, loadCalendar]);
+  }, [subTab, mediaType, chart, committedQuery, selectedWeekday, discoverParams, loadDiscover, loadCalendar, refreshTick]);
 
   useEffect(() => {
     return () => {
@@ -470,6 +497,8 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
     const obs = new IntersectionObserver(
       entries => {
         if (entries.some(e => e.isIntersecting)) {
+          if (loading || loadingMore) return;
+          setLoadingMore(true);
           setPage(p => (p < totalPages ? p + 1 : p));
         }
       },
@@ -602,7 +631,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
   const seasonalCountDisplay = summary ? (summary.seasonal_total ?? 0) : '—';
   const activeYearOptions = chart === 'ranking' ? rankingYearOptions : discoverYearOptions;
   const activeTaskCnt = (summary?.downloading ?? 0) + (summary?.pending_organize ?? 0);
-  const failedOrManualCnt = summary?.pending_organize ?? 0;
+  const failedOrManualCnt = summary?.failed_manual ?? summary?.pending_organize ?? 0;
 
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
@@ -1094,7 +1123,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                             size="sm"
                             variant="outline"
                             disabled={loadingMore}
-                            onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                            onClick={requestNextPage}
                           >
                             {loadingMore ? '加载中...' : '加载更多'}
                           </Button>
@@ -1167,7 +1196,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
             mediaType={mediaType}
             cardDensity={cardDensity}
             refreshSignal={refreshTick}
-            onChanged={() => setRefreshTick(n => n + 1)}
+            onChanged={bumpRefresh}
             onQuickSearch={handleQuickSearchFromSub}
           />
         </div>
@@ -1183,10 +1212,10 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
           setSelectedSeason(undefined);
         }}
         onTaskCreated={() => {
-          setRefreshTick(n => n + 1);
+          bumpRefresh();
         }}
         onSubscribed={() => {
-          setRefreshTick(n => n + 1);
+          bumpRefresh();
         }}
       />
 
@@ -1194,7 +1223,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
         open={taskDrawerOpen}
         mediaType={mediaType}
         onClose={() => setTaskDrawerOpen(false)}
-        onChanged={() => setRefreshTick(n => n + 1)}
+        onChanged={bumpRefresh}
       />
     </section>
   );

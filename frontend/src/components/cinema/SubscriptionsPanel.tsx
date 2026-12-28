@@ -86,7 +86,7 @@ export function SubscriptionsPanel({
   const filtered = useMemo(
     () =>
       allItems.filter(it => {
-        if (statusFilter === 'ongoing' && (it.status !== 'ongoing' || it.is_stalled)) return false;
+        if (statusFilter === 'ongoing' && (it.status !== 'ongoing' || !it.enabled || it.is_stalled)) return false;
         if (statusFilter === 'completed' && it.status !== 'completed') return false;
         if (statusFilter === 'stalled' && !isSubStalledOrPaused(it)) return false;
         if (qLower) {

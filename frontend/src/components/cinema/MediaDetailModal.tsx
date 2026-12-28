@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cinemaApi, posterProxyUrl } from '../../api/client';
 import type {
   MediaItem,
@@ -86,6 +86,8 @@ export function MediaDetailModal({
   const [resFilter, setResFilter] = useState<ResFilter>('');
   const [featFilter, setFeatFilter] = useState<FeatFilter>('');
   const [targetPreview, setTargetPreview] = useState('');
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchSeqRef = useRef(0);
 
   const itemId = item ? (item.source === 'bangumi' ? item.bgm_id : item.tmdb_id) : '';
   const itemMediaType = item?.media_type ?? 'movie';
@@ -94,6 +96,10 @@ export function MediaDetailModal({
 
   useEffect(() => {
     if (!open || !item) return;
+    searchSeqRef.current += 1;
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    setSearching(false);
     setDetail(item);
     setTorrents([]);
     setGroups([]);
@@ -113,7 +119,13 @@ export function MediaDetailModal({
       .mediaDetail(itemMediaType, itemId, itemSource, itemAnimeKind)
       .then(res => {
         if (cancelled) return;
-        setDetail(res.item);
+        setDetail({
+          ...res.item,
+          season_episode_count:
+            res.item.season_episode_count ?? item.season_episode_count,
+          season_episode_offset:
+            res.item.season_episode_offset ?? item.season_episode_offset,
+        });
         if (!initialSeason && res.item.seasons && res.item.seasons.length > 0) {
           setSeason(res.item.seasons[0].season_number || 1);
         }
@@ -124,10 +136,32 @@ export function MediaDetailModal({
       });
     return () => {
       cancelled = true;
+      searchSeqRef.current += 1;
+      searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
     };
-  }, [open, itemId, itemMediaType, itemSource, itemAnimeKind, initialSeason]);
+  }, [
+    open,
+    itemId,
+    itemMediaType,
+    itemSource,
+    itemAnimeKind,
+    initialSeason,
+    item?.season_episode_count,
+    item?.season_episode_offset,
+  ]);
 
-  const activeItem = detail || item;
+  const detailMatchesItem = (d: MediaItem | null, it: MediaItem | null) => {
+    if (!d || !it || d.media_type !== it.media_type) return false;
+    const dbgm = String(d.bgm_id || '').trim();
+    const ibgm = String(it.bgm_id || '').trim();
+    if (dbgm && ibgm) return dbgm === ibgm;
+    const dtmdb = String(d.tmdb_id || '').trim();
+    const itmdb = String(it.tmdb_id || '').trim();
+    if (dtmdb && itmdb) return dtmdb === itmdb;
+    return d.title === it.title;
+  };
+  const activeItem = detailMatchesItem(detail, item) ? detail : item;
   const autoAnimeKind = activeItem?.media_type === 'anime' ? (activeItem.anime_kind || 'tv') : '';
 
   // Live server-rendered target library path preview
@@ -175,7 +209,18 @@ export function MediaDetailModal({
     return groups
       .map(g => {
         const matched = g.items.filter(t => matchesTorrentFilters(t, resFilter, featFilter));
-        return { ...g, items: matched, count: matched.length };
+        return {
+          ...g,
+          items: matched,
+          count: matched.length,
+          episode_count: new Set(
+            matched
+              .filter(t => !t.is_pack && typeof t.episode === 'number' && t.episode > 0)
+              .map(t => `${t.season ?? ''}:${t.episode}`),
+          ).size,
+          pack_count: matched.filter(t => t.is_pack).length,
+          resolutions: Array.from(new Set(matched.map(t => t.resolution).filter(Boolean))),
+        };
       })
       .filter(g => g.items.length > 0);
   }, [groups, resFilter, featFilter]);
@@ -198,24 +243,42 @@ export function MediaDetailModal({
   const isMovieSubscribed = useMemo(() => {
     if (localMovieSubbed) return true;
     if (!activeItem || activeItem.media_type !== 'movie') return false;
-    return existingSubs.some(
-      s =>
-        s.media_type === 'movie' &&
-        ((activeItem.tmdb_id && s.tmdb_id === activeItem.tmdb_id) ||
-          s.title.toLowerCase() === activeItem.title.toLowerCase()),
-    );
+    return existingSubs.some(s => {
+      if (s.media_type !== 'movie') return false;
+      const itemTmdb = String(activeItem.tmdb_id || '').trim();
+      const subTmdb = String(s.tmdb_id || '').trim();
+      if (itemTmdb && subTmdb) return itemTmdb === subTmdb;
+      if (itemTmdb && !subTmdb) return false;
+      const itemTitle = String(activeItem.title || '').trim().toLowerCase();
+      const subTitle = String(s.title || '').trim().toLowerCase();
+      if (!itemTitle || itemTitle !== subTitle) return false;
+      const itemYear = String(activeItem.year || '').trim();
+      const subYear = String(s.year || '').trim();
+      return !itemYear || !subYear || itemYear === subYear;
+    });
   }, [activeItem, existingSubs, localMovieSubbed]);
 
   const subscribedSubgroups = useMemo(() => {
     const out = new Set<string>(localSubbedGroups);
     if (!activeItem) return out;
     for (const s of existingSubs) {
-      const sameWork =
-        (activeItem.tmdb_id && s.tmdb_id === activeItem.tmdb_id) ||
-        (activeItem.bgm_id && s.bgm_id === activeItem.bgm_id) ||
-        s.title.toLowerCase() === activeItem.title.toLowerCase();
-      if (sameWork && (s.season || 1) === season && s.subgroup) {
-        out.add(s.subgroup.toLowerCase());
+      if (activeItem.media_type === 'anime' && activeItem.anime_kind && s.anime_kind && activeItem.anime_kind !== s.anime_kind) {
+        continue;
+      }
+      const itemBgm = String(activeItem.bgm_id || '').trim();
+      const subBgm = String(s.bgm_id || '').trim();
+      const itemTmdb = String(activeItem.tmdb_id || '').trim();
+      const subTmdb = String(s.tmdb_id || '').trim();
+      let sameWork = false;
+      if (itemBgm && subBgm) {
+        sameWork = itemBgm === subBgm;
+      } else if (itemTmdb && subTmdb) {
+        sameWork = itemTmdb === subTmdb;
+      } else {
+        sameWork = String(activeItem.title || '').trim().toLowerCase() === String(s.title || '').trim().toLowerCase();
+      }
+      if (sameWork && (Number(s.season) || 1) === season) {
+        out.add(s.subgroup ? s.subgroup.toLowerCase() : '__other__');
       }
     }
     return out;
@@ -223,20 +286,30 @@ export function MediaDetailModal({
 
   const runSmartSearch = useCallback(async () => {
     if (!activeItem) return;
+    searchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    searchAbortRef.current = ctrl;
+    const seq = ++searchSeqRef.current;
     setSearching(true);
     setSearchNote('');
     try {
       const seasonInfo = activeItem.seasons?.find(s => s.season_number === season);
-      const res = await cinemaApi.smartSearchMedia({
-        media_type: activeItem.media_type,
-        title: activeItem.title,
-        original_title: activeItem.original_title || activeItem.title,
-        year: activeItem.year,
-        season,
-        anime_kind: autoAnimeKind,
-        season_episode_count: seasonInfo?.episode_count || 0,
-        season_episode_offset: seasonInfo?.episode_offset || 0,
-      });
+      const res = await cinemaApi.smartSearchMedia(
+        {
+          media_type: activeItem.media_type,
+          title: activeItem.title,
+          original_title: activeItem.original_title || activeItem.title,
+          year: activeItem.year,
+          season,
+          anime_kind: autoAnimeKind,
+          season_episode_count:
+            seasonInfo?.episode_count || activeItem.season_episode_count || activeItem.eps || 0,
+          season_episode_offset:
+            seasonInfo?.episode_offset || activeItem.season_episode_offset || 0,
+        },
+        ctrl.signal,
+      );
+      if (ctrl.signal.aborted || seq !== searchSeqRef.current) return;
       setTorrents(res.results);
       setGroups(res.groups);
       if (res.message) {
@@ -248,9 +321,10 @@ export function MediaDetailModal({
         );
       }
     } catch (e) {
+      if (ctrl.signal.aborted || seq !== searchSeqRef.current) return;
       toast(e instanceof Error ? e.message : String(e));
     } finally {
-      setSearching(false);
+      if (!ctrl.signal.aborted && seq === searchSeqRef.current) setSearching(false);
     }
   }, [activeItem, season, autoAnimeKind, toast]);
 
@@ -332,7 +406,8 @@ export function MediaDetailModal({
     setSubbingGroup(key);
     try {
       const seasonInfo = activeItem.seasons?.find(s => s.season_number === season);
-      const totalEps = seasonInfo?.episode_count || activeItem.eps || activeItem.number_of_episodes || 0;
+      const totalEps =
+        seasonInfo?.episode_count || activeItem.season_episode_count || activeItem.eps || activeItem.number_of_episodes || 0;
       const indexerIds = Array.from(
         new Set(grp.items.map(x => x.indexer_id).filter(id => id > 0)),
       );
@@ -355,13 +430,11 @@ export function MediaDetailModal({
         rss_url: grp.rss_url || '',
         indexer_ids: indexerIds,
       });
-      if (sg) {
-        setLocalSubbedGroups(prev => {
-          const next = new Set(prev);
-          next.add(sg.toLowerCase());
-          return next;
-        });
-      }
+      setLocalSubbedGroups(prev => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
       toast(
         sg
           ? `已锁定字幕组「${sg}」开启第 ${season} 季订阅`
@@ -471,6 +544,10 @@ export function MediaDetailModal({
                       value={String(season)}
                       onChange={v => {
                         const nextS = Number(v) || 1;
+                        searchSeqRef.current += 1;
+                        searchAbortRef.current?.abort();
+                        searchAbortRef.current = null;
+                        setSearching(false);
                         setSeason(nextS);
                         setTorrents([]);
                         setGroups([]);
@@ -664,7 +741,7 @@ export function MediaDetailModal({
             <div className="divide-y divide-[var(--border-strong)]">
               {filteredGroups.map(grp => {
                 const grpKey = grp.subgroup.toLowerCase() || '__other__';
-                const alreadySub = Boolean(grp.subgroup && subscribedSubgroups.has(grp.subgroup.toLowerCase()));
+                const alreadySub = subscribedSubgroups.has(grpKey);
                 const isSubbing = subbingGroup === grpKey;
                 return (
                   <div key={grpKey} className="p-3 bg-[var(--surface)] flex flex-col gap-2.5">
