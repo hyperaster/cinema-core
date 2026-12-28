@@ -579,8 +579,67 @@ class TmdbClient:
 
     def get_detail(self, media_type: str, tmdb_id: str) -> dict[str, Any]:
         is_movie = media_type == "movie"
-        raw = self._get(f"/{'movie' if is_movie else 'tv'}/{tmdb_id}", ttl_sec=3600)
+        raw = self._get(
+            f"/{'movie' if is_movie else 'tv'}/{tmdb_id}",
+            params={"append_to_response": "translations,alternative_titles"},
+            ttl_sec=3600,
+        )
         item = self._normalize_item(raw, media_type)
+
+        # Resolve an English release title for international indexers (e.g. 独行月球 -> Moon Man).
+        english_title = ""
+        translations = (raw.get("translations") or {}).get("translations") or []
+        if isinstance(translations, list):
+            us_title = ""
+            gb_title = ""
+            any_title = ""
+            for tr in translations:
+                if not isinstance(tr, dict):
+                    continue
+                if str(tr.get("iso_639_1") or "").strip().lower() != "en":
+                    continue
+                data = tr.get("data") if isinstance(tr.get("data"), dict) else {}
+                cand = str((data.get("title") if is_movie else data.get("name")) or "").strip()
+                if not cand:
+                    continue
+                region = str(tr.get("iso_3166_1") or "").strip().upper()
+                if region == "US" and not us_title:
+                    us_title = cand
+                elif region == "GB" and not gb_title:
+                    gb_title = cand
+                if not any_title:
+                    any_title = cand
+            english_title = us_title or gb_title or any_title
+        if not english_title:
+            alt_block = raw.get("alternative_titles") or {}
+            alt_list = (
+                alt_block.get("titles" if is_movie else "results")
+                if isinstance(alt_block, dict)
+                else []
+            ) or []
+            if isinstance(alt_list, list):
+                alt_us = ""
+                alt_gb = ""
+                for alt in alt_list:
+                    if not isinstance(alt, dict):
+                        continue
+                    region = str(alt.get("iso_3166_1") or "").strip().upper()
+                    if region not in ("US", "GB"):
+                        continue
+                    cand = str(alt.get("title") or "").strip()
+                    if not cand:
+                        continue
+                    if region == "US" and not alt_us:
+                        alt_us = cand
+                    elif region == "GB" and not alt_gb:
+                        alt_gb = cand
+                english_title = alt_us or alt_gb
+        if not english_title:
+            orig = str(item.get("original_title") or "").strip()
+            if orig and all(ord(c) < 128 for c in orig):
+                english_title = orig
+        item["english_title"] = english_title
+
         item["genres"] = [str(g.get("name") or "") for g in (raw.get("genres") or []) if isinstance(g, dict)]
         item["status"] = str(raw.get("status") or "")
         item["is_completed"] = item["status"].lower() in ("ended", "canceled", "released")
@@ -613,3 +672,15 @@ class TmdbClient:
         item["seasons"] = seasons
         item["number_of_episodes"] = int(raw.get("number_of_episodes") or 0)
         return item
+
+    def resolve_english_title(self, media_type: str, tmdb_id: str) -> str:
+        """Best-effort English release title lookup via cached TMDB detail (never raises)."""
+        tid = str(tmdb_id or "").strip()
+        mt = str(media_type or "").strip().lower()
+        if not tid or mt not in ("movie", "tv"):
+            return ""
+        try:
+            detail = self.get_detail(mt, tid)
+        except Exception:
+            return ""
+        return str(detail.get("english_title") or "").strip()

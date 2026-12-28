@@ -313,7 +313,7 @@ class DataStore:
             if n <= 90:
                 return 80
             return 100
-        if key == "qb_auto_delete_completed" or key == "inventory_monitor_enabled":
+        if key in ("qb_auto_delete_completed", "inventory_monitor_enabled", "auto_delete_organized_task"):
             if isinstance(val, bool):
                 return val
             if isinstance(val, (int, float)):
@@ -358,6 +358,10 @@ class DataStore:
         out["browse_layout"] = self._sanitize_display_setting("browse_layout", out.get("browse_layout"))
         out["card_density"] = self._sanitize_display_setting("card_density", out.get("card_density"))
         out["page_size"] = self._sanitize_display_setting("page_size", out.get("page_size"))
+        # Migration: drop legacy 'HC' default exclude keyword that blocked Chinese HD/WEB releases
+        gkw = out.get("global_exclude_keywords")
+        if isinstance(gkw, list) and [str(x) for x in gkw] == ["720p", "720P", "CAM", "TS", "HC", "TC"]:
+            out["global_exclude_keywords"] = ["720p", "720P", "CAM", "TS", "TC"]
         # Seamless migration from legacy ntfy_url -> ntfy_host
         if not str(out.get("ntfy_host") or "").strip() and not str(out.get("ntfy_base") or "").strip():
             legacy_ntfy = str(out.get("ntfy_url") or "").strip()
@@ -773,7 +777,10 @@ class DataStore:
             rows = con.execute(sql, params).fetchall()
             items = [self._row_to_sub(r, now, cutoff) for r in rows]
         if status_filter == "stalled":
-            items = [i for i in items if i["is_stalled"] or i["status"] == "paused"]
+            items = [
+                i for i in items
+                if i["is_stalled"] or i["status"] == "paused" or (not i["enabled"] and i["status"] != "completed")
+            ]
         return items
 
     def get_subscription(self, sub_id: int, stalled_days: int = 14) -> Optional[dict[str, Any]]:
@@ -935,10 +942,12 @@ class DataStore:
             return cur.rowcount > 0
 
     def list_dispatched_episodes(self, sub_id: int) -> set[tuple[int, int]]:
+        cutoff = _now() - 600
         with self._conn() as con:
             rows = con.execute(
-                "SELECT season, episode FROM download_tasks WHERE subscription_id = ? AND status != 'failed'",
-                (int(sub_id),),
+                "SELECT season, episode FROM download_tasks WHERE subscription_id = ? AND status != 'failed' "
+                "AND NOT (torrent_hash = '' AND status = 'downloading' AND created_at < ?)",
+                (int(sub_id), cutoff),
             ).fetchall()
             return {(int(r["season"]), int(r["episode"])) for r in rows}
 
@@ -1044,13 +1053,17 @@ class DataStore:
                 "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND enabled=1 AND status='ongoing'",
                 (media_type,),
             ).fetchone()[0]
+            sub_total = con.execute(
+                "SELECT COUNT(1) FROM subscriptions WHERE media_type=?",
+                (media_type,),
+            ).fetchone()[0]
             sub_completed = con.execute(
                 "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND status='completed'",
                 (media_type,),
             ).fetchone()[0]
             sub_stalled = con.execute(
                 "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND ("
-                "status='paused' OR ("
+                "status='paused' OR (enabled=0 AND status != 'completed') OR ("
                 "enabled=1 AND status='ongoing' AND media_type != 'movie' AND anime_kind != 'movie' "
                 "AND (total_episodes = 0 OR current_episode < total_episodes) "
                 "AND ((last_episode_at > 0 AND last_episode_at < ?) OR (last_episode_at = 0 AND created_at < ?))"
@@ -1072,6 +1085,7 @@ class DataStore:
                 "failed_manual": int(t_failed_manual),
                 "organized": int(t_done),
                 "indexers": int(idx_count),
+                "sub_total": int(sub_total),
                 "sub_active": int(sub_active),
                 "sub_completed": int(sub_completed),
                 "sub_stalled": int(sub_stalled),

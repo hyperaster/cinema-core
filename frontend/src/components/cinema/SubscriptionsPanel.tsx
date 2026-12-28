@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cinemaApi, posterProxyUrl } from '../../api/client';
 import type { CardDensity, MediaType, SubscriptionItem } from '../../api/types';
 import { Button, OptionGroup, Panel, SearchBar, Switch, useDialog, useToast } from '../endfield';
@@ -8,6 +8,7 @@ interface SubscriptionsPanelProps {
   mediaType: MediaType;
   cardDensity: CardDensity;
   refreshSignal: number;
+  initialSubs?: SubscriptionItem[];
   onChanged: () => void;
   onQuickSearch: (sub: SubscriptionItem) => void;
 }
@@ -32,7 +33,7 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 };
 
 function isSubStalledOrPaused(sub: SubscriptionItem): boolean {
-  return Boolean(sub.is_stalled || sub.status === 'paused');
+  return Boolean(sub.is_stalled || sub.status === 'paused' || (!sub.enabled && sub.status !== 'completed'));
 }
 
 function isMovieReady(sub: SubscriptionItem): boolean {
@@ -48,39 +49,100 @@ export function SubscriptionsPanel({
   mediaType,
   cardDensity,
   refreshSignal,
+  initialSubs = [],
   onChanged,
   onQuickSearch,
 }: SubscriptionsPanelProps) {
   const { toast } = useToast();
   const { confirm } = useDialog();
 
-  const [allItems, setAllItems] = useState<SubscriptionItem[]>([]);
+  const [allItems, setAllItems] = useState<SubscriptionItem[]>(initialSubs);
   const [posterErrors, setPosterErrors] = useState<Set<string>>(new Set());
   const [stalledDays, setStalledDays] = useState(14);
   const [statusFilter, setStatusFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialSubs.length === 0);
   const [checkingAll, setCheckingAll] = useState(false);
   const [syncingLib, setSyncingLib] = useState(false);
+  const [syncWarning, setSyncWarning] = useState('');
+  const hasLibLoadedRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SubscriptionItem | null>(null);
 
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const seq = ++reqSeqRef.current;
     try {
-      const res = await cinemaApi.listSubscriptions({ media_type: mediaType, include_library: true });
+      const res = await cinemaApi.listSubscriptions(
+        { media_type: mediaType, include_library: true },
+        { signal: ctrl.signal },
+      );
+      if (seq !== reqSeqRef.current) return;
+      hasLibLoadedRef.current = true;
       setAllItems(res.items);
       setStalledDays(res.stalled_days);
+      setSyncWarning('');
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      if (
+        ctrl.signal.aborted ||
+        (e instanceof Error && e.name === 'AbortError') ||
+        seq !== reqSeqRef.current
+      ) {
+        return;
+      }
+      setSyncWarning(e instanceof Error ? e.message : String(e));
+      try {
+        const fast = await cinemaApi.listSubscriptions(
+          { media_type: mediaType },
+          { signal: ctrl.signal },
+        );
+        if (seq === reqSeqRef.current) {
+          setAllItems(fast.items);
+          setStalledDays(fast.stalled_days);
+        }
+      } catch (fastErr) {
+        if (
+          ctrl.signal.aborted ||
+          (fastErr instanceof Error && fastErr.name === 'AbortError') ||
+          seq !== reqSeqRef.current
+        ) {
+          return;
+        }
+      }
     } finally {
+      if (seq === reqSeqRef.current) setLoading(false);
+    }
+  }, [mediaType]);
+
+  useEffect(() => {
+    hasLibLoadedRef.current = false;
+    setAllItems(initialSubs);
+    setLoading(initialSubs.length === 0);
+    setSyncWarning('');
+  }, [mediaType]);
+
+  useEffect(() => {
+    if (initialSubs.length === 0) return;
+    if (!hasLibLoadedRef.current || allItems.length === 0) {
+      setAllItems(initialSubs);
       setLoading(false);
     }
-  }, [mediaType, toast]);
+  }, [initialSubs, allItems.length]);
 
   useEffect(() => {
     void load();
   }, [load, refreshSignal]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const qLower = searchQuery.trim().toLowerCase();
   const filtered = useMemo(
@@ -91,7 +153,7 @@ export function SubscriptionsPanel({
         if (statusFilter === 'stalled' && !isSubStalledOrPaused(it)) return false;
         if (qLower) {
           const compact = (v: string) => v.toLowerCase().replace(/[\s·‧・•:：!！?？,，。.、\-_—~～'"“”‘’「」『』【】\[\]()（）]+/g, '');
-          const hay = `${it.title || ''} ${it.original_title || ''} ${it.subgroup || ''}`;
+          const hay = `${it.title || ''} ${it.original_title || ''} ${it.subgroup || ''} ${it.bgm_id || ''} ${it.tmdb_id || ''} ${it.year || ''}`;
           if (!hay.toLowerCase().includes(qLower)) {
             const qCompact = compact(searchQuery);
             const hayCompact = compact(hay);
@@ -119,7 +181,7 @@ export function SubscriptionsPanel({
     try {
       await cinemaApi.updateSubscription(sub.id, {
         enabled: next,
-        status: next && sub.status === 'paused' ? 'ongoing' : sub.status,
+        status: sub.status === 'completed' ? 'completed' : next ? 'ongoing' : 'paused',
       });
       await load();
       onChanged();
@@ -392,6 +454,14 @@ export function SubscriptionsPanel({
       >
         <div className="flex flex-col gap-3.5">
           {filterBar}
+          {syncWarning && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[var(--warn-bg)] border border-[var(--warn)]/50 text-[12px] text-[var(--warn)]">
+              <span className="min-w-0 break-all">{syncWarning}</span>
+              <Button size="sm" variant="outline" onClick={() => void load()}>
+                重试同步
+              </Button>
+            </div>
+          )}
           <div key={statusFilter} className="ef-anim-fade flex flex-col gap-3.5">
             {emptyOrLoadingNode}
             {/* TV Channel: single unified list separated by hairline divider */}

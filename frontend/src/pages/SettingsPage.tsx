@@ -108,8 +108,12 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     try {
       const res = await cinemaApi.getSettings();
       const kwStr = (res.settings.global_exclude_keywords || []).join(', ');
-      setForm(res.settings);
-      setSaved(res.settings);
+      const settings = {
+        ...res.settings,
+        auto_delete_organized_task: res.settings.auto_delete_organized_task ?? false,
+      };
+      setForm(settings);
+      setSaved(settings);
       setPreviews(res.previews);
       setExcludeText(kwStr);
       setSavedExcludeText(kwStr);
@@ -133,7 +137,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
       form.qb_password !== saved.qb_password ||
       form.qb_save_root !== saved.qb_save_root ||
       form.qb_remote_root !== saved.qb_remote_root ||
-      Boolean(form.qb_auto_delete_completed) !== Boolean(saved.qb_auto_delete_completed)
+      Boolean(form.qb_auto_delete_completed) !== Boolean(saved.qb_auto_delete_completed) ||
+      Boolean(form.auto_delete_organized_task ?? false) !==
+        Boolean(saved.auto_delete_organized_task ?? false)
     );
   }, [form, saved]);
 
@@ -646,17 +652,33 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             </div>
 
             <PrefRow
-              title="完成后删任务"
+              title="入库删下载任务"
               desc={
                 <>
-                  <div>开启：整理入库完成后自动从下载器移出已完成种子任务。</div>
-                  <div>关闭：整理入库后保留种子任务记录，便于继续做种或手动核对。</div>
+                  <div>开启后入库完成自动移动文件并删除下载器任务；</div>
+                  <div>关闭则硬链/复制入库并保留源文件与下载器任务以便做种。</div>
                 </>
               }
               control={
                 <Switch
                   checked={form.qb_auto_delete_completed ?? true}
                   onCheckedChange={v => patch('qb_auto_delete_completed', v)}
+                />
+              }
+            />
+
+            <PrefRow
+              title="入库删下载记录"
+              desc={
+                <>
+                  <div>开启后入库完成自动删除本页下载记录；</div>
+                  <div>关闭则保留历史记录便于核对。</div>
+                </>
+              }
+              control={
+                <Switch
+                  checked={form.auto_delete_organized_task ?? false}
+                  onCheckedChange={v => patch('auto_delete_organized_task', v)}
                 />
               }
             />
@@ -688,6 +710,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                         qb_save_root: form.qb_save_root,
                         qb_remote_root: form.qb_remote_root,
                         qb_auto_delete_completed: form.qb_auto_delete_completed ?? true,
+                        auto_delete_organized_task: form.auto_delete_organized_task ?? false,
                       },
                       '下载器配置已保存',
                     )

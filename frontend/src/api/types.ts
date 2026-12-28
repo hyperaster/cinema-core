@@ -79,6 +79,7 @@ export interface TorrentResult {
   episode_offset?: number;
   is_ova?: boolean;
   score: number;
+  live_verified?: boolean;
 }
 
 export interface SubgroupTorrentGroup {
@@ -121,6 +122,7 @@ export interface MediaItem {
   bgm_id: string;
   title: string;
   original_title: string;
+  english_title?: string;
   year: string;
   release_date: string;
   rating: number;
@@ -258,6 +260,7 @@ export interface ChannelDownloadsResponse {
   media_type?: MediaType;
   channel_tag: string;
   auto_delete_completed: boolean;
+  auto_delete_organized_task?: boolean;
   downloader_configured: boolean;
   downloader_ok: boolean;
   downloader_error: string;
@@ -277,6 +280,7 @@ export interface MediaKpiSummary {
   failed_manual?: number;
   organized: number;
   indexers: number;
+  sub_total?: number;
   sub_active: number;
   sub_completed: number;
   sub_stalled: number;
@@ -356,6 +360,7 @@ export interface SettingsData {
   qb_remote_root: string;
   qb_poll_interval_sec: number;
   qb_auto_delete_completed: boolean;
+  auto_delete_organized_task?: boolean;
   organize_overwrite: boolean;
   organize_keep_subtitles: boolean;
   organize_min_video_mb: number;
@@ -402,6 +407,7 @@ export interface SystemStatus {
   media_server_configured?: boolean;
   inventory_monitor_enabled?: boolean;
   qb_auto_delete_completed?: boolean;
+  auto_delete_organized_task?: boolean;
   emby_lib_movie?: string;
   emby_lib_tv?: string;
   emby_lib_anime?: string;

@@ -155,6 +155,7 @@ def handle_system(
             ),
             "inventory_monitor_enabled": bool(st.get("inventory_monitor_enabled", True)),
             "qb_auto_delete_completed": bool(st.get("qb_auto_delete_completed", True)),
+            "auto_delete_organized_task": bool(st.get("auto_delete_organized_task", False)),
             "emby_lib_movie": str(st.get("emby_lib_movie") or ""),
             "emby_lib_tv": str(st.get("emby_lib_tv") or ""),
             "emby_lib_anime": str(st.get("emby_lib_anime") or ""),

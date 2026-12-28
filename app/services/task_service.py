@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import ipaddress
 import re
 import socket
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 
 from app.core.http_client import http_request
 from app.core.notify import send_ntfy
+from app.core.trackers import enrich_magnet_with_trackers, get_public_trackers
 from app.db import DataStore
 from app.downloader.base import BaseDownloader, DownloaderError, map_remote_path_to_local
 from app.downloader.factory import create_downloader
@@ -21,9 +23,10 @@ from app.organizer.engine import OrganizerEngine
 from app.organizer.templates import sanitize_segment
 
 _MAGNET_HASH_RE = re.compile(r"btih:([A-Fa-f0-9]{40}|[A-Z2-7]{32})", re.I)
+_URL_HEX_HASH_RE = re.compile(r"(?i)(?<![0-9a-f])([0-9a-f]{40})(?![0-9a-f])")
 
 
-def _validate_download_source(link: str) -> None:
+def _validate_download_source(link: str, *, proxy_enabled: bool = False) -> None:
     """Allow only magnet links or public http/https URLs so task creation cannot be used for SSRF."""
     if link.lower().startswith("magnet:"):
         return
@@ -47,7 +50,13 @@ def _validate_download_source(link: str) -> None:
     except ValueError as e:
         if "禁止访问" in str(e):
             raise
-        # Hostname: resolve and reject if any resolved address is non-global
+        if "." not in host:
+            raise ValueError("禁止访问内网或本地主机名")
+        # When routing via HTTP/SOCKS proxy, remote proxy resolves DNS; local DNS may return
+        # Fake-IP (198.18.0.0/15) or poisoned loopback IPs for blocked public domains.
+        if proxy_enabled:
+            return
+        # Direct mode: resolve and reject if any resolved address is non-global
         try:
             infos = socket.getaddrinfo(host, port or (443 if u.scheme == "https" else 80), type=socket.SOCK_STREAM)
         except OSError as exc:
@@ -74,6 +83,88 @@ def _extract_magnet_hex_hash(magnet: str) -> str:
         except Exception:
             return raw.lower()
     return ""
+
+
+def _extract_url_hex_hash(url: str) -> str:
+    m = _URL_HEX_HASH_RE.search(url or "")
+    if not m:
+        return ""
+    return m.group(1).lower()
+
+
+def _extract_torrent_info_hash(torrent_bytes: bytes) -> str:
+    """Parse top-level torrent dict minimally and SHA-1 hash the raw ``info`` value."""
+    data = torrent_bytes or b""
+
+    def _skip_i(start: int) -> int:
+        if start >= len(data) or data[start : start + 1] != b"i":
+            raise ValueError("invalid integer")
+        end = data.index(b"e", start + 1)
+        int(data[start + 1 : end])
+        return end + 1
+
+    def _parse_string(start: int) -> tuple[bytes, int]:
+        colon = data.index(b":", start)
+        length = int(data[start:colon])
+        if length < 0:
+            raise ValueError("negative string length")
+        s_start = colon + 1
+        s_end = s_start + length
+        if s_end > len(data):
+            raise ValueError("truncated string")
+        return data[s_start:s_end], s_end
+
+    def _skip_value(start: int) -> int:
+        if start >= len(data):
+            raise ValueError("unexpected end")
+        ch = data[start : start + 1]
+        if ch == b"i":
+            return _skip_i(start)
+        if ch in (b"l", b"d"):
+            pos = start + 1
+            if ch == b"d":
+                while pos < len(data) and data[pos : pos + 1] != b"e":
+                    _, pos = _parse_string(pos)
+                    pos = _skip_value(pos)
+            else:
+                while pos < len(data) and data[pos : pos + 1] != b"e":
+                    pos = _skip_value(pos)
+            if pos >= len(data):
+                raise ValueError("unterminated container")
+            return pos + 1
+        if ch.isdigit():
+            _, pos = _parse_string(start)
+            return pos
+        raise ValueError("invalid bencode token")
+
+    try:
+        if data[:1] != b"d":
+            return ""
+        pos = 1
+        while pos < len(data) and data[pos : pos + 1] != b"e":
+            key, pos = _parse_string(pos)
+            value_start = pos
+            value_end = _skip_value(value_start)
+            if key == b"info":
+                return hashlib.sha1(data[value_start:value_end]).hexdigest().lower()
+            pos = value_end
+    except Exception:
+        return ""
+    return ""
+
+
+def _fetch_torrent_bytes_with_retry(url: str, proxy_url: str, attempts: int = 3) -> bytes | None:
+    total = max(1, int(attempts))
+    for idx in range(total):
+        try:
+            resp = http_request(url, proxy_url=proxy_url, timeout=20)
+            if resp.body and resp.body.startswith(b"d"):
+                return resp.body
+        except Exception:
+            pass
+        if idx < total - 1:
+            time.sleep(0.8 * (2 ** idx))
+    return None
 
 
 def _map_local_to_remote_path(local_path: str, local_root: str, remote_root: str) -> str:
@@ -306,6 +397,77 @@ class TaskService:
             self._record_downloader_health(False, str(e))
             raise
 
+    def _push_source_to_downloader(
+        self,
+        source_link: str,
+        *,
+        title: str,
+        info_hash: str,
+        remote_save_path: str,
+        category: str,
+        combined_tags: str,
+        proxy_url: str,
+        proxy_enabled: bool,
+    ) -> tuple[str, str]:
+        info_hash = str(info_hash or "").strip().lower()
+        torrent_bytes: bytes | None = None
+
+        if source_link.lower().startswith("magnet:"):
+            source_link = enrich_magnet_with_trackers(
+                source_link,
+                display_name=title,
+                trackers=get_public_trackers(proxy_url, fetch_remote=True),
+            )
+            if not info_hash:
+                info_hash = _extract_magnet_hex_hash(source_link)
+        else:
+            torrent_bytes = _fetch_torrent_bytes_with_retry(source_link, proxy_url, attempts=3)
+            if torrent_bytes is not None and not info_hash:
+                info_hash = _extract_torrent_info_hash(torrent_bytes)
+            if torrent_bytes is None:
+                if not info_hash:
+                    info_hash = _extract_url_hex_hash(source_link)
+                if info_hash:
+                    source_link = enrich_magnet_with_trackers(
+                        f"magnet:?xt=urn:btih:{info_hash}",
+                        display_name=title,
+                        trackers=get_public_trackers(proxy_url, fetch_remote=True),
+                    )
+                elif proxy_enabled:
+                    raise RuntimeError("种子文件预抓取失败，且无法提取 info_hash 回退磁力链接，请检查代理或稍后重试")
+
+        qb = self._qb()
+        duplicate_adopted = False
+        try:
+            added_ref = qb.add_torrent(
+                urls="" if torrent_bytes else source_link,
+                torrent_bytes=torrent_bytes,
+                save_path=remote_save_path,
+                category=category,
+                tags=combined_tags,
+            )
+        except DownloaderError as e:
+            # qBittorrent returns HTTP 409 when the hash already exists (e.g. an earlier
+            # attempt added it but the task row was never saved). Adopt it by its known hash.
+            if "HTTP 409" in str(e) and info_hash:
+                added_ref = info_hash
+                duplicate_adopted = True
+            else:
+                raise
+        if duplicate_adopted and info_hash and hasattr(qb, "add_tags"):
+            try:
+                qb.add_tags(info_hash, combined_tags)  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        if duplicate_adopted and info_hash and hasattr(qb, "add_trackers"):
+            try:
+                qb.add_trackers(info_hash, get_public_trackers(proxy_url, fetch_remote=False))  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        if not info_hash and added_ref and added_ref.lower() not in ("ok.", "ok"):
+            info_hash = added_ref.strip().lower()
+        return info_hash, source_link
+
     def create_download_task(self, payload: dict[str, Any]) -> dict[str, Any]:
         st = self.store.get_settings()
         media_type = str(payload.get("media_type") or "movie").lower()
@@ -324,14 +486,14 @@ class TaskService:
             raise ValueError("磁力链接格式无效")
         if download_url and not download_url.lower().startswith(("http://", "https://")):
             raise ValueError("种子下载链接必须以 http:// 或 https:// 开头")
-        _validate_download_source(source_link)
+        proxy_enabled = bool(st.get("proxy_enabled"))
+        proxy_url = str(st.get("proxy_url") or "").strip() if proxy_enabled else ""
+        _validate_download_source(source_link, proxy_enabled=proxy_enabled)
 
         tag = f"cmhub-{uuid.uuid4().hex[:10]}"
         channel_tag = CHANNEL_TAG_MAP[media_type]
         combined_tags = f"{channel_tag},{tag}"
         info_hash = str(payload.get("info_hash") or "").strip().lower()
-        if not info_hash and source_link.startswith("magnet:"):
-            info_hash = _extract_magnet_hex_hash(source_link)
 
         # Dedicated subdirectory under /DOWNLOADS so each bound task stays isolated
         qb_remote_root = str(st.get("qb_remote_root") or "/DOWNLOADS").rstrip("/")
@@ -340,42 +502,16 @@ class TaskService:
         remote_save_path = f"{qb_remote_root}/{safe_dir}"
         local_save_path = f"{qb_save_root}/{safe_dir}"
 
-        qb = self._qb()
-        torrent_bytes: bytes | None = None
-        if not source_link.startswith("magnet:"):
-            # Pre-fetch .torrent through optional proxy so qBittorrent doesn't need proxy access
-            proxy_url = str(st.get("proxy_url") or "").strip() if st.get("proxy_enabled") else ""
-            try:
-                resp = http_request(source_link, proxy_url=proxy_url, timeout=20)
-                if resp.body and resp.body.startswith(b"d"):
-                    torrent_bytes = resp.body
-            except Exception:
-                torrent_bytes = None
-
-        duplicate_adopted = False
-        try:
-            added_ref = qb.add_torrent(
-                urls="" if torrent_bytes else source_link,
-                torrent_bytes=torrent_bytes,
-                save_path=remote_save_path,
-                category=str(st.get("qb_category") or "cinema-hub"),
-                tags=combined_tags,
-            )
-        except DownloaderError as e:
-            # qBittorrent returns HTTP 409 when the hash already exists (e.g. an earlier
-            # attempt added it but the task row was never saved). Adopt it by its known hash.
-            if "HTTP 409" in str(e) and info_hash:
-                added_ref = info_hash
-                duplicate_adopted = True
-            else:
-                raise
-        if duplicate_adopted and info_hash and hasattr(qb, "add_tags"):
-            try:
-                qb.add_tags(info_hash, combined_tags)  # type: ignore[attr-defined]
-            except Exception:
-                pass
-        if not info_hash and added_ref and added_ref.lower() not in ("ok.", "ok"):
-            info_hash = added_ref.strip().lower()
+        info_hash, source_link = self._push_source_to_downloader(
+            source_link,
+            title=title,
+            info_hash=info_hash,
+            remote_save_path=remote_save_path,
+            category=str(st.get("qb_category") or "cinema-hub"),
+            combined_tags=combined_tags,
+            proxy_url=proxy_url,
+            proxy_enabled=proxy_enabled,
+        )
 
         task = self.store.create_task(
             {
@@ -399,7 +535,7 @@ class TaskService:
                 "indexer_name": str(payload.get("indexer_name") or ""),
                 "download_url": source_link,
                 "save_path": local_save_path,
-                "organize_mode": "move",
+                "organize_mode": "move" if bool(st.get("qb_auto_delete_completed", True)) else "hardlink",
                 "status": "downloading",
                 "size_bytes": int(payload.get("size_bytes") or 0),
             }
@@ -693,12 +829,54 @@ class TaskService:
             "media_type": mt,
             "channel_tag": CHANNEL_TAG_MAP[mt],
             "auto_delete_completed": bool(st.get("qb_auto_delete_completed", True)),
+            "auto_delete_organized_task": bool(st.get("auto_delete_organized_task", False)),
             "downloader_configured": configured,
             "downloader_ok": downloader_ok,
             "downloader_error": downloader_error,
             "counts": counts,
             "items": entries,
         }
+
+    def repush_task(self, task_id: int) -> dict[str, Any]:
+        task = self.store.get_task(task_id)
+        if not task:
+            raise LookupError("下载任务不存在")
+        source_link = str(task.get("download_url") or "").strip()
+        if not source_link:
+            raise ValueError("该任务缺少原始种子或磁力链接，无法重新推送")
+        st = self.store.get_settings()
+        proxy_enabled = bool(st.get("proxy_enabled"))
+        proxy_url = str(st.get("proxy_url") or "").strip() if proxy_enabled else ""
+        _validate_download_source(source_link, proxy_enabled=proxy_enabled)
+        qb_remote_root = str(st.get("qb_remote_root") or "/DOWNLOADS").rstrip("/")
+        qb_save_root = str(st.get("qb_save_root") or "/DOWNLOADS").rstrip("/")
+        media_type = str(task.get("media_type") or "movie").lower()
+        channel_tag = CHANNEL_TAG_MAP.get(media_type, CHANNEL_TAG_MAP["movie"])
+        tag = str(task.get("torrent_tag") or f"cmhub-{uuid.uuid4().hex[:10]}")
+        combined_tags = f"{channel_tag},{tag}"
+        remote_save_path = _map_local_to_remote_path(str(task.get("save_path") or ""), qb_save_root, qb_remote_root)
+        if not remote_save_path:
+            safe_dir = sanitize_segment(f"{media_type}_{task.get('title') or 'item'}_{tag[-6:]}")[:90]
+            remote_save_path = f"{qb_remote_root}/{safe_dir}"
+
+        resolved_hash, _effective_source_link = self._push_source_to_downloader(
+            source_link,
+            title=str(task.get("title") or ""),
+            info_hash=str(task.get("torrent_hash") or ""),
+            remote_save_path=remote_save_path,
+            category=str(st.get("qb_category") or "cinema-hub"),
+            combined_tags=combined_tags,
+            proxy_url=proxy_url,
+            proxy_enabled=proxy_enabled,
+        )
+        updated = self.store.update_task(
+            task_id,
+            status="downloading",
+            error_msg="",
+            torrent_hash=resolved_hash,
+            torrent_tag=tag,
+        )
+        return updated or {}
 
     def delete_downloader_torrent(
         self,
@@ -715,6 +893,24 @@ class TaskService:
         if int(task_id or 0) > 0:
             task_deleted = self.store.delete_task(int(task_id))
         return {"ok": True, "hash": h, "task_deleted": task_deleted}
+
+    def boost_torrent_trackers(self, torrent_hash: str) -> dict[str, Any]:
+        h = str(torrent_hash or "").strip()
+        if not h:
+            raise ValueError("缺少有效的种子哈希")
+        qb = self._qb()
+        if not hasattr(qb, "add_trackers"):
+            raise ValueError("当前下载器不支持在线补充 TRACKER")
+        st = self.store.get_settings()
+        proxy_url = str(st.get("proxy_url") or "").strip() if st.get("proxy_enabled") else ""
+        trackers = get_public_trackers(proxy_url, fetch_remote=True)
+        qb.add_trackers(h, trackers)  # type: ignore[attr-defined]
+        return {
+            "ok": True,
+            "hash": h,
+            "added": len(trackers),
+            "message": f"已注入 {len(trackers)} 条公共 TRACKER",
+        }
 
     @staticmethod
     def _skipped_organize_result(task: dict[str, Any]) -> dict[str, Any]:
@@ -747,7 +943,11 @@ class TaskService:
             src = override_source or task["save_path"]
             self.store.update_task(task_id, status="organizing", error_msg="")
             try:
-                res = self.organizer.organize_task(task, src)
+                st = self.store.get_settings()
+                auto_delete_torrent = bool(st.get("qb_auto_delete_completed", True))
+                auto_delete_task_row = bool(st.get("auto_delete_organized_task", False))
+                transfer_mode = "move" if auto_delete_torrent else "hardlink"
+                res = self.organizer.organize_task(task, src, mode=transfer_mode)
                 new_status = "organized" if res["ok"] else ("manual" if res["partial"] else "failed")
                 err = f"有 {len(res['unmatched'])} 个文件未识别集号，需手动核对" if res["unmatched"] else ""
                 updated = self.store.update_task(
@@ -756,16 +956,27 @@ class TaskService:
                     progress=100.0,
                     target_path=res["target_path"],
                     files=res["files"],
+                    organize_mode=transfer_mode,
                     error_msg=err,
                 )
-                st = self.store.get_settings()
+                task_deleted = False
+                if new_status == "organized":
+                    try:
+                        sub_id = int(task.get("subscription_id") or 0)
+                        ep = int(task.get("episode") or 0)
+                        if sub_id > 0 and ep > 0:
+                            sub = self.store.get_subscription(sub_id)
+                            if sub and ep > int(sub.get("current_episode") or 0):
+                                self.store.update_subscription(sub_id, {"current_episode": ep})
+                    except Exception:
+                        pass
                 # Automatically remove the finished torrent entry from downloader (keep moved library files intact)
                 # so qBittorrent / Transmission / Aria2 / Deluge do not retain broken red-X missing-file tasks.
                 if (
                     new_status == "organized"
                     and task.get("torrent_hash")
                     and str(st.get("qb_url") or "").strip()
-                    and bool(st.get("qb_auto_delete_completed", True))
+                    and auto_delete_torrent
                 ):
                     try:
                         self._qb().delete_torrents(str(task["torrent_hash"]), delete_files=False)
@@ -783,7 +994,10 @@ class TaskService:
                         f"整理异常: {task['title']}",
                         f"状态: {new_status.upper()}\n来源: {src}\n原因: {err or '未找到可迁移视频文件，请前往正在下载面板排查。'}",
                     )
-                return {"task": updated, "result": res}
+                if new_status == "organized" and auto_delete_task_row:
+                    self.store.delete_task(task_id)
+                    task_deleted = True
+                return {"task": updated, "result": res, "task_deleted": task_deleted}
             except Exception as e:
                 self.store.add_organize_log(
                     task_id, task["media_type"], task["anime_kind"], src, "", task["organize_mode"], "error", str(e)

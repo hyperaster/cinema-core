@@ -638,11 +638,11 @@ export function MediaChannelPage({
 
   // Sub-tabs: 分类发现 | 我的订阅 | 我的库存 (optional) | 正在下载
   const subTabOptions = useMemo(() => {
-    const subCnt = (summary?.sub_active ?? 0) + (summary?.sub_completed ?? 0);
+    const subCnt = subsList.length || summary?.sub_total || ((summary?.sub_active ?? 0) + (summary?.sub_completed ?? 0) + (summary?.sub_stalled ?? 0));
     const stalledCnt = summary?.sub_stalled ?? 0;
     const opts: Array<{ id: SubTab; label: string; badge: string; warn?: boolean }> = [
       { id: 'discover', label: '分类发现', badge: '' },
-      { id: 'subs', label: '我的订阅', badge: summary && subCnt > 0 ? String(subCnt) : '', warn: stalledCnt > 0 },
+      { id: 'subs', label: '我的订阅', badge: subCnt > 0 ? String(subCnt) : '', warn: stalledCnt > 0 },
     ];
     if (inventoryMonitorEnabled) {
       opts.push({
@@ -661,7 +661,7 @@ export function MediaChannelPage({
       warn: Boolean(dlSummary && dlSummary.warning > 0),
     });
     return opts;
-  }, [summary, inventoryMonitorEnabled, dlSummary]);
+  }, [summary, subsList.length, inventoryMonitorEnabled, dlSummary]);
 
   const isSeasonalView = mediaType === 'anime' && chart === 'seasonal' && !committedQuery;
 
@@ -1235,6 +1235,7 @@ export function MediaChannelPage({
             mediaType={mediaType}
             cardDensity={cardDensity}
             refreshSignal={refreshTick}
+            initialSubs={subsList}
             onChanged={bumpRefresh}
             onQuickSearch={handleQuickSearchFromSub}
           />

@@ -156,6 +156,11 @@ def handle_media(
         )
         return 200, res
 
+    if path == "/api/downloads/boost-trackers" and method == "POST":
+        h = str(body.get("hash") or "").strip()
+        res = tasks.boost_torrent_trackers(h)
+        return 200, res
+
     if len(parts) >= 3 and parts[:2] == ["api", "tasks"] and parts[2].isdigit():
         tid = int(parts[2])
         if len(parts) == 4 and parts[3] == "organize" and method == "POST":
@@ -195,6 +200,16 @@ def handle_media(
                 store.update_task(tid, **patch_fields)
             res = tasks.run_organize_for_task(tid, override_source=override_src)
             return 200, res
+        if len(parts) == 4 and parts[3] == "repush" and method == "POST":
+            try:
+                task = tasks.repush_task(tid)
+            except LookupError as e:
+                return 404, {"error": str(e)}
+            except ValueError as e:
+                return 400, {"error": str(e)}
+            except Exception as e:
+                return 502, {"error": str(e)}
+            return 200, {"ok": True, "task": task}
         if len(parts) == 3 and method == "DELETE":
             existing = store.get_task(tid)
             if not existing:

@@ -2,16 +2,39 @@
 """Indexer registry: instantiates adapters, routes by media category, runs concurrent search & health tests."""
 from __future__ import annotations
 
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
+from app.core.tracker_scrape import scrape_live_peers
+from app.core.trackers import enrich_magnet_with_trackers
 from app.db import DataStore
 from app.indexers.base import BaseIndexer, IndexerError, TorrentResult
 from app.indexers.matcher import filter_and_sort_results, group_results_by_subgroup
 from app.indexers.rss_adapter import RssIndexer
 from app.indexers.torznab_adapter import TorznabIndexer
 from app.indexers.yaml_engine import YamlIndexer, validate_yaml_definition
+from app.metadata.tmdb import TmdbClient
+
+_CJK_HOST_MARKERS = ("mikan", "dmhy", "bangumi.moe", "acgnx", "kisssub", "comicat")
+_INTL_LIVE_MARKERS = (
+    "knaben",
+    "apibay",
+    "the pirate bay",
+    "yts",
+    "accel.li",
+    "eztv",
+    "limetorrents",
+    "torrentdownloads",
+)
+_DHT_CRAWLER_MARKERS = ("solidtorrents", "bitsearch", "torrents-csv", "btdig")
+_STALE_DHT_MARKERS = ("solidtorrents", "bitsearch", "torrents-csv", "btdig")
+_HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _strip_trailing_year(query: str) -> str:
+    return re.sub(r"\s+(?:19|20)\d{2}$", "", (query or "").strip()).strip()
 
 
 def build_adapter(cfg: dict[str, Any], proxy_url: str = "") -> BaseIndexer:
@@ -127,6 +150,8 @@ class IndexerRegistry:
         anime_kind: str = "",
         season_episode_count: int = 0,
         season_episode_offset: int = 0,
+        english_title: str = "",
+        tmdb_id: str = "",
     ) -> dict[str, Any]:
         """Accurate bilingual smart search across channel indexers, strictly aligned by title, year/sequel, and season."""
         import math
@@ -141,11 +166,19 @@ class IndexerRegistry:
         mt = (media_type or "movie").lower()
         t_cn = (title or "").strip()
         t_orig = (original_title or "").strip()
+        t_en = (english_title or "").strip()
         yr = re.sub(r"[^0-9]", "", str(year or ""))[:4]
         s_num = max(1, int(season or 1))
         ep_cnt = max(0, int(season_episode_count or 0))
         ep_off = max(0, int(season_episode_offset or 0))
         is_single_film = mt == "movie" or (mt == "anime" and anime_kind == "movie")
+
+        # Resolve English release title from TMDB when caller only supplied a Chinese title.
+        if not t_en and tmdb_id and mt in ("movie", "tv"):
+            try:
+                t_en = TmdbClient(self.store).resolve_english_title(mt, str(tmdb_id).strip()).strip()
+            except Exception:
+                t_en = ""
 
         _CN_NUMS = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九", 10: "十"}
 
@@ -223,22 +256,27 @@ class IndexerRegistry:
             return False
 
         # Build channel- & season-accurate search queries
+        en_candidate = t_en if _is_ascii(t_en) else (base_orig if _is_ascii(base_orig) else "")
         queries: list[str] = []
         if is_single_film:
-            if base_orig and _is_ascii(base_orig):
-                queries.append(f"{_clean_q(base_orig)} {yr}".strip())
+            if en_candidate:
+                q_en_yr = f"{_clean_q(en_candidate)} {yr}".strip()
+                if q_en_yr and q_en_yr not in queries:
+                    queries.append(q_en_yr)
             if base_cn and base_cn not in queries:
                 queries.append(base_cn)
-            if base_orig and not _is_ascii(base_orig) and base_orig not in queries:
+            if base_orig and base_orig not in queries:
                 queries.append(base_orig)
         elif mt == "tv":
-            if base_orig and _is_ascii(base_orig):
-                queries.append(f"{_clean_q(base_orig)} S{s_num:02d}")
+            if en_candidate:
+                q_en_s = f"{_clean_q(en_candidate)} S{s_num:02d}"
+                if q_en_s not in queries:
+                    queries.append(q_en_s)
             if base_cn:
                 q_cn = f"{base_cn} 第{_CN_NUMS.get(s_num, str(s_num))}季" if s_num > 1 else base_cn
                 if q_cn not in queries:
                     queries.append(q_cn)
-                if s_num > 1 and base_cn not in queries and not (base_orig and _is_ascii(base_orig)):
+                if s_num > 1 and base_cn not in queries and not en_candidate:
                     queries.append(f"{base_cn} S{s_num:02d}")
             if base_orig and not _is_ascii(base_orig) and base_orig not in queries:
                 queries.append(base_orig)
@@ -295,20 +333,50 @@ class IndexerRegistry:
                     [],
                 )
 
-        # Smart routing: CJK queries hit CJK sites, ASCII queries hit international sites
+        # Smart routing: CJK queries hit CJK sites, ASCII/English queries hit international sites,
+        # bilingual DHT crawlers query both; YTS query_term never gets a trailing release year.
         jobs: list[tuple[dict[str, Any], str]] = []
-        cjk_hosts = ("mikan", "dmhy", "bangumi.moe", "acgnx", "kisssub", "comicat")
-        q_cjk = next((q for q in queries if not _is_ascii(q)), queries[0])
-        q_ascii = next((q for q in queries if _is_ascii(q)), queries[-1])
+        q_cjk = next((q for q in queries if not _is_ascii(q)), "")
+        q_ascii = next((q for q in queries if _is_ascii(q)), "")
+        en_query = _clean_q(en_candidate) if en_candidate else ""
+        anime_series = mt == "anime" and not is_single_film
         for cfg in targets:
             url_blob = f"{cfg.get('base_url', '')} {cfg.get('rss_url', '')}".lower()
-            is_cjk_site = any(h in url_blob for h in cjk_hosts)
+            blob = f"{cfg.get('name', '')} {url_blob}".lower()
+            is_cjk_site = any(h in url_blob for h in _CJK_HOST_MARKERS)
+            if anime_series:
+                if len(queries) == 1:
+                    jobs.append((cfg, queries[0]))
+                else:
+                    jobs.append((cfg, (q_cjk if is_cjk_site else q_ascii) or queries[0]))
+                continue
+            # Movie / TV / Anime movie routing
+            if is_cjk_site:
+                jobs.append((cfg, q_cjk or queries[0]))
+                continue
+            if any(k in blob for k in _INTL_LIVE_MARKERS):
+                if ("yts" in blob) or ("accel.li" in blob):
+                    if en_query:
+                        q_send = _strip_trailing_year(en_query) or en_query
+                    elif q_ascii:
+                        q_send = _strip_trailing_year(q_ascii) or q_ascii
+                    else:
+                        q_send = queries[0]
+                else:
+                    q_send = q_ascii or en_query or queries[0]
+                jobs.append((cfg, q_send))
+                continue
+            if any(k in blob for k in _DHT_CRAWLER_MARKERS):
+                if q_cjk and q_ascii and q_cjk != q_ascii:
+                    jobs.append((cfg, q_cjk))
+                    jobs.append((cfg, q_ascii))
+                else:
+                    jobs.append((cfg, q_cjk or q_ascii or queries[0]))
+                continue
             if len(queries) == 1:
                 jobs.append((cfg, queries[0]))
-            elif mt == "anime":
-                jobs.append((cfg, q_cjk if is_cjk_site else q_ascii))
             else:
-                jobs.append((cfg, q_ascii if not is_cjk_site else q_cjk))
+                jobs.append((cfg, q_ascii or en_query or queries[0]))
 
         with ThreadPoolExecutor(max_workers=min(10, len(jobs))) as pool:
             futs = [pool.submit(_run_pair, cfg, q) for cfg, q in jobs]
@@ -331,7 +399,7 @@ class IndexerRegistry:
             except Exception:
                 pass
 
-        title_variants = [v for v in (base_cn, base_orig, t_cn, t_orig) if v]
+        title_variants = [v for v in (base_cn, base_orig, t_cn, t_orig, t_en) if v]
         req_sequel = _extract_sequel_num(base_orig) or _extract_sequel_num(base_cn) if is_single_film else None
         req_year_int = int(yr) if yr.isdigit() else 0
 
@@ -356,15 +424,73 @@ class IndexerRegistry:
                             continue
             filtered_raw.append(r)
 
+        # Ensure every magnet carries public trackers before ranking/returning.
+        for r in filtered_raw:
+            if r.magnet_url and r.magnet_url.lower().startswith("magnet:"):
+                r.magnet_url = enrich_magnet_with_trackers(r.magnet_url, display_name=r.title)
+
         excludes = settings.get("global_exclude_keywords") or []
+        exclude_list = excludes if isinstance(excludes, list) else []
         ranked = filter_and_sort_results(
             filtered_raw,
-            exclude_keywords=excludes if isinstance(excludes, list) else [],
+            exclude_keywords=exclude_list,
             prefer_pack=False,
             default_season=s_num,
             media_type=mt,
             sort_by_activity=is_single_film,
         )
+
+        # Live BEP-15 UDP seeder verification (movies & TV): overwrite frozen DHT seeders with real peers.
+        if mt in ("movie", "tv") and ranked:
+            live_scrape_unavailable = False
+            hash_queues_by_indexer: dict[str, list[str]] = {}
+            global_seen_hash: set[str] = set()
+            for r in ranked:
+                h = str(r.info_hash or "").strip().lower()
+                if not _HEX40_RE.match(h) or h in global_seen_hash:
+                    continue
+                global_seen_hash.add(h)
+                key = str(r.indexer_id or r.indexer_name or "0")
+                hash_queues_by_indexer.setdefault(key, []).append(h)
+            queues = list(hash_queues_by_indexer.values())
+            candidates: list[str] = []
+            while len(candidates) < 60 and any(queues):
+                progressed = False
+                for q in queues:
+                    if q and len(candidates) < 60:
+                        candidates.append(q.pop(0))
+                        progressed = True
+                if not progressed:
+                    break
+            if candidates:
+                live_map, responded = scrape_live_peers(candidates)
+                if responded > 0:
+                    for r in ranked:
+                        h = str(r.info_hash or "").strip().lower()
+                        if not _HEX40_RE.match(h) or h not in live_map:
+                            continue
+                        live_seeders, live_leechers = live_map[h]
+                        idx_low = (r.indexer_name or "").lower()
+                        is_stale_dht = any(k in idx_low for k in _STALE_DHT_MARKERS)
+                        if is_stale_dht:
+                            r.seeders = int(live_seeders)
+                            r.leechers = int(live_leechers)
+                            r.live_verified = bool(int(live_seeders) > 0)
+                        elif int(live_seeders) > 0:
+                            r.seeders = max(int(live_seeders), int(r.seeders or 0))
+                            r.leechers = max(int(live_leechers), int(r.leechers or 0))
+                            r.live_verified = True
+                else:
+                    live_scrape_unavailable = True
+                ranked = filter_and_sort_results(
+                    ranked,
+                    exclude_keywords=exclude_list,
+                    prefer_pack=False,
+                    default_season=s_num,
+                    media_type=mt,
+                    sort_by_activity=is_single_film,
+                    live_scrape_unavailable=live_scrape_unavailable,
+                )
 
         # Strict Season & Absolute-Episode Alignment for TV & Anime Series
         if not is_single_film:

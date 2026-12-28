@@ -175,6 +175,8 @@ export const cinemaApi = {
       anime_kind?: string;
       season_episode_count?: number;
       season_episode_offset?: number;
+      english_title?: string;
+      tmdb_id?: string;
     },
     signal?: AbortSignal,
   ) =>
@@ -232,10 +234,12 @@ export const cinemaApi = {
   syncTasks: () =>
     request<{ checked: number; organized: number }>('/api/tasks/sync', { method: 'POST' }),
   organizeTask: (taskId: number, payload: Record<string, unknown> = {}) =>
-    request<{ task: DownloadTask }>(`/api/tasks/${taskId}/organize`, {
+    request<{ task: DownloadTask; task_deleted?: boolean }>(`/api/tasks/${taskId}/organize`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  repushTask: (taskId: number) =>
+    request<{ ok: boolean; task: DownloadTask }>(`/api/tasks/${taskId}/repush`, { method: 'POST' }),
   deleteTask: (taskId: number, opts?: { deleteTorrent?: boolean; deleteFiles?: boolean }) => {
     const qs = new URLSearchParams();
     if (opts?.deleteTorrent) qs.set('delete_torrent', '1');
@@ -248,9 +252,20 @@ export const cinemaApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  boostTorrentTrackers: (hash: string) =>
+    request<{ ok: boolean; hash: string; added: number; message: string }>(
+      '/api/downloads/boost-trackers',
+      {
+        method: 'POST',
+        body: JSON.stringify({ hash }),
+      },
+    ),
 
   // Subscriptions
-  listSubscriptions: (params: { media_type?: string; status?: string; anime_kind?: string; include_library?: boolean } = {}) => {
+  listSubscriptions: (
+    params: { media_type?: string; status?: string; anime_kind?: string; include_library?: boolean } = {},
+    options?: { signal?: AbortSignal },
+  ) => {
     const qs = new URLSearchParams();
     if (params.media_type) qs.set('media_type', params.media_type);
     if (params.status) qs.set('status', params.status);
@@ -259,6 +274,7 @@ export const cinemaApi = {
     const q = qs.toString();
     return request<{ items: SubscriptionItem[]; stalled_days: number }>(
       `/api/subscriptions${q ? `?${q}` : ''}`,
+      options?.signal ? { signal: options.signal } : undefined,
     );
   },
   syncLibrarySubscriptions: (mediaType?: string) =>

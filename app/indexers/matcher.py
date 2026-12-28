@@ -51,6 +51,17 @@ _SEASON_PACK_HINT_RE = re.compile(
 )
 _HASH_MAGNET_RE = re.compile(r"btih:([A-Fa-f0-9]{40}|[A-Z2-7]{32})", re.I)
 _ASCII_ALNUM_RE = re.compile(r"^[A-Za-z0-9]+$")
+_STALE_DHT_MARKERS = ("solidtorrents", "bitsearch", "torrents-csv", "btdig")
+
+
+def _is_stale_dht_indexer_name(indexer_name: str) -> bool:
+    low = (indexer_name or "").lower()
+    return any(k in low for k in _STALE_DHT_MARKERS)
+
+
+def _has_public_trackers(item: TorrentResult) -> bool:
+    mag = (item.magnet_url or "").lower()
+    return item.download_url.lower().startswith("magnet:") or "tr=" in mag
 
 
 def _compile_exclude_patterns(exclude_keywords: list[str] | None) -> list[re.Pattern[str]]:
@@ -188,6 +199,7 @@ def filter_and_sort_results(
     default_season: int = 1,
     media_type: str = "",
     sort_by_activity: bool = False,
+    live_scrape_unavailable: bool = False,
 ) -> list[TorrentResult]:
     exclude_pats = _compile_exclude_patterns(exclude_keywords)
     out: list[TorrentResult] = []
@@ -212,17 +224,27 @@ def filter_and_sort_results(
         out.append(item)
 
     if sort_by_activity:
-        # Movies: sort strictly by torrent activity (seeders + leechers), then resolution quality, then freshness
+        # Movies: live-verified first, then torrent activity, resolution quality, freshness.
         res_rank = {"2160P": 4, "1080P": 3, "720P": 2, "HD": 2, "480P": 1, "SD": 1}
-        out.sort(
-            key=lambda r: (
+
+        def _activity_key(r: TorrentResult) -> tuple[int, int, int, int, int, int, int]:
+            if live_scrape_unavailable:
+                prefer_non_stale = 0 if _is_stale_dht_indexer_name(r.indexer_name) else 1
+                prefer_tracker = 1 if _has_public_trackers(r) else 0
+            else:
+                prefer_non_stale = 1
+                prefer_tracker = 1
+            return (
+                1 if r.live_verified else 0,
                 int(r.seeders or 0),
                 int(r.leechers or 0),
+                prefer_non_stale,
+                prefer_tracker,
                 res_rank.get(r.resolution, 0),
                 int(r.published_at or 0),
-            ),
-            reverse=True,
-        )
+            )
+
+        out.sort(key=_activity_key, reverse=True)
     else:
         out.sort(key=lambda r: (r.score, r.seeders, r.published_at), reverse=True)
     return out

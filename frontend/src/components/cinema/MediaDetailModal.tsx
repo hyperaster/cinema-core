@@ -25,6 +25,10 @@ function fmtSize(bytes: number): string {
   return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
 }
 
+function normTitleKey(v: string): string {
+  return String(v || '').trim().toLowerCase().replace(/[\s·‧・•]+/g, '·');
+}
+
 type ResFilter = '' | '2160P' | '1080P';
 type FeatFilter = '' | 'zh' | 'remux' | 'chs' | 'cht' | 'pack';
 
@@ -249,9 +253,9 @@ export function MediaDetailModal({
       const subTmdb = String(s.tmdb_id || '').trim();
       if (itemTmdb && subTmdb) return itemTmdb === subTmdb;
       if (itemTmdb && !subTmdb) return false;
-      const itemTitle = String(activeItem.title || '').trim().toLowerCase();
-      const subTitle = String(s.title || '').trim().toLowerCase();
-      if (!itemTitle || itemTitle !== subTitle) return false;
+      const itemTitleKeys = [normTitleKey(activeItem.title), normTitleKey(activeItem.original_title)].filter(Boolean);
+      const subTitleKeys = [normTitleKey(s.title), normTitleKey(s.original_title)].filter(Boolean);
+      if (!itemTitleKeys.length || !itemTitleKeys.some(k => subTitleKeys.includes(k))) return false;
       const itemYear = String(activeItem.year || '').trim();
       const subYear = String(s.year || '').trim();
       return !itemYear || !subYear || itemYear === subYear;
@@ -275,7 +279,9 @@ export function MediaDetailModal({
       } else if (itemTmdb && subTmdb) {
         sameWork = itemTmdb === subTmdb;
       } else {
-        sameWork = String(activeItem.title || '').trim().toLowerCase() === String(s.title || '').trim().toLowerCase();
+        const itemTitleKeys = [normTitleKey(activeItem.title), normTitleKey(activeItem.original_title)].filter(Boolean);
+        const subTitleKeys = [normTitleKey(s.title), normTitleKey(s.original_title)].filter(Boolean);
+        sameWork = itemTitleKeys.some(k => subTitleKeys.includes(k));
       }
       if (sameWork && (Number(s.season) || 1) === season) {
         out.add(s.subgroup ? s.subgroup.toLowerCase() : '__other__');
@@ -306,6 +312,8 @@ export function MediaDetailModal({
             seasonInfo?.episode_count || activeItem.season_episode_count || activeItem.eps || 0,
           season_episode_offset:
             seasonInfo?.episode_offset || activeItem.season_episode_offset || 0,
+          english_title: activeItem.english_title || '',
+          tmdb_id: activeItem.tmdb_id || '',
         },
         ctrl.signal,
       );
@@ -713,9 +721,14 @@ export function MediaDetailModal({
                             {tor.subgroup}
                           </span>
                         )}
+                        {tor.live_verified && (
+                          <span className="px-1.5 py-0.5 font-extrabold bg-[var(--ok-bg)] text-[var(--ok)] border border-[var(--ok)]/40">
+                            LIVE 实测 {tor.seeders} 种
+                          </span>
+                        )}
                         {sz && <span className="text-[var(--text-2)]">{sz}</span>}
                         <span className={tor.seeders > 0 ? 'text-[var(--ok)] font-bold' : 'text-[var(--text-3)]'}>
-                          活跃做种 {tor.seeders}
+                          {tor.seeders > 0 ? `活跃做种 ${tor.seeders}` : `做种 ${tor.seeders}`}
                         </span>
                       </div>
                     </div>

@@ -192,6 +192,18 @@ class QBittorrentClient(BaseDownloader):
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
 
+    def add_trackers(self, torrent_hash: str, trackers: list[str]) -> None:
+        urls = "\n".join(str(t).strip() for t in (trackers or []) if str(t).strip())
+        if not torrent_hash or not urls:
+            return
+        body = urllib.parse.urlencode({"hash": torrent_hash, "urls": urls}).encode("utf-8")
+        self._call(
+            "/api/v2/torrents/addTrackers",
+            method="POST",
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+
     def list_torrents(
         self,
         *,

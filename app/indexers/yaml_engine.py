@@ -11,6 +11,7 @@ import yaml
 from lxml import etree, html as lxml_html
 
 from app.core.http_client import HttpError, HttpResponse, http_request
+from app.core.trackers import enrich_magnet_with_trackers
 from app.indexers.base import (
     BaseIndexer,
     IndexerError,
@@ -53,6 +54,39 @@ _CF_MARKERS = (
     "error code: 1015",
     "checking your browser",
 )
+
+_DUMMY_HASH = "0" * 40
+_RES_TOKEN_RE = re.compile(
+    r"\s*[\[\(]?\s*(?<![A-Za-z0-9])(?:480p|720p|1080p|1080i|2160p|4k|uhd)(?![A-Za-z0-9])\s*[\]\)]?",
+    re.I,
+)
+_YTS_BRACKET_RE = re.compile(r"\s*\[(?:yts(?:\.mx|\.lt|\.ag)?|yify)\]", re.I)
+
+
+def _rule_path(rule: Any) -> str:
+    if isinstance(rule, str):
+        return rule.strip()
+    if isinstance(rule, dict):
+        return str(rule.get("path") or rule.get("selector") or "").strip()
+    return ""
+
+
+def _resolve_json_path(row: Any, path: str, sub_row: Any = None, expand_prefix: str = "") -> Any:
+    if sub_row is not None and expand_prefix:
+        m = re.match(rf"^{re.escape(expand_prefix)}\.\d+\.(.+)$", path)
+        if m:
+            return _json_path_get(sub_row, m.group(1))
+    val = _json_path_get(row, path)
+    if val is None and sub_row is not None:
+        val = _json_path_get(sub_row, path)
+    return val
+
+
+def _is_dummy_row(title: str, info_hash: str) -> bool:
+    return (
+        str(info_hash or "").strip().lower() == _DUMMY_HASH
+        or str(title or "").strip().lower() == "no results returned"
+    )
 
 
 def _looks_like_html_or_cf(text: str) -> tuple[bool, bool]:
@@ -334,6 +368,8 @@ class YamlIndexer(BaseIndexer):
                 continue
             if info_hash:
                 seen_hashes.add(info_hash)
+            if magnet.lower().startswith("magnet:"):
+                magnet = enrich_magnet_with_trackers(magnet, display_name=title)
             results.append(
                 TorrentResult(
                     title=title,
@@ -414,9 +450,13 @@ class YamlIndexer(BaseIndexer):
                         rows = []
                     results: list[TorrentResult] = []
                     for row in rows:
-                        item = self._extract_json_row(row, fields_cfg, base_url, media_type)
-                        if item:
-                            results.append(item)
+                        for item in self._expand_json_rows(
+                            row, fields_cfg, rows_cfg, base_url, media_type
+                        ):
+                            if item:
+                                results.append(item)
+                            if len(results) >= limit:
+                                break
                         if len(results) >= limit:
                             break
                     return results
@@ -507,8 +547,12 @@ class YamlIndexer(BaseIndexer):
         leechers = parse_int(self._extract_field_elem(row, fields.get("leechers")))
         pub = parse_pub_timestamp(self._extract_field_elem(row, fields.get("date")))
         info_hash = self._extract_field_elem(row, fields.get("infohash")).strip().lower()
+        if _is_dummy_row(title, info_hash):
+            return None
         if download.startswith("magnet:") and not magnet:
             magnet, download = download, ""
+        if magnet.lower().startswith("magnet:"):
+            magnet = enrich_magnet_with_trackers(magnet, display_name=title)
         return TorrentResult(
             title=title,
             download_url=download,
@@ -524,13 +568,20 @@ class YamlIndexer(BaseIndexer):
             category=media_type,
         )
 
-    def _extract_field_json(self, row: Any, rule: Any) -> str:
+    def _extract_field_json(
+        self,
+        row: Any,
+        rule: Any,
+        *,
+        sub_row: Any = None,
+        expand_prefix: str = "",
+    ) -> str:
         if isinstance(rule, str):
             rule = {"path": rule}
         if not isinstance(rule, dict):
             return ""
         path = str(rule.get("path") or rule.get("selector") or "").strip()
-        raw = _json_path_get(row, path) if path else ""
+        raw = _resolve_json_path(row, path, sub_row=sub_row, expand_prefix=expand_prefix) if path else ""
         val = "" if raw is None else str(raw).strip()
         regex = str(rule.get("regex") or "").strip()
         if regex and val:
@@ -539,22 +590,123 @@ class YamlIndexer(BaseIndexer):
                 val = m.group(1) if m.groups() else m.group(0)
         return _apply_filters(val, rule.get("filters"))
 
+    def _build_expanded_title(self, base_title: str, sub_row: Any) -> str:
+        """For YTS-style multi-torrent rows, rebuild title with sub-torrent quality/type so 1080P/2160P survive."""
+        if not isinstance(sub_row, dict):
+            return base_title
+        quality = str(sub_row.get("quality") or "").strip()
+        if not quality:
+            return base_title
+        typ = str(sub_row.get("type") or "").strip()
+        cleaned = _RES_TOKEN_RE.sub(" ", base_title or "")
+        cleaned = _YTS_BRACKET_RE.sub(" ", cleaned)
+        cleaned = re.sub(r"\s{2,}", " ", cleaned).strip() or (base_title or "").strip()
+        extras = [quality]
+        if typ and typ.lower() not in cleaned.lower():
+            extras.append(typ)
+        extras.append("YTS")
+        return f"{cleaned} " + " ".join(f"[{e}]" for e in extras)
+
+    def _expand_json_rows(
+        self,
+        row: Any,
+        fields: dict[str, Any],
+        rows_cfg: dict[str, Any],
+        base_url: str,
+        media_type: str,
+    ) -> list[TorrentResult]:
+        """Expand YTS-style rows whose torrent list contains multiple quality/type sub-torrents."""
+        if not isinstance(row, dict):
+            item = self._extract_json_row(row, fields, base_url, media_type)
+            return [item] if item else []
+
+        expand_path = str(rows_cfg.get("expand_path") or "").strip()
+        if not expand_path:
+            for rule in fields.values():
+                path = _rule_path(rule)
+                if not path:
+                    continue
+                m = re.match(r"^(.+)\.0\..+$", path)
+                if not m:
+                    continue
+                prefix = m.group(1)
+                if isinstance(_json_path_get(row, prefix), list):
+                    expand_path = prefix
+                    break
+
+        if expand_path:
+            subs = _json_path_get(row, expand_path)
+            if isinstance(subs, list):
+                out: list[TorrentResult] = []
+                for sub in subs:
+                    if not isinstance(sub, dict):
+                        continue
+                    item = self._extract_json_row(
+                        row,
+                        fields,
+                        base_url,
+                        media_type,
+                        sub_row=sub,
+                        expand_prefix=expand_path,
+                    )
+                    if item:
+                        out.append(item)
+                return out
+
+        item = self._extract_json_row(row, fields, base_url, media_type)
+        return [item] if item else []
+
     def _extract_json_row(
-        self, row: Any, fields: dict[str, Any], base_url: str, media_type: str
+        self,
+        row: Any,
+        fields: dict[str, Any],
+        base_url: str,
+        media_type: str,
+        *,
+        sub_row: Any = None,
+        expand_prefix: str = "",
     ) -> TorrentResult | None:
-        title = self._extract_field_json(row, fields.get("title")).strip()
+        title = self._extract_field_json(
+            row, fields.get("title"), sub_row=sub_row, expand_prefix=expand_prefix
+        ).strip()
         if not title:
             return None
-        download = self._resolve_url(base_url, self._extract_field_json(row, fields.get("download")))
-        magnet = self._extract_field_json(row, fields.get("magnet")).strip()
-        details = self._resolve_url(base_url, self._extract_field_json(row, fields.get("details")))
-        size = parse_size_bytes(self._extract_field_json(row, fields.get("size")))
-        seeders = parse_int(self._extract_field_json(row, fields.get("seeders")))
-        leechers = parse_int(self._extract_field_json(row, fields.get("leechers")))
-        pub = parse_pub_timestamp(self._extract_field_json(row, fields.get("date")))
-        info_hash = self._extract_field_json(row, fields.get("infohash")).strip().lower()
-        if not magnet and not download and re.fullmatch(r"[0-9a-f]{40}", info_hash):
+        if sub_row is not None:
+            title = self._build_expanded_title(title, sub_row)
+        download = self._resolve_url(
+            base_url,
+            self._extract_field_json(row, fields.get("download"), sub_row=sub_row, expand_prefix=expand_prefix),
+        )
+        magnet = self._extract_field_json(
+            row, fields.get("magnet"), sub_row=sub_row, expand_prefix=expand_prefix
+        ).strip()
+        details = self._resolve_url(
+            base_url,
+            self._extract_field_json(row, fields.get("details"), sub_row=sub_row, expand_prefix=expand_prefix),
+        )
+        size = parse_size_bytes(
+            self._extract_field_json(row, fields.get("size"), sub_row=sub_row, expand_prefix=expand_prefix)
+        )
+        seeders = parse_int(
+            self._extract_field_json(row, fields.get("seeders"), sub_row=sub_row, expand_prefix=expand_prefix)
+        )
+        leechers = parse_int(
+            self._extract_field_json(row, fields.get("leechers"), sub_row=sub_row, expand_prefix=expand_prefix)
+        )
+        pub = parse_pub_timestamp(
+            self._extract_field_json(row, fields.get("date"), sub_row=sub_row, expand_prefix=expand_prefix)
+        )
+        info_hash = self._extract_field_json(
+            row, fields.get("infohash"), sub_row=sub_row, expand_prefix=expand_prefix
+        ).strip().lower()
+        if _is_dummy_row(title, info_hash):
+            return None
+        if download.startswith("magnet:") and not magnet:
+            magnet, download = download, ""
+        if not magnet and re.fullmatch(r"[0-9a-f]{40}", info_hash):
             magnet = f"magnet:?xt=urn:btih:{info_hash}"
+        if magnet.lower().startswith("magnet:"):
+            magnet = enrich_magnet_with_trackers(magnet, display_name=title)
         return TorrentResult(
             title=title,
             download_url=download,

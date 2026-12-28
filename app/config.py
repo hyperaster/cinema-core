@@ -36,6 +36,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "qb_remote_root": DOWNLOADS_DIR,
     "qb_poll_interval_sec": 30,
     "qb_auto_delete_completed": True,
+    "auto_delete_organized_task": False,
     # Unified Organizer (download to dedicated dir -> verify -> rename & move to library)
     "organize_overwrite": False,
     "organize_keep_subtitles": True,
@@ -54,7 +55,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Subscription & stalled detection (Phase 2 ready)
     "sub_poll_minutes": 30,
     "stalled_days": 14,
-    "global_exclude_keywords": ["720p", "720P", "CAM", "TS", "HC", "TC"],
+    "global_exclude_keywords": ["720p", "720P", "CAM", "TS", "TC"],
     # Media Server (Emby / Jellyfin) for library presence & episode completeness checks
     "media_server_type": "emby",  # emby | jellyfin
     "media_server_url": "",

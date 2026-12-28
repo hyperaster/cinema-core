@@ -124,6 +124,8 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
   const [loadErr, setLoadErr] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [retryingId, setRetryingId] = useState(0);
+  const [repushingId, setRepushingId] = useState(0);
+  const [boostingHash, setBoostingHash] = useState('');
   const [deletingKey, setDeletingKey] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<FilterKey>('');
@@ -202,9 +204,15 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
     try {
       const res = await cinemaApi.organizeTask(item.task_id);
       if (res.task?.status === 'organized') {
-        toast(`「${item.title}」已重新整理入库`);
+        toast(
+          res.task_deleted
+            ? `「${item.title}」已重新整理入库，下载记录已清理`
+            : `「${item.title}」已重新整理入库`,
+        );
       } else if (res.task?.error_msg) {
         toast(res.task.error_msg);
+      } else if (res.task_deleted) {
+        toast(`「${item.title}」下载记录已清理`);
       } else {
         toast('已提交重新整理，请查看最新状态');
       }
@@ -215,6 +223,37 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
       await load({ manual: true });
     } finally {
       setRetryingId(0);
+    }
+  };
+
+  const handleRepush = async (item: ChannelDownloadItem) => {
+    if (item.task_id <= 0) return;
+    setRepushingId(item.task_id);
+    try {
+      const res = await cinemaApi.repushTask(item.task_id);
+      toast(res.ok ? `「${item.title}」已重新推送到下载器` : `「${item.title}」重新推送未成功`);
+      await load({ manual: true });
+      onChanged?.();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+      await load({ manual: true });
+    } finally {
+      setRepushingId(0);
+    }
+  };
+
+  const handleBoostTrackers = async (item: ChannelDownloadItem) => {
+    if (!item.torrent_hash) return;
+    setBoostingHash(item.torrent_hash);
+    try {
+      const res = await cinemaApi.boostTorrentTrackers(item.torrent_hash);
+      toast(res.message || `已注入 ${res.added} 条公共 TRACKER`);
+      await load({ manual: true });
+      onChanged?.();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBoostingHash('');
     }
   };
 
@@ -307,6 +346,17 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
     const hintText = item.dl_hint || '';
     const errorText = item.error_msg || '';
     const canRetry = item.task_id > 0 && (item.status === 'failed' || item.status === 'manual');
+    const canRepush =
+      item.task_id > 0 &&
+      (item.missing_in_downloader ||
+        (!item.in_downloader && (item.status === 'failed' || item.status === 'downloading')));
+    const dlStateLow = (item.dl_state || '').toLowerCase();
+    const canBoostTrackers = Boolean(
+      item.in_downloader &&
+        item.torrent_hash &&
+        ['metadl', 'forcedmetadl', 'stalleddl'].includes(dlStateLow),
+    );
+    const busyBoost = boostingHash === item.torrent_hash;
     const busyDelete = deletingKey === (item.task_id > 0 ? `t${item.task_id}` : `h${item.torrent_hash}`);
     const isErrHint = Boolean(item.dl_warning || item.status === 'failed');
     const hasTags = Boolean(item.tags && item.tags.trim());
@@ -352,6 +402,16 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            {canBoostTrackers && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busyBoost}
+                onClick={() => void handleBoostTrackers(item)}
+              >
+                {busyBoost ? '注入中...' : '↻ 补 TRACKER'}
+              </Button>
+            )}
             {canRetry && (
               <Button
                 size="sm"
@@ -360,6 +420,16 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
                 onClick={() => void handleRetry(item)}
               >
                 {retryingId === item.task_id ? '整理中...' : '↻ 重试整理'}
+              </Button>
+            )}
+            {canRepush && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={repushingId === item.task_id}
+                onClick={() => void handleRepush(item)}
+              >
+                {repushingId === item.task_id ? '推送中...' : '↻ 重新推送'}
               </Button>
             )}
             {isOrphan && item.task_id <= 0 ? (
@@ -465,7 +535,12 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
           </span>
           {data && (
             <span className="px-2 py-1 border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] font-bold">
-              完成后删任务：{data.auto_delete_completed ? '已开启' : '已关闭'}
+              入库删下载任务：{data.auto_delete_completed ? '已开启' : '已关闭（做种模式）'}
+            </span>
+          )}
+          {data && (
+            <span className="px-2 py-1 border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] font-bold">
+              入库删下载记录：{data.auto_delete_organized_task ? '已开启' : '已关闭'}
             </span>
           )}
           {data && !data.downloader_configured ? (

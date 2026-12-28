@@ -90,9 +90,12 @@ class TorrentResult:
     episode_offset: int = 0
     is_ova: bool = False
     score: int = 0
+    live_verified: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        out["live_verified"] = bool(self.live_verified)
+        return out
 
 
 class IndexerError(RuntimeError):

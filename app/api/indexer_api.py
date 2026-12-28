@@ -43,6 +43,8 @@ def handle_indexers(
             anime_kind=str(body.get("anime_kind") or ""),
             season_episode_count=int(body.get("season_episode_count") or 0),
             season_episode_offset=int(body.get("season_episode_offset") or 0),
+            english_title=str(body.get("english_title") or ""),
+            tmdb_id=str(body.get("tmdb_id") or ""),
         )
         return 200, res
 

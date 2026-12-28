@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+import logging
 from dataclasses import fields as dataclass_fields
 from typing import Any
 
@@ -20,6 +21,20 @@ from app.services.discover_service import DiscoverService
 from app.services.task_service import TaskService
 
 _TORRENT_FIELDS = frozenset(f.name for f in dataclass_fields(TorrentResult))
+logger = logging.getLogger(__name__)
+
+
+def _library_status_fallback(*, configured: bool, summary: str = "") -> dict[str, Any]:
+    return {
+        "configured": configured,
+        "in_library": False,
+        "complete": False,
+        "caught_up": False,
+        "episode_count": 0,
+        "episodes": [],
+        "missing": [],
+        "summary": summary,
+    }
 
 
 def _matches_rules(text: str, patterns: list[str], *, require_all: bool = False) -> bool:
@@ -142,63 +157,88 @@ class SubscriptionService:
         """Attach Emby/Jellyfin library presence & Bangumi-aligned completeness info to subscriptions."""
         from concurrent.futures import ThreadPoolExecutor
 
-        if not subs or not self.media_server.is_configured():
-            for s in subs:
-                s["library_status"] = {
-                    "configured": False,
-                    "in_library": False,
-                    "complete": False,
-                    "caught_up": False,
-                    "episode_count": 0,
-                    "episodes": [],
-                    "missing": [],
-                    "summary": "",
-                }
+        if not subs:
             return subs
+
+        def _apply_fallback(summary: str = "", *, configured: bool) -> None:
+            for s in subs:
+                try:
+                    s["library_status"] = _library_status_fallback(configured=configured, summary=summary)
+                except Exception:
+                    pass
+
+        try:
+            configured = bool(self.media_server.is_configured())
+        except Exception as e:
+            logger.warning("媒体服务器配置检测失败: %s", e)
+            configured = False
+
+        if not configured:
+            _apply_fallback(configured=False)
+            return subs
+
         try:
             index = self.media_server.fetch_library_index(force=force)
         except Exception as e:
-            for s in subs:
-                s["library_status"] = {
-                    "configured": True,
-                    "in_library": False,
-                    "complete": False,
-                    "caught_up": False,
-                    "episode_count": 0,
-                    "episodes": [],
-                    "missing": [],
-                    "summary": f"媒体库查询失败: {str(e)[:40]}",
-                }
+            logger.warning("媒体库查询失败: %s", e)
+            _apply_fallback(f"媒体库查询失败: {str(e)[:40]}", configured=True)
             return subs
 
-        # Pre-fetch Bangumi episode info concurrently (cached 6h) so list loads quickly
-        bgm_ids = list({str(s.get("bgm_id") or "").strip() for s in subs if s.get("media_type") == "anime" and s.get("bgm_id")})
+        # Pre-fetch Bangumi episode info concurrently (cached 6h) so list loads quickly.
+        # Any external-service failure or timeout is tolerated; fall back to 0 aired episodes.
         aired_map: dict[str, int] = {}
-        if bgm_ids:
-            with ThreadPoolExecutor(max_workers=min(4, len(bgm_ids))) as pool:
-                futs = {pool.submit(self.discover.bgm.get_subject_episode_info, bid): bid for bid in bgm_ids}
-                for fut, bid in futs.items():
-                    try:
-                        aired_map[bid] = int((fut.result() or {}).get("aired") or 0)
-                    except Exception:
-                        aired_map[bid] = 0
+        try:
+            bgm_ids = list({
+                str(s.get("bgm_id") or "").strip()
+                for s in subs
+                if isinstance(s, dict) and s.get("media_type") == "anime" and s.get("bgm_id")
+            })
+            if bgm_ids:
+                with ThreadPoolExecutor(max_workers=min(4, len(bgm_ids))) as pool:
+                    futs: dict[Any, str] = {}
+                    for bid in bgm_ids:
+                        try:
+                            futs[pool.submit(self.discover.bgm.get_subject_episode_info, bid)] = bid
+                        except Exception as e:
+                            logger.warning("Bangumi 元数据抓取提交失败 (%s): %s", bid, e)
+                            aired_map[bid] = 0
+                    for fut, bid in futs.items():
+                        try:
+                            aired_map[bid] = int((fut.result() or {}).get("aired") or 0)
+                        except Exception as e:
+                            logger.warning("Bangumi 元数据抓取失败 (%s): %s", bid, e)
+                            aired_map.setdefault(bid, 0)
+        except Exception as e:
+            logger.warning("Bangumi 元数据并发抓取失败: %s", e)
 
-        for s in subs:
-            try:
-                bid = str(s.get("bgm_id") or "").strip()
-                aired = aired_map.get(bid, 0) if s.get("media_type") == "anime" else 0
-                s["library_status"] = self.media_server.inspect_subscription(s, index=index, aired_episodes=aired)
-            except Exception:
-                s["library_status"] = {
-                    "configured": True,
-                    "in_library": False,
-                    "complete": False,
-                    "caught_up": False,
-                    "episode_count": 0,
-                    "episodes": [],
-                    "missing": [],
-                    "summary": "",
-                }
+        try:
+            for s in subs:
+                if not isinstance(s, dict):
+                    continue
+                try:
+                    bid = str(s.get("bgm_id") or "").strip()
+                    aired = aired_map.get(bid, 0) if s.get("media_type") == "anime" else 0
+                    lib = self.media_server.inspect_subscription(s, index=index, aired_episodes=aired)
+                    if not isinstance(lib, dict):
+                        raise ValueError("媒体库查询返回格式异常")
+                    s["library_status"] = lib
+                except Exception as e:
+                    logger.warning("订阅媒体库状态附加失败 (%s): %s", s.get("id"), e)
+                    try:
+                        s["library_status"] = _library_status_fallback(
+                            configured=True,
+                            summary=f"媒体库查询失败: {str(e)[:40]}",
+                        )
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.warning("附加媒体库状态整体失败: %s", e)
+            for s in subs:
+                try:
+                    if isinstance(s, dict) and "library_status" not in s:
+                        s["library_status"] = _library_status_fallback(configured=True, summary="媒体库查询失败")
+                except Exception:
+                    pass
         return subs
 
     def sync_library_progress(self, media_type: str = "") -> dict[str, Any]:
@@ -529,33 +569,48 @@ class SubscriptionService:
                 best_by_ep[ep] = item
 
         dispatched_tasks: list[dict[str, Any]] = []
-        for ep in sorted(best_by_ep.keys()):
+        dispatch_errors: list[dict[str, Any]] = []
+        ordered_eps = sorted(best_by_ep.keys())
+        for idx, ep in enumerate(ordered_eps):
             tor = best_by_ep[ep]
-            task = self.tasks.create_download_task(
-                {
-                    "media_type": sub["media_type"],
-                    "anime_kind": sub["anime_kind"],
-                    "tmdb_id": sub["tmdb_id"],
-                    "bgm_id": sub["bgm_id"],
-                    "subscription_id": sub["id"],
-                    "title": sub["title"],
-                    "original_title": sub["original_title"],
-                    "year": sub["year"],
-                    "poster_url": sub["poster_url"],
-                    "season": 0 if sub["anime_kind"] == "ova" else target_season,
-                    "episode": ep,
-                    "episode_offset": eff_offset,
-                    "is_season_pack": False,
-                    "indexer_id": tor.indexer_id,
-                    "indexer_name": tor.indexer_name,
-                    "torrent_name": tor.title,
-                    "download_url": tor.download_url,
-                    "magnet_url": tor.magnet_url,
-                    "info_hash": tor.info_hash,
-                    "size_bytes": tor.size_bytes,
-                }
-            )
+            try:
+                task = self.tasks.create_download_task(
+                    {
+                        "media_type": sub["media_type"],
+                        "anime_kind": sub["anime_kind"],
+                        "tmdb_id": sub["tmdb_id"],
+                        "bgm_id": sub["bgm_id"],
+                        "subscription_id": sub["id"],
+                        "title": sub["title"],
+                        "original_title": sub["original_title"],
+                        "year": sub["year"],
+                        "poster_url": sub["poster_url"],
+                        "season": 0 if sub["anime_kind"] == "ova" else target_season,
+                        "episode": ep,
+                        "episode_offset": eff_offset,
+                        "is_season_pack": False,
+                        "indexer_id": tor.indexer_id,
+                        "indexer_name": tor.indexer_name,
+                        "torrent_name": tor.title,
+                        "download_url": tor.download_url,
+                        "magnet_url": tor.magnet_url,
+                        "info_hash": tor.info_hash,
+                        "size_bytes": tor.size_bytes,
+                    }
+                )
+            except Exception as e:
+                logger.warning(
+                    "订阅 %s 第 %s 集推送失败: %s",
+                    sub_id,
+                    ep,
+                    e,
+                )
+                dispatch_errors.append({"episode": ep, "error": str(e)})
+                continue
             dispatched_tasks.append(task)
+            # Throttle between batch episode dispatches to avoid upstream torrent host rate limits
+            if idx < len(ordered_eps) - 1:
+                time.sleep(0.35)
 
         patch: dict[str, Any] = {"last_checked_at": now}
         if is_film_kind:
@@ -607,6 +662,7 @@ class SubscriptionService:
             "candidates": len(candidates),
             "dispatched": len(dispatched_tasks),
             "tasks": dispatched_tasks,
+            "errors": dispatch_errors,
         }
 
     def poll_all_active(self, *, media_type: str = "", force: bool = False) -> dict[str, Any]:

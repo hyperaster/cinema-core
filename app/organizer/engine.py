@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import errno
 import shutil
 from typing import Any
 
@@ -13,17 +14,91 @@ from app.organizer.parser import extract_season_episode, scan_media_source
 from app.organizer.templates import render_target_path
 
 
-def _move_file(src: str, dst: str, *, overwrite: bool = False) -> str:
-    """Rename and migrate a verified downloaded file into the target media library."""
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
+def _transfer_file(src: str, dst: str, *, mode: str = "move", overwrite: bool = False) -> str:
+    """Transfer a verified downloaded file into the target media library.
+
+    mode:
+      - move: os.replace, cross-device fallback to atomic copy + unlink source
+      - hardlink: os.link, fallback to atomic copy (source never modified/deleted)
+      - copy: atomic copy via .part + os.replace (source never modified/deleted)
+    """
+    mode = str(mode or "move").strip().lower()
+    if mode not in ("move", "hardlink", "copy"):
+        raise ValueError(f"不支持的传输模式: {mode}")
+
+    parent = os.path.dirname(dst)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
     if os.path.exists(dst):
-        if os.path.samefile(src, dst):
-            return "move"
+        try:
+            if os.path.samefile(src, dst):
+                return mode
+        except OSError:
+            pass
         if not overwrite:
             return "skipped_exists"
-        os.remove(dst)
-    shutil.move(src, dst)
-    return "move"
+
+    part_path = f"{dst}.cinemahub.part"
+
+    def _cleanup_part() -> None:
+        try:
+            if os.path.lexists(part_path):
+                os.unlink(part_path)
+        except OSError:
+            pass
+
+    if mode == "move":
+        try:
+            os.replace(src, dst)
+            return "move"
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+            try:
+                _cleanup_part()
+                shutil.copy2(src, part_path)
+                os.replace(part_path, dst)
+                os.unlink(src)
+                return "move"
+            except Exception:
+                _cleanup_part()
+                raise
+
+    if mode == "hardlink":
+        if overwrite and os.path.exists(dst):
+            try:
+                _cleanup_part()
+                os.link(src, part_path)
+                os.replace(part_path, dst)
+                return "hardlink"
+            except OSError:
+                _cleanup_part()
+        else:
+            try:
+                os.link(src, dst)
+                return "hardlink"
+            except OSError:
+                pass
+        # Fallback: cross-filesystem or hardlink-unsupported FS -> atomic copy, never touch src
+        try:
+            _cleanup_part()
+            shutil.copy2(src, part_path)
+            os.replace(part_path, dst)
+            return "copy"
+        except Exception:
+            _cleanup_part()
+            raise
+
+    # mode == "copy"
+    try:
+        _cleanup_part()
+        shutil.copy2(src, part_path)
+        os.replace(part_path, dst)
+        return "copy"
+    except Exception:
+        _cleanup_part()
+        raise
 
 
 def _cleanup_empty_dirs(source_path: str, stop_root: str) -> None:
@@ -51,7 +126,10 @@ class OrganizerEngine:
     def __init__(self, store: DataStore):
         self.store = store
 
-    def organize_task(self, task: dict[str, Any], source_path: str) -> dict[str, Any]:
+    def organize_task(self, task: dict[str, Any], source_path: str, *, mode: str = "move") -> dict[str, Any]:
+        mode = str(mode or "move").strip().lower()
+        if mode not in ("move", "hardlink", "copy"):
+            raise ValueError(f"不支持的传输模式: {mode}")
         settings = self.store.get_settings()
         if not source_path or not os.path.exists(source_path):
             raise FileNotFoundError(f"待整理源路径不存在: {source_path}")
@@ -95,7 +173,7 @@ class OrganizerEngine:
                 tmdb_id=task.get("tmdb_id") or "",
                 bgm_id=task.get("bgm_id") or "",
             )
-            eff = _move_file(main_video.abs_path, dst, overwrite=overwrite)
+            eff = _transfer_file(main_video.abs_path, dst, mode=mode, overwrite=overwrite)
             self.store.add_organize_log(task["id"], media_type, anime_kind, main_video.abs_path, dst, eff, "ok", "单部影片迁移入库")
             organized_files.append({"src": main_video.abs_path, "dst": dst, "mode": eff, "type": "video"})
 
@@ -120,7 +198,7 @@ class OrganizerEngine:
                 if sub_dst in used_sub_dsts:
                     continue
                 used_sub_dsts.add(sub_dst)
-                seff = _move_file(sub.abs_path, sub_dst, overwrite=overwrite)
+                seff = _transfer_file(sub.abs_path, sub_dst, mode=mode, overwrite=overwrite)
                 organized_files.append({"src": sub.abs_path, "dst": sub_dst, "mode": seff, "type": "subtitle"})
         else:
             default_season = int(task.get("season") or 1)
@@ -160,7 +238,7 @@ class OrganizerEngine:
                     tmdb_id=task.get("tmdb_id") or "",
                     bgm_id=task.get("bgm_id") or "",
                 )
-                eff = _move_file(vid.abs_path, dst, overwrite=overwrite)
+                eff = _transfer_file(vid.abs_path, dst, mode=mode, overwrite=overwrite)
                 self.store.add_organize_log(
                     task["id"], media_type, eff_kind, vid.abs_path, dst, eff, "ok", f"S{s_num:02d}E{ep_num:02d}"
                 )
@@ -204,10 +282,10 @@ class OrganizerEngine:
                     tmdb_id=task.get("tmdb_id") or "",
                     bgm_id=task.get("bgm_id") or "",
                 )
-                seff = _move_file(sub.abs_path, sub_dst, overwrite=overwrite)
+                seff = _transfer_file(sub.abs_path, sub_dst, mode=mode, overwrite=overwrite)
                 organized_files.append({"src": sub.abs_path, "dst": sub_dst, "mode": seff, "type": "subtitle"})
 
-        if organized_files and not unmatched:
+        if mode == "move" and organized_files and not unmatched:
             _cleanup_empty_dirs(source_path, str(settings.get("qb_save_root") or "/DOWNLOADS"))
 
         target_summary = organized_files[0]["dst"] if organized_files else ""
@@ -220,4 +298,5 @@ class OrganizerEngine:
             "files": organized_files,
             "unmatched": unmatched,
             "target_path": target_summary,
+            "transfer_mode": mode,
         }
