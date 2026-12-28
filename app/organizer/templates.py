@@ -123,6 +123,11 @@ def render_target_path(
     s_int = 0 if (mt == "anime" and ak == "ova") else int(season or 1)
     e_int = int(episode or 1)
     clean_sg = sanitize_segment(subgroup) if subgroup else ""
+    clean_tmdb = re.sub(r"[^0-9A-Za-z_-]", "", str(tmdb_id or ""))
+    clean_bgm = re.sub(r"[^0-9A-Za-z_-]", "", str(bgm_id or ""))
+    clean_imdb = re.sub(r"[^0-9A-Za-z_-]", "", str(imdb_id or ""))
+    clean_res = sanitize_segment(str(resolution or "")) if str(resolution or "") else ""
+    clean_codec = sanitize_segment(str(codec or "")) if str(codec or "") else ""
 
     # In unified mode, single films omit {season_episode} so one template cleanly serves both movies & series
     se_str = "" if is_single_film else f"S{s_int:02d}E{e_int:02d}"
@@ -140,12 +145,12 @@ def render_target_path(
         ext=full_ext,
         raw_ext=clean_ext,
         lang=lang,
-        resolution=str(resolution or "").upper(),
-        codec=str(codec or "").upper(),
+        resolution=clean_res.upper(),
+        codec=clean_codec.upper(),
         subgroup=clean_sg,
-        tmdb_id=str(tmdb_id or ""),
-        bgm_id=str(bgm_id or ""),
-        imdb_id=str(imdb_id or ""),
+        tmdb_id=clean_tmdb,
+        bgm_id=clean_bgm,
+        imdb_id=clean_imdb,
         media_type=str(media_type or "").upper(),
     )
 
@@ -178,10 +183,14 @@ def render_target_path(
             rendered = f"{rendered}{suffix}"
 
     if rendered.startswith("/"):
-        return os.path.normpath(rendered)
+        raise ValueError(f"命名模板不能生成绝对路径 ({tpl_key})")
     if not root_dir:
         raise ValueError(f"未配置目标媒体库目录: {root_key}")
-    return os.path.normpath(os.path.join(root_dir, rendered.lstrip("/")))
+    root_abs = os.path.abspath(root_dir)
+    target_path = os.path.normpath(os.path.join(root_abs, rendered.lstrip("/")))
+    if os.path.commonpath([root_abs, os.path.abspath(target_path)]) != root_abs:
+        raise ValueError(f"命名模板生成的路径超出媒体库根目录 ({tpl_key})")
+    return target_path
 
 
 def build_template_previews(settings: dict[str, Any]) -> dict[str, str]:

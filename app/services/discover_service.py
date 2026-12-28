@@ -461,10 +461,9 @@ class DiscoverService:
         groups = self.bgm.get_calendar()
         if not groups:
             return groups
-        for g in groups:
-            if weekday and g.get("weekday_id") != weekday:
-                continue
+        selected = [g for g in groups if not weekday or g.get("weekday_id") == weekday]
+        for g in selected:
             g_items = g.get("items") or []
             self._enrich_cards_metadata(g_items, "anime", is_seasonal=True)
             self._prewarm_posters(g_items, limit=24)
-        return groups
+        return selected

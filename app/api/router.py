@@ -18,6 +18,7 @@ from app.api.system_api import handle_system
 from app.auth import AuthService
 from app.core.thumb_cache import PosterThumbCache, resolve_poster_proxy_url
 from app.db import DataStore
+from app.indexers.base import IndexerError
 from app.indexers.registry import IndexerRegistry
 from app.mediaserver.emby import MediaServerClient
 from app.services.discover_service import DiscoverService
@@ -57,6 +58,16 @@ def make_handler(ctx: AppContext):
         def log_message(self, format: str, *args: Any) -> None:
             return
 
+        def _unread_body(self) -> bool:
+            if self.headers.get("Transfer-Encoding"):
+                return True
+            raw_cl = self.headers.get("Content-Length")
+            try:
+                clen = int(raw_cl or "0")
+            except (TypeError, ValueError):
+                return True
+            return clen > 0 and not getattr(self, "_body_consumed", False)
+
         def _send_bytes(
             self,
             status: int,
@@ -70,6 +81,9 @@ def make_handler(ctx: AppContext):
             has_cc = bool(extra_headers and any(k.lower() == "cache-control" for k in extra_headers))
             if not has_cc:
                 self.send_header("Cache-Control", "no-store" if content_type.startswith("application/json") else "public, max-age=86400")
+            if self._unread_body():
+                self.send_header("Connection", "close")
+                self.close_connection = True
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
@@ -84,10 +98,12 @@ def make_handler(ctx: AppContext):
         def _read_json_body(self) -> dict[str, Any]:
             cl = int(self.headers.get("Content-Length") or 0)
             if cl <= 0:
+                self._body_consumed = True
                 return {}
             if cl > 4 * 1024 * 1024:
                 raise ValueError("请求体过大")
             raw = self.rfile.read(cl)
+            self._body_consumed = True
             if not raw:
                 return {}
             data = json.loads(raw.decode("utf-8"))
@@ -96,6 +112,7 @@ def make_handler(ctx: AppContext):
             return data
 
         def _dispatch(self, method: str) -> None:
+            self._body_consumed = False
             parsed = urlsplit(self.path)
             path = unquote(parsed.path)
             qs_multi = parse_qs(parsed.query)
@@ -164,10 +181,12 @@ def make_handler(ctx: AppContext):
                         return
 
                     self._send_json(404, {"error": "接口不存在"})
-                except ValueError as e:
+                except (ValueError, IndexerError) as e:
                     self._send_json(400, {"error": str(e)})
                 except FileNotFoundError as e:
                     self._send_json(404, {"error": str(e)})
+                except (TypeError, OverflowError) as e:
+                    self._send_json(400, {"error": str(e)})
                 except Exception as e:
                     self._send_json(500, {"error": str(e)})
                 return

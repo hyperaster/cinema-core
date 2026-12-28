@@ -15,6 +15,21 @@ from app.config import DEFAULT_SETTINGS, SECRET_SETTING_KEYS
 
 SCHEMA_VERSION = 1
 
+
+def _coerce_int(value: Any, default: int = 0, *, field: str = "数值", minimum: int | None = None) -> int:
+    """Treat JSON null/blank as default, reject booleans/non-numeric text with ValueError (mapped to 400)."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    if isinstance(value, bool):
+        raise ValueError(f"{field}必须为整数")
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{field}必须为整数")
+    if minimum is not None:
+        n = max(minimum, n)
+    return n
+
 _MIGRATION_V1 = """
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -298,6 +313,21 @@ class DataStore:
             if n <= 90:
                 return 80
             return 100
+        _int_specs = {
+            "qb_poll_interval_sec": (30, 10, 3600),
+            "sub_poll_minutes": (30, 1, 1440),
+            "stalled_days": (14, 1, 365),
+            "organize_min_video_mb": (40, 0, 100000),
+        }
+        if key in _int_specs:
+            default, lo, hi = _int_specs[key]
+            try:
+                if isinstance(val, bool):
+                    raise ValueError
+                n = int(val)
+            except (TypeError, ValueError):
+                return default
+            return max(lo, min(hi, n))
         return val
 
     def get_settings(self) -> dict[str, Any]:
@@ -422,8 +452,8 @@ class DataStore:
                         str(payload.get("rss_url") or "").strip(),
                         str(payload.get("yaml_content") or ""),
                         1 if payload.get("use_proxy", False) else 0,
-                        int(payload.get("priority", 50)),
-                        max(5, min(90, int(payload.get("timeout_sec", 20)))),
+                        _coerce_int(payload.get("priority"), 50, field="优先级"),
+                        max(5, min(90, _coerce_int(payload.get("timeout_sec"), 20, field="超时时间"))),
                         now,
                         now,
                     ),
@@ -466,8 +496,8 @@ class DataStore:
                         str(payload.get("rss_url", existing["rss_url"]) or "").strip(),
                         str(payload.get("yaml_content", existing["yaml_content"]) or ""),
                         1 if payload.get("use_proxy", existing["use_proxy"]) else 0,
-                        int(payload.get("priority", existing["priority"])),
-                        max(5, min(90, int(payload.get("timeout_sec", existing["timeout_sec"])))),
+                        _coerce_int(payload.get("priority", existing["priority"]), int(existing["priority"]), field="优先级"),
+                        max(5, min(90, _coerce_int(payload.get("timeout_sec", existing["timeout_sec"]), int(existing["timeout_sec"]), field="超时时间"))),
                         now,
                         int(indexer_id),
                     ),
@@ -545,16 +575,16 @@ class DataStore:
                     str(payload.get("anime_kind") or ""),
                     str(payload.get("tmdb_id") or ""),
                     str(payload.get("bgm_id") or ""),
-                    int(payload.get("subscription_id") or 0),
+                    _coerce_int(payload.get("subscription_id"), 0, field="subscription_id"),
                     str(payload.get("title") or ""),
                     str(payload.get("original_title") or ""),
                     str(payload.get("year") or ""),
                     str(payload.get("poster_url") or ""),
-                    int(payload["season"]) if payload.get("season") not in (None, "") else 1,
-                    int(payload.get("episode") or 0),
-                    int(payload.get("episode_offset") or 0),
+                    _coerce_int(payload.get("season"), 1, field="季号", minimum=0),
+                    _coerce_int(payload.get("episode"), 0, field="集号", minimum=0),
+                    _coerce_int(payload.get("episode_offset"), 0, field="集偏移"),
                     1 if payload.get("is_season_pack") else 0,
-                    int(payload.get("indexer_id") or 0),
+                    _coerce_int(payload.get("indexer_id"), 0, field="indexer_id"),
                     str(payload.get("indexer_name") or ""),
                     str(payload.get("download_url") or ""),
                     str(payload.get("save_path") or ""),
@@ -562,7 +592,7 @@ class DataStore:
                     str(payload.get("organize_mode") or "move"),
                     str(payload.get("status") or "queued"),
                     float(payload.get("progress") or 0.0),
-                    int(payload.get("size_bytes") or 0),
+                    _coerce_int(payload.get("size_bytes"), 0, field="size_bytes", minimum=0),
                     str(payload.get("error_msg") or ""),
                     json.dumps(payload.get("files") or [], ensure_ascii=False),
                     now,
@@ -787,8 +817,8 @@ class DataStore:
         status = str(payload.get("status") or "ongoing").strip().lower()
         if status not in ("ongoing", "completed", "paused"):
             status = "ongoing"
-        total_eps = 1 if media_type == "movie" else max(0, int(payload.get("total_episodes", 0)))
-        season_num = 0 if media_type == "movie" else max(0, int(payload.get("season", 1)))
+        total_eps = 1 if media_type == "movie" else _coerce_int(payload.get("total_episodes"), 0, field="总集数", minimum=0)
+        season_num = 0 if media_type == "movie" else _coerce_int(payload.get("season"), 1, field="季号", minimum=0)
         now = _now()
         with self._conn() as con:
             cur = con.execute(
@@ -809,8 +839,8 @@ class DataStore:
                     str(payload.get("poster_url") or "").strip(),
                     season_num,
                     total_eps,
-                    max(0, int(payload.get("current_episode", 0))),
-                    int(payload.get("episode_offset", 0)),
+                    _coerce_int(payload.get("current_episode"), 0, field="当前集数", minimum=0),
+                    _coerce_int(payload.get("episode_offset"), 0, field="集偏移"),
                     status,
                     1 if payload.get("enabled", True) else 0,
                     json.dumps([int(x) for x in (payload.get("indexer_ids") or []) if str(x).isdigit()]),
@@ -818,7 +848,7 @@ class DataStore:
                     str(payload.get("subgroup") or "").strip(),
                     json.dumps([str(x).strip() for x in (payload.get("include_rules") or []) if str(x).strip()], ensure_ascii=False),
                     json.dumps([str(x).strip() for x in (payload.get("exclude_rules") or []) if str(x).strip()], ensure_ascii=False),
-                    int(payload.get("last_episode_at") or 0),
+                    _coerce_int(payload.get("last_episode_at"), 0, field="last_episode_at", minimum=0),
                     0,
                     now,
                     now,
@@ -852,16 +882,16 @@ class DataStore:
             "original_title": lambda v: str(v or "").strip(),
             "year": lambda v: str(v or "").strip(),
             "poster_url": lambda v: str(v or "").strip(),
-            "season": lambda v: max(0, int(v)),
-            "total_episodes": lambda v: max(0, int(v)),
-            "current_episode": lambda v: max(0, int(v)),
-            "episode_offset": lambda v: int(v),
+            "season": lambda v: _coerce_int(v, int(existing.get("season") or 0), field="季号", minimum=0),
+            "total_episodes": lambda v: _coerce_int(v, int(existing.get("total_episodes") or 0), field="总集数", minimum=0),
+            "current_episode": lambda v: _coerce_int(v, int(existing.get("current_episode") or 0), field="当前集数", minimum=0),
+            "episode_offset": lambda v: _coerce_int(v, int(existing.get("episode_offset") or 0), field="集偏移"),
             "status": lambda v: str(v) if str(v) in ("ongoing", "completed", "paused") else existing["status"],
             "enabled": lambda v: 1 if v else 0,
             "rss_url": lambda v: str(v or "").strip(),
             "subgroup": lambda v: str(v or "").strip(),
-            "last_episode_at": lambda v: int(v),
-            "last_checked_at": lambda v: int(v),
+            "last_episode_at": lambda v: _coerce_int(v, int(existing.get("last_episode_at") or 0), field="last_episode_at", minimum=0),
+            "last_checked_at": lambda v: _coerce_int(v, int(existing.get("last_checked_at") or 0), field="last_checked_at", minimum=0),
         }
         for k, conv in mapping.items():
             if k in payload:
@@ -996,12 +1026,10 @@ class DataStore:
                 (media_type,),
             ).fetchone()[0]
             sub_stalled = con.execute(
-                "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND ("
-                "status='paused' OR ("
-                "status='ongoing' AND enabled=1 AND anime_kind != 'movie' "
+                "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND enabled=1 AND status='ongoing' "
+                "AND media_type != 'movie' AND anime_kind != 'movie' "
                 "AND (total_episodes = 0 OR current_episode < total_episodes) "
-                "AND ((last_episode_at > 0 AND last_episode_at < ?) OR (last_episode_at = 0 AND created_at < ?))"
-                "))",
+                "AND ((last_episode_at > 0 AND last_episode_at < ?) OR (last_episode_at = 0 AND created_at < ?))",
                 (media_type, cutoff, cutoff),
             ).fetchone()[0]
             anime_kinds = {"tv": 0, "movie": 0, "ova": 0}

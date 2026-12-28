@@ -36,7 +36,10 @@ class BackgroundScheduler:
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
-            interval = max(10, int(self._get_interval() or 30))
+            try:
+                interval = max(10, int(self._get_interval() or 30))
+            except Exception:
+                interval = 30
             if self._stop_event.wait(timeout=interval):
                 break
             try:

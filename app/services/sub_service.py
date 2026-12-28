@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
+from dataclasses import fields as dataclass_fields
 from typing import Any
 
 from app.core.notify import send_ntfy
@@ -16,6 +18,8 @@ from app.mediaserver.emby import MediaServerClient
 from app.organizer.parser import extract_season_episode
 from app.services.discover_service import DiscoverService
 from app.services.task_service import TaskService
+
+_TORRENT_FIELDS = frozenset(f.name for f in dataclass_fields(TorrentResult))
 
 
 def _matches_rules(text: str, patterns: list[str], *, require_all: bool = False) -> bool:
@@ -46,6 +50,7 @@ class SubscriptionService:
         self.tasks = tasks
         self.discover = discover or DiscoverService(store)
         self.media_server = media_server or MediaServerClient(store)
+        self._poll_lock = threading.Lock()
 
     def resolve_accurate_total_episodes(self, sub: dict[str, Any], *, force_bangumi: bool = False) -> int:
         """Resolve accurate total_episodes: Bangumi single-season FIRST for anime, TMDB for TV/fallback."""
@@ -254,14 +259,18 @@ class SubscriptionService:
                     if lib.get("in_library"):
                         in_library_cnt += 1
                     lib_eps = int(lib.get("episode_count") or 0)
-                    if lib_eps != int(s.get("current_episode") or 0) and lib_eps > 0:
+                    cur_eps = int(s.get("current_episode") or 0)
+                    # Library sync must only advance progress; never roll back dispatched episode progress
+                    # or reset last_episode_at (which would defeat stalled detection).
+                    if lib_eps > cur_eps:
                         patch["current_episode"] = lib_eps
                         patch["last_episode_at"] = int(time.time())
                     if lib.get("complete") and s.get("status") != "completed":
                         patch["status"] = "completed"
                         patch["enabled"] = False
                     elif not lib.get("complete") and total > 0 and lib_eps < total and s.get("status") == "completed":
-                        patch["status"] = "ongoing" if s.get("enabled") else "paused"
+                        patch["status"] = "ongoing"
+                        patch["enabled"] = True
                 except Exception:
                     pass
 
@@ -316,7 +325,7 @@ class SubscriptionService:
         for r in res.get("results") or []:
             if idx_ids and int(r.get("indexer_id") or 0) not in idx_ids:
                 continue
-            out.append(TorrentResult(**r))
+            out.append(TorrentResult(**{k: v for k, v in r.items() if k in _TORRENT_FIELDS}))
         return out
 
     def check_subscription(self, sub_id: int) -> dict[str, Any]:
@@ -478,7 +487,7 @@ class SubscriptionService:
 
         # Auto-infer negative offset when subgroup uses continuous absolute numbering (e.g. Frieren S2 E29-E38 with total=12)
         eff_offset = ep_offset
-        if not is_film_kind and eff_offset == 0 and total_ep > 0 and raw_positive_eps:
+        if target_season > 1 and not is_film_kind and eff_offset == 0 and total_ep > 0 and raw_positive_eps:
             min_raw = min(raw_positive_eps)
             if min_raw > total_ep:
                 prior_sum = 0
@@ -520,7 +529,6 @@ class SubscriptionService:
                 best_by_ep[ep] = item
 
         dispatched_tasks: list[dict[str, Any]] = []
-        max_ep = cur_ep
         for ep in sorted(best_by_ep.keys()):
             tor = best_by_ep[ep]
             task = self.tasks.create_download_task(
@@ -548,15 +556,39 @@ class SubscriptionService:
                 }
             )
             dispatched_tasks.append(task)
-            if ep > max_ep:
-                max_ep = ep
 
         patch: dict[str, Any] = {"last_checked_at": now}
-        if dispatched_tasks or max_ep > int(sub.get("current_episode") or 0):
-            patch["current_episode"] = max_ep
+        if is_film_kind:
+            if dispatched_tasks:
+                patch["current_episode"] = 1
+                patch["last_episode_at"] = now
+                patch["status"] = "completed"
+                patch["enabled"] = False
+        else:
+            # Progress/completion are derived from the contiguous set of accounted episodes (library + tasks + current progress),
+            # so a single out-of-order final episode can never mark the whole season complete or block backfilling earlier gaps.
+            covered_eps: set[int] = set(lib_eps_set)
+            if total_ep > 0:
+                covered_eps.update(range(1, min(cur_ep, total_ep) + 1))
+            else:
+                covered_eps.update(range(1, cur_ep + 1))
+            covered_eps.update(ep for (season_no, ep) in dispatched_eps if season_no == target_season and ep > 0)
+            for task in dispatched_tasks:
+                try:
+                    covered_eps.add(int(task.get("episode") or 0))
+                except (TypeError, ValueError):
+                    pass
+            if total_ep > 0:
+                new_progress = 0
+                while new_progress < total_ep and (new_progress + 1) in covered_eps:
+                    new_progress += 1
+            else:
+                new_progress = max(cur_ep, max(covered_eps) if covered_eps else 0)
+            if new_progress != int(sub.get("current_episode") or 0):
+                patch["current_episode"] = new_progress
             if dispatched_tasks:
                 patch["last_episode_at"] = now
-            if is_film_kind or (total_ep > 0 and max_ep >= total_ep):
+            if total_ep > 0 and new_progress >= total_ep and all(e in covered_eps for e in range(1, total_ep + 1)):
                 patch["status"] = "completed"
                 patch["enabled"] = False
 
@@ -578,6 +610,14 @@ class SubscriptionService:
         }
 
     def poll_all_active(self, *, media_type: str = "", force: bool = False) -> dict[str, Any]:
+        if not self._poll_lock.acquire(blocking=False):
+            return {"checked": 0, "dispatched": 0, "errors": [], "skipped": True, "message": "已有订阅轮询正在执行"}
+        try:
+            return self._poll_all_active_locked(media_type=media_type, force=force)
+        finally:
+            self._poll_lock.release()
+
+    def _poll_all_active_locked(self, *, media_type: str = "", force: bool = False) -> dict[str, Any]:
         st = self.store.get_settings()
         poll_min = int(st.get("sub_poll_minutes") or 30)
         if force:

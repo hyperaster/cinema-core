@@ -10,7 +10,7 @@ import urllib.request
 import uuid
 from typing import Any
 
-from app.downloader.base import BaseDownloader, DownloaderError, map_remote_path_to_local
+from app.downloader.base import BaseDownloader, DownloaderError
 
 
 class QBittorrentClient(BaseDownloader):

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
-import os
+import ipaddress
 import re
+import socket
 import threading
 import time
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.core.http_client import http_request
 from app.core.notify import send_ntfy
@@ -19,6 +21,44 @@ from app.organizer.engine import OrganizerEngine
 from app.organizer.templates import sanitize_segment
 
 _MAGNET_HASH_RE = re.compile(r"btih:([A-Fa-f0-9]{40}|[A-Z2-7]{32})", re.I)
+
+
+def _validate_download_source(link: str) -> None:
+    """Allow only magnet links or public http/https URLs so task creation cannot be used for SSRF."""
+    if link.lower().startswith("magnet:"):
+        return
+    try:
+        u = urlsplit(link)
+        host = (u.hostname or "").lower()
+        port = u.port
+    except ValueError:
+        raise ValueError("下载链接格式无效")
+    if u.scheme not in ("http", "https") or not host:
+        raise ValueError("下载链接仅支持 http/https 或磁力链接")
+    if u.username or u.password:
+        raise ValueError("下载链接不可包含认证信息")
+    if host in ("localhost",) or host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError("禁止访问内网或本地地址")
+    try:
+        # Literal IP check
+        addr = ipaddress.ip_address(host.strip("[]"))
+        if not addr.is_global:
+            raise ValueError("禁止访问内网、回环或保留地址")
+    except ValueError as e:
+        if "禁止访问" in str(e):
+            raise
+        # Hostname: resolve and reject if any resolved address is non-global
+        try:
+            infos = socket.getaddrinfo(host, port or (443 if u.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise ValueError(f"无法解析下载链接域名：{host}") from exc
+        for info in infos:
+            try:
+                ip = ipaddress.ip_address(info[4][0].split("%", 1)[0])
+            except ValueError:
+                continue
+            if not ip.is_global:
+                raise ValueError("禁止访问内网、回环或保留地址")
 
 
 def _extract_magnet_hex_hash(magnet: str) -> str:
@@ -156,6 +196,11 @@ class TaskService:
         source_link = magnet_url or download_url
         if not source_link:
             raise ValueError("缺少有效的种子或磁力链接")
+        if magnet_url and not magnet_url.lower().startswith("magnet:"):
+            raise ValueError("磁力链接格式无效")
+        if download_url and not download_url.lower().startswith(("http://", "https://")):
+            raise ValueError("种子下载链接必须以 http:// 或 https:// 开头")
+        _validate_download_source(source_link)
 
         tag = f"cmhub-{uuid.uuid4().hex[:10]}"
         info_hash = str(payload.get("info_hash") or "").strip().lower()

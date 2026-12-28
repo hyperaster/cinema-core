@@ -65,17 +65,29 @@ def handle_system(
         return 200, {"path": path_preview}
 
     if method == "POST" and path == "/api/settings/test-qb":
-        return 200, tasks.test_qb()
+        try:
+            return 200, tasks.test_qb()
+        except Exception as e:
+            return 200, {"ok": False, "message": str(e)}
 
     if method == "POST" and path == "/api/settings/test-tmdb":
-        return 200, discover.tmdb.test_connection()
+        try:
+            return 200, discover.tmdb.test_connection()
+        except Exception as e:
+            return 200, {"ok": False, "message": str(e)}
 
     if method == "POST" and path == "/api/settings/test-bgm":
-        return 200, discover.bgm.test_connection()
+        try:
+            return 200, discover.bgm.test_connection()
+        except Exception as e:
+            return 200, {"ok": False, "message": str(e)}
 
     if method == "POST" and path == "/api/settings/test-media-server":
         ms = media_server or MediaServerClient(store)
-        return 200, ms.test_connection()
+        try:
+            return 200, ms.test_connection()
+        except Exception as e:
+            return 200, {"ok": False, "message": str(e)}
 
     if method == "POST" and path == "/api/settings/test-ntfy":
         st = store.get_settings()
@@ -85,7 +97,7 @@ def handle_system(
                 if k in body and body[k] is not None:
                     st[k] = str(body[k])
         ok, msg = send_ntfy(st, "测试通知", "CINEMA HUB 通知通道工作正常。", force=True)
-        return (200 if ok else 400), {"ok": ok, "message": msg}
+        return 200, {"ok": ok, "message": msg}
 
     if method == "GET" and path == "/api/system/status":
         st = store.get_settings()

@@ -77,6 +77,32 @@ def handle_media(
             for k in ("title", "original_title", "year", "season", "episode", "episode_offset", "anime_kind", "organize_mode"):
                 if k in body and body[k] is not None and body[k] != "":
                     patch_fields[k] = body[k]
+            for k in ("season", "episode", "episode_offset"):
+                if k in patch_fields:
+                    val = patch_fields[k]
+                    if isinstance(val, bool):
+                        return 400, {"error": f"{k} 必须为整数"}
+                    try:
+                        num = int(val)
+                    except (TypeError, ValueError):
+                        return 400, {"error": f"{k} 必须为整数"}
+                    if k != "episode_offset" and num < 0:
+                        return 400, {"error": f"{k} 不能为负数"}
+                    patch_fields[k] = num
+            if "anime_kind" in patch_fields:
+                ak = str(patch_fields["anime_kind"]).strip().lower()
+                if ak not in ("tv", "movie", "ova"):
+                    return 400, {"error": "anime_kind 仅支持 tv / movie / ova"}
+                patch_fields["anime_kind"] = ak
+            if "organize_mode" in patch_fields:
+                om = str(patch_fields["organize_mode"]).strip().lower()
+                if om not in ("move", "copy", "hardlink"):
+                    return 400, {"error": "organize_mode 仅支持 move / copy / hardlink"}
+                patch_fields["organize_mode"] = om
+            if "title" in patch_fields:
+                patch_fields["title"] = str(patch_fields["title"]).strip()
+                if not patch_fields["title"]:
+                    return 400, {"error": "标题不能为空"}
             if patch_fields:
                 store.update_task(tid, **patch_fields)
             res = tasks.run_organize_for_task(tid, override_source=override_src)

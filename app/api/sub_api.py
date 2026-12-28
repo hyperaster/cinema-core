@@ -48,6 +48,8 @@ def handle_subscriptions(
     if len(parts) >= 3 and parts[:2] == ["api", "subscriptions"] and parts[2].isdigit():
         sid = int(parts[2])
         if len(parts) == 3 and method == "PUT":
+            if not store.get_subscription(sid):
+                return 404, {"error": "订阅记录不存在"}
             updated = store.update_subscription(sid, body)
             return 200, {"item": updated}
         if len(parts) == 3 and method == "DELETE":

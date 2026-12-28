@@ -2,4 +2,4 @@
 """CINEMA HUB (cinema-core) package metadata."""
 
 APP_NAME = "CINEMA HUB"
-APP_VERSION = "0.4.8"
+APP_VERSION = "0.4.9"

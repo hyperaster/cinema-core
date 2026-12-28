@@ -231,7 +231,8 @@ def filter_and_sort_results(
 def group_results_by_subgroup(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Group torrent results by subgroup/release group, sorting episodes and packs cleanly inside each group."""
     buckets: dict[str, dict[str, Any]] = {}
-    for r in results:
+    for r_orig in results:
+        r = dict(r_orig)
         raw_sg = str(r.get("subgroup") or "").strip()
         key = raw_sg.lower() if raw_sg else "__other__"
         label = raw_sg if raw_sg else "其他 / 未标注字幕组"

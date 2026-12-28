@@ -36,11 +36,17 @@ class IndexerRegistry:
     def validate_config(self, payload: dict[str, Any]) -> None:
         atype = str(payload.get("adapter_type") or "").lower()
         if atype == "rss":
-            if not str(payload.get("rss_url") or payload.get("base_url") or "").strip():
+            rss_target = str(payload.get("rss_url") or payload.get("base_url") or "").strip()
+            if not rss_target:
                 raise ValueError("RSS 索引器必须填写订阅地址")
+            if not rss_target.startswith(("http://", "https://")):
+                raise ValueError("RSS 订阅地址必须以 http:// 或 https:// 开头")
         elif atype == "torznab":
-            if not str(payload.get("base_url") or "").strip():
+            base_target = str(payload.get("base_url") or "").strip()
+            if not base_target:
                 raise ValueError("TORZNAB 索引器必须填写接口地址")
+            if not base_target.startswith(("http://", "https://")):
+                raise ValueError("TORZNAB 接口地址必须以 http:// 或 https:// 开头")
         elif atype == "yaml":
             validate_yaml_definition(str(payload.get("yaml_content") or ""))
         else:
