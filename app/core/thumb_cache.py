@@ -7,7 +7,9 @@ import io
 import os
 import re
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageOps
@@ -25,7 +27,28 @@ ALLOWED_POSTER_HOSTS = frozenset({
     "media.themoviedb.org",
 })
 
+TMDB_POSTER_HOSTS = frozenset({"image.tmdb.org", "media.themoviedb.org"})
+BGM_POSTER_HOSTS = frozenset({"lain.bgm.tv", "bgm.tv", "chii.in"})
+
 _BGM_COVER_RE = re.compile(r"^https?://lain\.bgm\.tv/pic/cover/(?:l|c|m|s)/(.+)$", re.I)
+
+
+def resolve_poster_proxy_url(url: str, settings: dict[str, Any]) -> str:
+    """Route poster fetches per metadata source switch (TMDB vs BANGUMI) when global proxy is enabled."""
+    if not settings.get("proxy_enabled"):
+        return ""
+    proxy_url = str(settings.get("proxy_url") or "").strip()
+    if not proxy_url:
+        return ""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except Exception:
+        return proxy_url
+    if host in TMDB_POSTER_HOSTS:
+        return proxy_url if settings.get("tmdb_use_proxy", True) else ""
+    if host in BGM_POSTER_HOSTS:
+        return proxy_url if settings.get("bgm_use_proxy", True) else ""
+    return proxy_url
 
 
 class PosterThumbCache:
@@ -79,7 +102,14 @@ class PosterThumbCache:
         dst_path = os.path.join(sub_dir, f"{digest}_{suffix}")
         return digest, sub_dir, dst_path
 
-    def prewarm_urls(self, urls: list[str], *, proxy_url: str = "", limit: int = 30) -> None:
+    def prewarm_urls(
+        self,
+        urls: list[str],
+        *,
+        proxy_url: str = "",
+        settings: dict[str, Any] | None = None,
+        limit: int = 30,
+    ) -> None:
         """Asynchronously warm uncached poster thumbnails in the background so grid renders feel instant."""
         queued = 0
         for raw_url in urls:
@@ -96,9 +126,11 @@ class PosterThumbCache:
                     continue
                 self._prewarm_inflight.add(digest)
 
-            def _job(target_url: str = u, key: str = digest) -> None:
+            job_proxy = resolve_poster_proxy_url(u, settings) if settings is not None else proxy_url
+
+            def _job(target_url: str = u, key: str = digest, item_proxy: str = job_proxy) -> None:
                 try:
-                    self.get_or_fetch(target_url, thumb=True, proxy_url=proxy_url)
+                    self.get_or_fetch(target_url, thumb=True, proxy_url=item_proxy)
                 except Exception:
                     pass
                 finally:
@@ -153,7 +185,7 @@ class PosterThumbCache:
             img.save(buf, format="WEBP", quality=80, method=1)
             out_bytes = buf.getvalue()
             os.makedirs(sub_dir, exist_ok=True)
-            tmp_path = f"{dst_path}.{os.getpid()}.tmp"
+            tmp_path = f"{dst_path}.{uuid.uuid4().hex}.tmp"
             with open(tmp_path, "wb") as f:
                 f.write(out_bytes)
             os.replace(tmp_path, dst_path)

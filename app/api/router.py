@@ -16,7 +16,7 @@ from app.api.media_api import handle_media
 from app.api.sub_api import handle_subscriptions
 from app.api.system_api import handle_system
 from app.auth import AuthService
-from app.core.thumb_cache import PosterThumbCache
+from app.core.thumb_cache import PosterThumbCache, resolve_poster_proxy_url
 from app.db import DataStore
 from app.indexers.registry import IndexerRegistry
 from app.mediaserver.emby import MediaServerClient
@@ -52,6 +52,7 @@ class AppContext:
 def make_handler(ctx: AppContext):
     class CinemaHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 30
 
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -128,7 +129,7 @@ def make_handler(ctx: AppContext):
                         raw_url = query.get("url") or ""
                         thumb = query.get("thumb", "1") != "0"
                         settings = ctx.store.get_settings()
-                        proxy_url = str(settings.get("proxy_url") or "").strip() if settings.get("proxy_enabled") else ""
+                        proxy_url = resolve_poster_proxy_url(raw_url, settings)
                         img_bytes, ctype = ctx.thumbs.get_or_fetch(raw_url, thumb=thumb, proxy_url=proxy_url)
                         self._send_bytes(200, img_bytes, ctype, {"Cache-Control": "public, max-age=604800"})
                         return

@@ -437,7 +437,7 @@ class SubscriptionService:
         inc_rules = list(sub.get("include_rules") or [])
         exc_rules = list(sub.get("exclude_rules") or [])
         dispatched_eps = self.store.list_dispatched_episodes(sub_id)
-        target_season = int(sub.get("season") or 1)
+        target_season = 0 if sub.get("anime_kind") == "ova" else int(sub.get("season") or 1)
         ep_offset = int(sub.get("episode_offset") or 0)
         cur_ep = max(int(sub.get("current_episode") or 0), len(lib_eps_set))
         is_film_kind = sub["media_type"] == "anime" and sub["anime_kind"] == "movie"

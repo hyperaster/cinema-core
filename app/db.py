@@ -550,7 +550,7 @@ class DataStore:
                     str(payload.get("original_title") or ""),
                     str(payload.get("year") or ""),
                     str(payload.get("poster_url") or ""),
-                    int(payload.get("season") or 1),
+                    int(payload["season"]) if payload.get("season") not in (None, "") else 1,
                     int(payload.get("episode") or 0),
                     int(payload.get("episode_offset") or 0),
                     1 if payload.get("is_season_pack") else 0,
@@ -729,7 +729,7 @@ class DataStore:
             rows = con.execute(sql, params).fetchall()
             items = [self._row_to_sub(r, now, cutoff) for r in rows]
         if status_filter == "stalled":
-            items = [i for i in items if i["is_stalled"]]
+            items = [i for i in items if i["is_stalled"] or i["status"] == "paused"]
         return items
 
     def get_subscription(self, sub_id: int, stalled_days: int = 14) -> Optional[dict[str, Any]]:
@@ -833,8 +833,19 @@ class DataStore:
             raise ValueError("订阅记录不存在")
         sets: list[str] = []
         vals: list[Any] = []
+
+        def _normalize_anime_kind(v: Any) -> str:
+            existing_mt = str(existing.get("media_type") or "").lower()
+            if existing_mt != "anime":
+                return str(existing.get("anime_kind") or "")
+            k = str(v or "").strip().lower()
+            if k in ("tv", "movie", "ova"):
+                return k
+            old_k = str(existing.get("anime_kind") or "").strip().lower()
+            return old_k if old_k in ("tv", "movie", "ova") else "tv"
+
         mapping = {
-            "anime_kind": lambda v: str(v or "tv").strip().lower(),
+            "anime_kind": _normalize_anime_kind,
             "tmdb_id": lambda v: str(v or "").strip(),
             "bgm_id": lambda v: str(v or "").strip(),
             "title": lambda v: str(v or "").strip(),
@@ -914,7 +925,12 @@ class DataStore:
         created_at = int(row["created_at"])
         ref_ts = last_ep_at if last_ep_at > 0 else created_at
         unfinished = (total_ep == 0) or (cur_ep < total_ep)
-        is_stalled = bool(enabled and status == "ongoing" and unfinished and ref_ts > 0 and ref_ts < cutoff)
+        media_type = str(row["media_type"])
+        anime_kind = str(row["anime_kind"])
+        is_film_sub = media_type == "movie" or anime_kind == "movie"
+        is_stalled = bool(
+            not is_film_sub and enabled and status == "ongoing" and unfinished and ref_ts > 0 and ref_ts < cutoff
+        )
         days_since = max(0, (now - ref_ts) // 86400) if ref_ts > 0 else 0
 
         return {
@@ -980,9 +996,12 @@ class DataStore:
                 (media_type,),
             ).fetchone()[0]
             sub_stalled = con.execute(
-                "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND enabled=1 AND status='ongoing' "
+                "SELECT COUNT(1) FROM subscriptions WHERE media_type=? AND ("
+                "status='paused' OR ("
+                "status='ongoing' AND enabled=1 AND anime_kind != 'movie' "
                 "AND (total_episodes = 0 OR current_episode < total_episodes) "
-                "AND ((last_episode_at > 0 AND last_episode_at < ?) OR (last_episode_at = 0 AND created_at < ?))",
+                "AND ((last_episode_at > 0 AND last_episode_at < ?) OR (last_episode_at = 0 AND created_at < ?))"
+                "))",
                 (media_type, cutoff, cutoff),
             ).fetchone()[0]
             anime_kinds = {"tv": 0, "movie": 0, "ova": 0}

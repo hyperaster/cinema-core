@@ -272,10 +272,9 @@ class DiscoverService:
         if not self.thumbs or not items:
             return
         st = self.store.get_settings()
-        proxy_url = str(st.get("proxy_url") or "").strip() if st.get("proxy_enabled") else ""
         urls = [str(it.get("poster_url") or "") for it in items if it.get("poster_url")]
         if urls:
-            self.thumbs.prewarm_urls(urls, proxy_url=proxy_url, limit=limit)
+            self.thumbs.prewarm_urls(urls, settings=st, limit=limit)
 
     def _prefetch_bgm_next_page(self, kwargs: dict[str, Any], next_page: int, total_pages: int) -> None:
         if next_page > total_pages or kwargs.get("query"):

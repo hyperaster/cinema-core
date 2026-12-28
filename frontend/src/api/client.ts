@@ -5,7 +5,6 @@ import type {
   DownloadTask,
   IndexerItem,
   IndexerPayload,
-  IndexerSearchResponse,
   MediaItem,
   MediaKpiSummary,
   MediaType,
@@ -149,29 +148,23 @@ export const cinemaApi = {
       failed: number;
       results: Array<{ id: number; name: string; ok: boolean; latency_ms: number; message: string }>;
     }>('/api/indexers/test-all', { method: 'POST' }),
-  smartSearchMedia: (body: {
-    media_type: MediaType;
-    title: string;
-    original_title?: string;
-    year?: string;
-    season?: number;
-    anime_kind?: string;
-    season_episode_count?: number;
-    season_episode_offset?: number;
-  }) =>
+  smartSearchMedia: (
+    body: {
+      media_type: MediaType;
+      title: string;
+      original_title?: string;
+      year?: string;
+      season?: number;
+      anime_kind?: string;
+      season_episode_count?: number;
+      season_episode_offset?: number;
+    },
+    signal?: AbortSignal,
+  ) =>
     request<SmartSearchResponse>('/api/indexers/smart-search', {
       method: 'POST',
       body: JSON.stringify(body),
-    }),
-  searchIndexers: (body: {
-    query: string;
-    media_type?: MediaType | '';
-    indexer_ids?: number[];
-    prefer_pack?: boolean;
-  }) =>
-    request<IndexerSearchResponse>('/api/indexers/search', {
-      method: 'POST',
-      body: JSON.stringify(body),
+      signal,
     }),
 
   // Media Channels
@@ -248,11 +241,6 @@ export const cinemaApi = {
     }),
   deleteSubscription: (id: number) =>
     request<{ ok: boolean }>(`/api/subscriptions/${id}`, { method: 'DELETE' }),
-  checkSubscription: (id: number) =>
-    request<{ subscription: SubscriptionItem; candidates: number; dispatched: number }>(
-      `/api/subscriptions/${id}/check`,
-      { method: 'POST' },
-    ),
   checkAllSubscriptions: (mediaType?: string) =>
     request<{ checked: number; dispatched: number; errors: Array<{ id: number; title: string; error: string }> }>(
       '/api/subscriptions/check-all',

@@ -89,46 +89,6 @@ def _is_bitsearch_family(url: str) -> bool:
     host = urllib.parse.urlsplit(url).netloc.lower()
     return "solidtorrents." in host or "bitsearch." in host
 
-YAML_SPEC_GUIDE = """# CINEMA HUB 声明式站点规则语法说明
-# mode 支持 html / json / xml，选择器支持常见 CSS 语法或以 xpath: 开头的原生 XPath。
-name: 站点显示名
-base_url: https://example.org
-mode: html                  # html | json | xml
-encoding: utf-8             # 可选，默认 utf-8
-search:
-  path: /search             # 支持 {query} / {query_encoded} 占位符
-  method: GET               # GET | POST
-  params:                   # 查询参数，支持 {query} 与 {category}
-    q: "{query}"
-  headers: {}               # 可选自定义请求头
-  category_map:             # 按电影/剧集/动画映射站点分类参数
-    movie: "movies"
-    tv: "tv"
-    anime: "anime"
-rows:
-  selector: "table.list tbody tr"   # html/xml 行选择器；json 模式用 json_path: "data.items"
-fields:
-  title:
-    selector: "td.name a"
-  download:
-    selector: "a[href*='.torrent']"
-    attribute: href
-  magnet:
-    selector: "a[href^='magnet:']"
-    attribute: href
-  details:
-    selector: "td.name a"
-    attribute: href
-  size:
-    selector: "td.size"
-  seeders:
-    selector: "td.seeders"
-  leechers:
-    selector: "td.leechers"
-  date:
-    selector: "td.date"
-"""
-
 
 def _css_to_xpath(sel: str) -> str:
     """Lightweight CSS selector -> XPath translator (also passes through 'xpath:' verbatim)."""

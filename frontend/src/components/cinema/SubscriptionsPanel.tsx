@@ -55,6 +55,7 @@ export function SubscriptionsPanel({
   const { confirm } = useDialog();
 
   const [allItems, setAllItems] = useState<SubscriptionItem[]>([]);
+  const [posterErrors, setPosterErrors] = useState<Set<string>>(new Set());
   const [stalledDays, setStalledDays] = useState(14);
   const [statusFilter, setStatusFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -187,11 +188,18 @@ export function SubscriptionsPanel({
         }`}
       >
         <div className={`${posterW} shrink-0 aspect-[2/3] bg-[var(--surface-3)] border border-[var(--border)] overflow-hidden self-start`}>
-          {sub.poster_url ? (
+          {sub.poster_url && !posterErrors.has(sub.poster_url) ? (
             <img
               src={posterProxyUrl(sub.poster_url, true)}
               alt={sub.title}
               loading="lazy"
+              onError={() =>
+                setPosterErrors(prev => {
+                  const next = new Set(prev);
+                  next.add(sub.poster_url);
+                  return next;
+                })
+              }
               className="w-full h-full object-cover"
             />
           ) : (
@@ -338,7 +346,7 @@ export function SubscriptionsPanel({
   );
 
   const emptyOrLoadingNode = loading ? (
-    <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载订阅列表与媒体库状态...</div>
+    <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)] ef-anim-pulse">正在加载订阅列表与媒体库状态...</div>
   ) : allItems.length === 0 ? (
     <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--border)]">
       <div className="text-[14px] font-extrabold text-[var(--text)]">尚无订阅记录</div>
@@ -359,7 +367,7 @@ export function SubscriptionsPanel({
       <Panel
         className="cm-panel"
         idx="01"
-        title="WATCHLIST // 我的订阅与库内状态"
+        title="WATCHLIST // 我的订阅"
         headRight={
           <div className="flex items-center gap-1.5 flex-wrap">
             <Button size="sm" variant="topbar" disabled={syncingLib} onClick={() => void handleSyncLibrary()}>
@@ -373,30 +381,32 @@ export function SubscriptionsPanel({
       >
         <div className="flex flex-col gap-3.5">
           {filterBar}
-          {emptyOrLoadingNode}
-          {/* TV Channel: single unified list separated by hairline divider */}
-          {!emptyOrLoadingNode && sections === null && (
-            <div className="pt-3.5 border-t border-[var(--border)]">
-              <div className={cardGridCls}>{filtered.map(renderCard)}</div>
-            </div>
-          )}
-          {/* Anime (TV 番剧 / 剧场版 / OVA) & Movie (待出源 / 已出源): hairline dividers + top-left section title */}
-          {!emptyOrLoadingNode &&
-            sections &&
-            sections.map(sec => (
-              <div key={sec.key} className="pt-3.5 border-t border-[var(--border)]">
-                <div className="flex items-center gap-2 mb-2.5">
-                  <span className="w-1.5 h-3.5 bg-[var(--accent-ui)] shrink-0" />
-                  <span className="text-[12.5px] font-extrabold tracking-[0.03em] text-[var(--text)]">
-                    {sec.label}
-                  </span>
-                  <span className="ef-mono text-[11px] font-bold text-[var(--text-3)]">
-                    {sec.items.length}
-                  </span>
-                </div>
-                <div className={cardGridCls}>{sec.items.map(renderCard)}</div>
+          <div key={statusFilter} className="ef-anim-fade flex flex-col gap-3.5">
+            {emptyOrLoadingNode}
+            {/* TV Channel: single unified list separated by hairline divider */}
+            {!emptyOrLoadingNode && sections === null && (
+              <div className="pt-3.5 border-t border-[var(--border)]">
+                <div className={cardGridCls}>{filtered.map(renderCard)}</div>
               </div>
-            ))}
+            )}
+            {/* Anime (TV 番剧 / 剧场版 / OVA) & Movie (待出源 / 已出源): hairline dividers + top-left section title */}
+            {!emptyOrLoadingNode &&
+              sections &&
+              sections.map(sec => (
+                <div key={sec.key} className="pt-3.5 border-t border-[var(--border)]">
+                  <div className="flex items-center gap-2 mb-2.5">
+                    <span className="w-1.5 h-3.5 bg-[var(--accent-ui)] shrink-0" />
+                    <span className="text-[12.5px] font-extrabold tracking-[0.03em] text-[var(--text)]">
+                      {sec.label}
+                    </span>
+                    <span className="ef-mono text-[11px] font-bold text-[var(--text-3)]">
+                      {sec.items.length}
+                    </span>
+                  </div>
+                  <div className={cardGridCls}>{sec.items.map(renderCard)}</div>
+                </div>
+              ))}
+          </div>
         </div>
       </Panel>
 

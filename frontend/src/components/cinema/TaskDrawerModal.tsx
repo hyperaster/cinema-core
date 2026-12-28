@@ -95,7 +95,7 @@ export function TaskDrawerModal({ open, mediaType, onClose, onChanged }: TaskDra
     <Modal
       open={open}
       onClose={onClose}
-      title="TASKS // 后台下载与自动整理任务"
+      title="TASKS // 后台下载任务"
       kicker="BACKGROUND DISPATCH & ERROR RECOVERY"
       size="lg"
       footer={
@@ -116,7 +116,7 @@ export function TaskDrawerModal({ open, mediaType, onClose, onChanged }: TaskDra
     >
       <div className="flex flex-col gap-2.5 max-h-[460px] overflow-y-auto pr-1">
         {loading && tasks.length === 0 ? (
-          <div className="py-10 text-center ef-mono text-[12px] text-[var(--text-3)]">正在读取后台任务记录...</div>
+          <div className="py-10 text-center ef-mono text-[12px] text-[var(--text-3)] ef-anim-pulse">正在读取后台任务记录...</div>
         ) : tasks.length === 0 ? (
           <div className="py-10 text-center text-[13px] text-[var(--text-3)] bg-[var(--surface-2)] border border-[var(--border)]">
             当前频道暂无后台下载与整理记录。
@@ -124,11 +124,11 @@ export function TaskDrawerModal({ open, mediaType, onClose, onChanged }: TaskDra
         ) : (
           tasks.map(task => {
             const meta = STATUS_META[task.status] || STATUS_META.queued;
-            const canRetry = task.status === 'failed' || task.status === 'manual' || task.status === 'downloading';
+            const canRetry = task.status === 'failed' || task.status === 'manual';
             return (
               <div
-                key={task.id}
-                className="p-3 bg-[var(--surface-2)] border border-[var(--border)] flex flex-col gap-2"
+                key={`${task.id}-${task.status}`}
+                className="ef-anim-fade transition-colors p-3 bg-[var(--surface-2)] border border-[var(--border)] hover:border-[var(--border-strong)] flex flex-col gap-2"
               >
                 <div className="flex items-start justify-between gap-2 flex-wrap">
                   <div className="min-w-0 flex-1">

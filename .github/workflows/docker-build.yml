@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional release tag (e.g. v0.4.7)
+        description: Optional release tag (e.g. v0.4.8)
         required: false
-        default: v0.4.7
+        default: v0.4.8
 
 concurrency:
   group: cinema-core-docker-build
@@ -95,7 +95,7 @@ jobs:
           # 2. Health & auth guard
           st, raw = req('GET', '/api/health')
           h = json.loads(raw)
-          assert st == 200 and h['ok'] is True and h['version'] == '0.4.7'
+          assert st == 200 and h['ok'] is True and h['version'] == '0.4.8'
           st, raw = req('GET', '/api/settings')
           assert st == 401 and json.loads(raw)['setup_required'] is True
 
@@ -103,9 +103,7 @@ jobs:
           st, raw = req('POST', '/api/auth/setup', {'username': 'operator', 'password': 'strongpassword123'})
           assert st == 200, f'Setup failed: {st} {raw}'
 
-          # 4. Indexers CRUD + YAML spec
-          st, raw = req('GET', '/api/indexers/yaml-spec')
-          assert st == 200 and 'base_url' in json.loads(raw)['spec']
+          # 4. Indexers CRUD
           st, raw = req('POST', '/api/indexers', {
               'name': 'SmokeRSS',
               'adapter_type': 'rss',
@@ -120,30 +118,32 @@ jobs:
           })
           assert st == 200, f'Create indexer failed: {st} {raw}'
           idx_id = json.loads(raw)['item']['id']
+          st, raw = req('GET', '/api/indexers')
+          assert st == 200 and any(i['id'] == idx_id for i in json.loads(raw)['items'])
           st, _ = req('DELETE', f'/api/indexers/{idx_id}')
           assert st == 200
 
-          # 5. Subscriptions CRUD + Ani-RSS import
-          st, raw = req('POST', '/api/subscriptions/import-anirss', {
-              'items': [
-                  {
-                      'title': 'Smoke Anime (2026)',
-                      'jpTitle': 'Smoke Anime JP',
-                      'season': 1,
-                      'ova': False,
-                      'enable': True,
-                      'subgroup': 'SubTeam',
-                      'totalEpisodeNumber': 12,
-                      'currentEpisodeNumber': 3,
-                      'url': 'https://example.org/feed.xml',
-                  }
-              ]
+          # 5. Subscriptions CRUD
+          st, raw = req('POST', '/api/subscriptions', {
+              'media_type': 'anime',
+              'anime_kind': 'tv',
+              'title': 'Smoke Anime',
+              'original_title': 'Smoke Anime JP',
+              'year': '2026',
+              'season': 1,
+              'total_episodes': 12,
+              'current_episode': 3,
+              'status': 'ongoing',
+              'enabled': True,
+              'subgroup': 'SubTeam',
+              'rss_url': 'https://example.org/feed.xml',
           })
-          assert st == 200 and json.loads(raw)['imported'] == 1, f'Import failed: {st} {raw}'
+          assert st == 200, f'Create subscription failed: {st} {raw}'
+          sub_id = json.loads(raw)['item']['id']
           st, raw = req('GET', '/api/subscriptions?media_type=anime')
           subs = json.loads(raw)['items']
-          assert st == 200 and len(subs) == 1
-          st, _ = req('DELETE', f"/api/subscriptions/{subs[0]['id']}")
+          assert st == 200 and any(s['id'] == sub_id for s in subs)
+          st, _ = req('DELETE', f'/api/subscriptions/{sub_id}')
           assert st == 200
 
           # 6. Settings, display preferences & template preview
@@ -173,6 +173,6 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:${{ inputs.tag || 'v0.4.7' }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:${{ inputs.tag || 'v0.4.8' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

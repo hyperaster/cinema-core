@@ -173,7 +173,8 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
   const [animeKind, setAnimeKind] = useState('');
   const [year, setYear] = useState('');
   const [minRating, setMinRating] = useState('');
-  const [sortBy, setSortBy] = useState(mediaType === 'anime' ? 'heat' : 'popularity.desc');
+  const defaultSortBy = mediaType === 'anime' ? 'heat' : 'popularity.desc';
+  const [sortBy, setSortBy] = useState(defaultSortBy);
   const [hideInLib, setHideInLib] = useState(false);
   const [page, setPage] = useState(1);
 
@@ -246,10 +247,9 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
     return Boolean(it.title && subbedKeys.has(`title:${it.title.toLowerCase()}`));
   };
 
-  const discoverParams = useMemo(
-    () => ({
+  const discoverParams = useMemo(() => {
+    const params: Record<string, string> = {
       chart,
-      period,
       q: committedQuery,
       genre,
       region,
@@ -257,12 +257,16 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
       anime_kind: animeKind,
       year,
       min_rating: minRating,
-      sort_by: sortBy,
       page: String(page),
       page_size: String(pageSize),
-    }),
-    [chart, period, committedQuery, genre, region, tag, animeKind, year, minRating, sortBy, page, pageSize],
-  );
+    };
+    if (chart === 'ranking') {
+      params.period = period;
+    } else {
+      params.sort_by = sortBy;
+    }
+    return params;
+  }, [chart, period, committedQuery, genre, region, tag, animeKind, year, minRating, sortBy, page, pageSize]);
 
   useEffect(() => {
     const sig = `${browseLayout}:${pageSize}`;
@@ -411,7 +415,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
     setAnimeKind('');
     setYear('');
     setMinRating('');
-    setSortBy(mediaType === 'anime' ? 'heat' : 'popularity.desc');
+    setSortBy(defaultSortBy);
     setHideInLib(false);
     setPage(1);
   };
@@ -425,14 +429,23 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
     setChart(nextChart);
     setCommittedQuery('');
     setQuery('');
-    if (nextChart === 'ranking' && year && Number(year) > currentYear) {
+    let nextYear = year;
+    if (nextChart === 'ranking' && nextYear && Number(nextYear) > currentYear) {
       setYear('');
+      nextYear = '';
     }
+    // Keep cross-view stale mutually exclusive selections in sync with rendered dropdowns
+    if (nextYear && (period === 'week' || period === 'month')) setPeriod('all');
+    if (nextYear && sortBy === 'recent') setSortBy(defaultSortBy);
     setPage(1);
   };
 
   const handleSelectYear = (nextYear: string) => {
     setYear(nextYear);
+    if (nextYear) {
+      if (period === 'week' || period === 'month') setPeriod('all');
+      if (sortBy === 'recent') setSortBy(defaultSortBy);
+    }
     setPage(1);
   };
 
@@ -524,13 +537,13 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
       {/* 4-cell Semantic 3-Color Endfield KPI Cards */}
       {mediaType === 'movie' ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
             <KpiCard label="SUBSCRIPTIONS // 电影订阅" value={summary ? summary.sub_active : '—'} sub="持续监控出源的新片数" tone="default" />
           </div>
-          <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setTaskDrawerOpen(true)}>
             <KpiCard label="ORGANIZED // 累计入库" value={summary ? summary.organized : '—'} sub="已按电影模板迁移入库" tone="default" />
           </div>
-          <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setTaskDrawerOpen(true)}>
             <KpiCard
               label="DOWNLOADING // 后台任务"
               value={summary ? activeTaskCnt : '—'}
@@ -542,13 +555,13 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
         </div>
       ) : mediaType === 'tv' ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
             <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary ? summary.sub_active : '—'} sub="持续追踪更新的连载剧集" tone="default" />
           </div>
-          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
             <KpiCard label="COMPLETED // 已完结" value={summary ? summary.sub_completed : '—'} sub="已完结归档订阅数" tone="default" />
           </div>
-          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
             <KpiCard
               label="STALLED // 疑似停更"
               value={summary ? summary.sub_stalled : '—'}
@@ -556,17 +569,17 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
               tone={(summary?.sub_stalled ?? 0) > 0 ? 'danger' : 'default'}
             />
           </div>
-          <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setTaskDrawerOpen(true)}>
             <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} tone="default" />
           </div>
         </div>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
             <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary ? summary.sub_active : '—'} sub="持续追踪更新的动画订阅数" tone="default" />
           </div>
           <div
-            className="cursor-pointer"
+            className="cursor-pointer ef-pressable"
             onClick={() => {
               setSubTab('discover');
               setChart('seasonal');
@@ -585,7 +598,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
               tone="default"
             />
           </div>
-          <div className="cursor-pointer" onClick={() => setSubTab('subs')}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
             <KpiCard
               label="STALLED // 疑似停更"
               value={summary ? summary.sub_stalled : '—'}
@@ -593,7 +606,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
               tone={(summary?.sub_stalled ?? 0) > 0 ? 'danger' : 'default'}
             />
           </div>
-          <div className="cursor-pointer" onClick={() => setTaskDrawerOpen(true)}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setTaskDrawerOpen(true)}>
             <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} tone="default" />
           </div>
         </div>
@@ -653,7 +666,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
           <Panel
             className="cm-panel"
             idx="01"
-            title={isSeasonalView ? 'SEASONAL // 当季新番放送表' : 'DISCOVER // 分类发现与榜单'}
+            title={isSeasonalView ? 'SEASONAL // 当季新番' : 'DISCOVER // 分类发现'}
             tag={
               isSeasonalView
                 ? undefined
@@ -896,6 +909,10 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
               )}
 
               {/* Content Area */}
+              <div
+                key={isSeasonalView ? `seasonal-${selectedWeekday}` : `chart-${chart}`}
+                className="cm-anim-view"
+              >
               {isSeasonalView ? (() => {
                 const calItems = activeCalendarGroup
                   ? activeCalendarGroup.items.filter(it => {
@@ -905,7 +922,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                   : [];
                 if (calLoading && !activeCalendarGroup) {
                   return (
-                    <div className="min-h-[380px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
+                    <div className="min-h-[380px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)] ef-anim-pulse">
                       正在拉取当季新番放送表...
                     </div>
                   );
@@ -937,7 +954,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                   </div>
                 );
               })() : loading && items.length === 0 ? (
-                <div className="min-h-[420px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)]">
+                <div className="min-h-[420px] grid place-items-center ef-mono text-[12px] text-[var(--text-3)] ef-anim-pulse">
                   正在加载影视目录...
                 </div>
               ) : loadErr && items.length === 0 ? (
@@ -1035,6 +1052,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                           </Button>
                           <div className="min-w-[144px]">
                             <Dropdown
+                              size="sm"
                               options={pageOptions}
                               value={String(page)}
                               alignCenter
@@ -1062,6 +1080,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
                 </>
                 );
               })()}
+              </div>
             </div>
           </Panel>
         </div>

@@ -113,12 +113,6 @@ export interface IndexerSearchStat {
   error: string;
 }
 
-export interface IndexerSearchResponse {
-  results: TorrentResult[];
-  stats: IndexerSearchStat[];
-  message: string;
-}
-
 export interface MediaItem {
   source: 'tmdb' | 'bangumi';
   media_type: MediaType;

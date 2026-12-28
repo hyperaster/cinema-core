@@ -76,7 +76,7 @@ export function MediaCard({ item, subscribed = false, onSelect }: MediaCardProps
           onSelect(item);
         }
       }}
-      className="bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col cursor-pointer overflow-hidden min-w-0 w-full transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-[var(--accent-ui)]"
+      className="ef-chamfer-card ef-pressable bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col cursor-pointer overflow-hidden min-w-0 w-full transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-[var(--accent-ui)]"
     >
       {/* Fixed 2:3 Official Poster Aspect Ratio */}
       <div className="relative w-full aspect-[2/3] bg-[var(--surface-3)] overflow-hidden border-b border-[var(--border)]">

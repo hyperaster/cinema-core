@@ -51,6 +51,7 @@ class TaskService:
     def __init__(self, store: DataStore):
         self.store = store
         self.organizer = OrganizerEngine(store)
+        self._organize_lock = threading.Lock()
         self._dl_lock = threading.Lock()
         self._dl_healthy: bool | None = None
         self._dl_error: str = ""
@@ -204,7 +205,7 @@ class TaskService:
                 "original_title": str(payload.get("original_title") or title),
                 "year": str(payload.get("year") or ""),
                 "poster_url": str(payload.get("poster_url") or ""),
-                "season": int(payload.get("season") or 1),
+                "season": int(payload["season"]) if payload.get("season") not in (None, "") else 1,
                 "episode": int(payload.get("episode") or 0),
                 "episode_offset": int(payload.get("episode_offset") or 0),
                 "is_season_pack": bool(payload.get("is_season_pack", False)),
@@ -265,8 +266,9 @@ class TaskService:
                     "uploading", "stalledUP", "pausedUP", "stoppedUP", "queuedUP", "forcedUP", "checkingUP"
                 )
                 if is_done:
-                    self.run_organize_for_task(task["id"], override_source=local_path)
-                    organized_count += 1
+                    org = self.run_organize_for_task(task["id"], override_source=local_path, _from_sync=True)
+                    if not bool((org.get("result") or {}).get("skipped")):
+                        organized_count += 1
                 self._record_downloader_health(True)
             except DownloaderError as e:
                 self._record_downloader_health(False, str(e))
@@ -276,58 +278,82 @@ class TaskService:
 
         return {"checked": len(active), "organized": organized_count}
 
-    def run_organize_for_task(self, task_id: int, *, override_source: str = "") -> dict[str, Any]:
-        task = self.store.get_task(task_id)
-        if not task:
-            raise ValueError("下载任务不存在")
-        src = override_source or task["save_path"]
-        self.store.update_task(task_id, status="organizing", error_msg="")
-        try:
-            res = self.organizer.organize_task(task, src)
-            new_status = "organized" if res["ok"] else ("manual" if res["partial"] else "failed")
-            err = f"有 {len(res['unmatched'])} 个文件未识别集号，需手动核对" if res["unmatched"] else ""
-            updated = self.store.update_task(
-                task_id,
-                status=new_status,
-                progress=100.0,
-                target_path=res["target_path"],
-                files=res["files"],
-                error_msg=err,
-            )
-            st = self.store.get_settings()
-            # Automatically remove the finished torrent entry from downloader (keep moved library files intact)
-            # so qBittorrent / Transmission / Aria2 / Deluge do not retain broken red-X missing-file tasks.
-            if new_status == "organized" and task.get("torrent_hash") and str(st.get("qb_url") or "").strip():
-                try:
-                    self._qb().delete_torrents(str(task["torrent_hash"]), delete_files=False)
-                except Exception:
-                    pass
-            if new_status == "organized" and st.get("ntfy_enabled"):
-                send_ntfy(
-                    st,
-                    f"整理入库: {task['title']}",
-                    f"分类: {task['media_type'].upper()}\n文件数: {len(res['files'])}\n目标: {res['target_path']}",
-                )
-            elif new_status in ("failed", "manual") and st.get("ntfy_enabled"):
-                send_ntfy(
-                    st,
-                    f"整理异常: {task['title']}",
-                    f"状态: {new_status.upper()}\n来源: {src}\n原因: {err or '未找到可迁移视频文件，请前往后台任务弹窗排查。'}",
-                )
-            return {"task": updated, "result": res}
-        except Exception as e:
-            self.store.add_organize_log(
-                task_id, task["media_type"], task["anime_kind"], src, "", task["organize_mode"], "error", str(e)
-            )
-            self.store.update_task(task_id, status="failed", error_msg=str(e)[:400])
+    @staticmethod
+    def _skipped_organize_result(task: dict[str, Any]) -> dict[str, Any]:
+        status = str(task.get("status") or "")
+        return {
+            "task": task,
+            "result": {
+                "ok": status == "organized",
+                "partial": status == "manual",
+                "unmatched": [],
+                "files": task.get("files") or [],
+                "target_path": task.get("target_path") or "",
+                "skipped": True,
+            },
+        }
+
+    def run_organize_for_task(
+        self, task_id: int, *, override_source: str = "", _from_sync: bool = False
+    ) -> dict[str, Any]:
+        with self._organize_lock:
+            task = self.store.get_task(task_id)
+            if not task:
+                raise ValueError("下载任务不存在")
+            is_active_download = task["status"] in ("queued", "downloading")
+            if is_active_download and not _from_sync:
+                raise ValueError("任务尚在下载中，请等待下载完成后再执行整理")
+            if not is_active_download and (_from_sync or task["status"] in ("organized", "organizing")):
+                # Sync must never overwrite a task another sync/manual organize already finalized.
+                return self._skipped_organize_result(task)
+            src = override_source or task["save_path"]
+            self.store.update_task(task_id, status="organizing", error_msg="")
             try:
+                res = self.organizer.organize_task(task, src)
+                new_status = "organized" if res["ok"] else ("manual" if res["partial"] else "failed")
+                err = f"有 {len(res['unmatched'])} 个文件未识别集号，需手动核对" if res["unmatched"] else ""
+                updated = self.store.update_task(
+                    task_id,
+                    status=new_status,
+                    progress=100.0,
+                    target_path=res["target_path"],
+                    files=res["files"],
+                    error_msg=err,
+                )
                 st = self.store.get_settings()
-                if st.get("ntfy_enabled"):
+                # Automatically remove the finished torrent entry from downloader (keep moved library files intact)
+                # so qBittorrent / Transmission / Aria2 / Deluge do not retain broken red-X missing-file tasks.
+                if new_status == "organized" and task.get("torrent_hash") and str(st.get("qb_url") or "").strip():
+                    try:
+                        self._qb().delete_torrents(str(task["torrent_hash"]), delete_files=False)
+                    except Exception:
+                        pass
+                if new_status == "organized" and st.get("ntfy_enabled"):
                     send_ntfy(
                         st,
-                        f"整理失败: {task['title']}",
-                        f"来源: {src}\n错误: {str(e)[:220]}",
+                        f"整理入库: {task['title']}",
+                        f"分类: {task['media_type'].upper()}\n文件数: {len(res['files'])}\n目标: {res['target_path']}",
                     )
-            except Exception:
-                pass
-            raise
+                elif new_status in ("failed", "manual") and st.get("ntfy_enabled"):
+                    send_ntfy(
+                        st,
+                        f"整理异常: {task['title']}",
+                        f"状态: {new_status.upper()}\n来源: {src}\n原因: {err or '未找到可迁移视频文件，请前往后台任务弹窗排查。'}",
+                    )
+                return {"task": updated, "result": res}
+            except Exception as e:
+                self.store.add_organize_log(
+                    task_id, task["media_type"], task["anime_kind"], src, "", task["organize_mode"], "error", str(e)
+                )
+                self.store.update_task(task_id, status="failed", error_msg=str(e)[:400])
+                try:
+                    st = self.store.get_settings()
+                    if st.get("ntfy_enabled"):
+                        send_ntfy(
+                            st,
+                            f"整理失败: {task['title']}",
+                            f"来源: {src}\n错误: {str(e)[:220]}",
+                        )
+                except Exception:
+                    pass
+                raise

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cinemaApi } from '../api/client';
 import type {
   BrowseLayout,
@@ -97,14 +97,6 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
-  const tplRefs = useRef<Record<TemplateKey, HTMLInputElement | null>>({
-    tpl_unified: null,
-    tpl_movie: null,
-    tpl_tv: null,
-    tpl_anime_tv: null,
-    tpl_ova: null,
-  });
-
   const load = useCallback(async () => {
     try {
       const res = await cinemaApi.getSettings();
@@ -260,7 +252,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     if (!varPickerTarget || !form) return;
     const key = varPickerTarget;
     const current = String(form[key] || '');
-    const inputEl = tplRefs.current[key];
+    const inputEl = document.getElementById(`tpl-input-${key}`) as HTMLInputElement | null;
     let nextVal = current + token;
     if (inputEl && typeof inputEl.selectionStart === 'number' && typeof inputEl.selectionEnd === 'number') {
       const start = inputEl.selectionStart;
@@ -366,7 +358,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
 
   if (!form || !saved) {
     return (
-      <section className="ef-anim-page w-full py-16 text-center ef-mono text-[12px] text-[var(--text-3)]">
+      <section key="settings-loading" className="ef-anim-page w-full py-16 text-center ef-mono text-[12px] text-[var(--text-3)] ef-anim-pulse">
         正在加载系统设置...
       </section>
     );
@@ -427,7 +419,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
       ];
 
   return (
-    <section className="ef-anim-page w-full flex flex-col gap-4">
+    <section key="settings-loaded" className="ef-anim-page w-full flex flex-col gap-4">
       <HeroBanner
         kicker="CHANNEL 05 // SETTINGS"
         title="SETTINGS // 系统设置"
@@ -615,7 +607,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
         const panelProxy = (
         <Panel
           className="cm-panel"
-          idx="03"
+          idx="06"
           title="PROXY // 网络代理设置"
           tag={dirtyProxy ? 'UNSAVED' : form.proxy_enabled ? 'ENABLED' : 'DIRECT'}
           tagTone={dirtyProxy ? 'warn' : form.proxy_enabled ? 'ok' : ''}
@@ -641,13 +633,23 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
 
             <PrefRow
               title="影视接口代理"
-              desc="开启后 TMDB 元数据与海报经代理拉取，关闭则直连。"
+              desc={
+                <>
+                  <div>开启：TMDB 元数据与海报经代理拉取。</div>
+                  <div>关闭：TMDB 元数据与海报直接从源站拉取。</div>
+                </>
+              }
               control={<Switch checked={form.tmdb_use_proxy} onCheckedChange={v => patch('tmdb_use_proxy', v)} />}
             />
 
             <PrefRow
               title="番剧接口代理"
-              desc="开启后 BANGUMI 接口与封面经代理拉取，关闭则直连。"
+              desc={
+                <>
+                  <div>开启：BANGUMI 接口与封面经代理拉取。</div>
+                  <div>关闭：BANGUMI 接口与封面直接从源站拉取。</div>
+                </>
+              }
               control={<Switch checked={form.bgm_use_proxy} onCheckedChange={v => patch('bgm_use_proxy', v)} />}
             />
 
@@ -684,7 +686,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
         const panelMetadata = (
         <Panel
           className="cm-panel"
-          idx="04"
+          idx="03"
           title="METADATA // 元数据接口"
           tag={dirtyMetadata ? 'UNSAVED' : form.tmdb_api_key ? 'READY' : 'UNSET'}
           tagTone={dirtyMetadata ? 'warn' : form.tmdb_api_key ? 'ok' : ''}
@@ -747,7 +749,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
         const panelPolicy = (
         <Panel
           className="cm-panel"
-          idx="05"
+          idx="04"
           title="POLICY // 停更过滤策略"
           tag={dirtyPolicy ? 'UNSAVED' : `STALLED ${form.stalled_days}D`}
           tagTone={dirtyPolicy ? 'warn' : 'ok'}
@@ -805,7 +807,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
         const panelTemplates = (
         <Panel
           className="cm-panel"
-          idx="06"
+          idx="05"
           title="TEMPLATES // 目录命名模板"
           tag={dirtyOrganizer ? 'UNSAVED' : form.split_naming_templates ? 'SPLIT' : 'UNIFIED'}
           tagTone={dirtyOrganizer ? 'warn' : 'ok'}
@@ -813,12 +815,22 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           <div className="flex flex-col gap-3">
             <PrefRow
               title="同步迁移字幕"
-              desc="自动匹配并重命名同集外挂字幕文件一并迁移。"
+              desc={
+                <>
+                  <div>开启：自动匹配并重命名同集外挂字幕文件一并迁移。</div>
+                  <div>关闭：仅迁移视频文件，不处理外挂字幕。</div>
+                </>
+              }
               control={<Switch checked={form.organize_keep_subtitles} onCheckedChange={v => patch('organize_keep_subtitles', v)} />}
             />
             <PrefRow
               title="覆盖同名文件"
-              desc="目标路径已存在同名文件时执行覆盖替换，关闭则跳过。"
+              desc={
+                <>
+                  <div>开启：目标路径已存在同名文件时执行覆盖替换。</div>
+                  <div>关闭：目标路径已存在同名文件时跳过并保留原文件。</div>
+                </>
+              }
               control={<Switch checked={form.organize_overwrite} onCheckedChange={v => patch('organize_overwrite', v)} />}
             />
             <PrefRow
@@ -868,23 +880,22 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               {templateItems.map(item => (
                 <div key={item.key} className="flex flex-col gap-1.5">
                   <span className="text-[12.5px] font-bold text-[var(--text)]">{item.title}</span>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      ref={el => {
-                        tplRefs.current[item.key] = el;
-                      }}
-                      type="text"
-                      value={String(form[item.key] || '')}
-                      onChange={e => patch(item.key, e.target.value as never)}
-                      className="ef-mono flex-1 min-w-0 h-[36px] px-2.5 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[12px] outline-none focus:border-[var(--accent-ui)]"
-                    />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex-1 min-w-[220px]">
+                      <Field
+                        id={`tpl-input-${item.key}`}
+                        value={String(form[item.key] || '')}
+                        onChange={e => patch(item.key, e.target.value as never)}
+                        className="ef-mono text-[12px]"
+                      />
+                    </div>
                     <Button
                       size="md"
                       variant="outline"
                       onClick={() => setVarPickerTarget(item.key)}
-                      className="shrink-0 !px-3 text-[12px]"
+                      className="!px-3 text-[12px]"
                     >
-                      变量
+                      选择变量
                     </Button>
                     <Button
                       size="md"
@@ -894,7 +905,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                         patch(item.key, item.defaultTpl as never);
                         toast(`${item.title}已恢复默认`);
                       }}
-                      className="shrink-0 !px-3 text-[12px]"
+                      className="!px-3 text-[12px]"
                     >
                       默认
                     </Button>
@@ -1110,10 +1121,10 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
         const ordered = [
           { key: '01', node: panelDisplay, h: 310 },
           { key: '02', node: panelDownloader, h: 480 },
-          { key: '03', node: panelProxy, h: 420 },
-          { key: '04', node: panelMetadata, h: 300 },
-          { key: '05', node: panelPolicy, h: 300 },
-          { key: '06', node: panelTemplates, h: form.split_naming_templates ? 1050 : 720 },
+          { key: '03', node: panelMetadata, h: 300 },
+          { key: '04', node: panelPolicy, h: 300 },
+          { key: '05', node: panelTemplates, h: form.split_naming_templates ? 1050 : 720 },
+          { key: '06', node: panelProxy, h: 420 },
           { key: '07', node: panelMediaServer, h: 380 },
           { key: '08', node: panelNtfy, h: 410 },
         ];
@@ -1152,7 +1163,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
       <Modal
         open={varPickerTarget !== null}
         onClose={() => setVarPickerTarget(null)}
-        title={varPickerTarget ? `VARIABLES // ${TEMPLATE_TITLE_MAP[varPickerTarget]}可用变量` : 'VARIABLES'}
+        title={varPickerTarget ? `VARIABLES // ${TEMPLATE_TITLE_MAP[varPickerTarget]}` : 'VARIABLES'}
         kicker="CLICK TO INSERT INTO TEMPLATE"
         size="md"
       >

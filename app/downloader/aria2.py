@@ -87,7 +87,7 @@ class Aria2Client(BaseDownloader):
         category: str = "",
         save_path: str = "",
     ) -> list[dict[str, Any]]:
-        fields = ["gid", "status", "totalLength", "completedLength", "dir", "infoHash", "files"]
+        fields = ["gid", "status", "totalLength", "completedLength", "dir", "infoHash", "files", "followedBy"]
         rows: list[dict[str, Any]] = []
         for method, extra in (
             ("aria2.tellActive", [fields]),
@@ -101,6 +101,8 @@ class Aria2Client(BaseDownloader):
             except Exception:
                 pass
 
+        by_gid = {str(r.get("gid") or "").lower(): r for r in rows if r.get("gid")}
+
         want_hashes = {h.strip().lower() for h in hashes.split("|") if h.strip()}
         want_sp = save_path.rstrip("/") if save_path else ""
         # Aria2 has no native tag field; avoid returning unrelated tasks when caller queries strictly by tag
@@ -108,14 +110,55 @@ class Aria2Client(BaseDownloader):
             return []
 
         out: list[dict[str, Any]] = []
-        for r in rows:
-            ih = str(r.get("infoHash") or "").lower()
-            gid = str(r.get("gid") or "").lower()
-            ddir = str(r.get("dir") or "")
-            if want_hashes and ih not in want_hashes and gid not in want_hashes:
+        for orig in rows:
+            r = orig
+            resolved = True
+            seen: set[str] = set()
+            while True:
+                cur_gid = str(r.get("gid") or "").lower()
+                if cur_gid:
+                    if cur_gid in seen:
+                        resolved = False
+                        break
+                    seen.add(cur_gid)
+                followed = r.get("followedBy") or []
+                if isinstance(followed, str):
+                    followed = [followed]
+                if not followed:
+                    break
+                child_gid = str(followed[0] or "").lower()
+                child = by_gid.get(child_gid)
+                if child is None:
+                    # Magnet metadata finished but its followedBy child torrent is not visible yet;
+                    # do NOT treat metadata completion as the real download completion.
+                    resolved = False
+                    break
+                r = child
+
+            orig_ih = str(orig.get("infoHash") or "").lower()
+            orig_gid = str(orig.get("gid") or "").lower()
+            ih = str(r.get("infoHash") or orig_ih or "").lower()
+            gid = str(r.get("gid") or orig_gid or "").lower()
+            ddir = str(r.get("dir") or orig.get("dir") or "")
+            if want_hashes and ih not in want_hashes and orig_gid not in want_hashes and gid not in want_hashes:
                 continue
             if want_sp and ddir.rstrip("/") != want_sp:
                 continue
+
+            if not resolved:
+                out.append({
+                    "hash": orig_ih or orig_gid,
+                    "gid": orig_gid,
+                    "progress": 0.0,
+                    "size": 0,
+                    "save_path": ddir,
+                    "content_path": ddir,
+                    "state": "downloading",
+                    "done": False,
+                    "followed_by_pending": True,
+                })
+                continue
+
             total = int(r.get("totalLength") or 0)
             comp = int(r.get("completedLength") or 0)
             prog = (comp / total) if total > 0 else (1.0 if r.get("status") == "complete" else 0.0)

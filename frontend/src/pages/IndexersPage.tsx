@@ -117,7 +117,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
       enabled: it.enabled,
       categories: [...it.categories],
       base_url: it.base_url,
-      api_key: '',
+      api_key: it.api_key || '',
       rss_url: it.rss_url,
       yaml_content: it.yaml_content,
       use_proxy: it.use_proxy,
@@ -271,12 +271,12 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
       <Panel
         className="cm-panel"
         idx="01"
-        title="SOURCES // 已配置索引器列表"
+        title="SOURCES // 索引器列表"
         tag={`${enabledList.length} / ${items.length} ENABLED`}
         tagTone={okList.length === enabledList.length && enabledList.length > 0 ? 'ok' : ''}
       >
         {loading ? (
-          <div className="py-10 text-center ef-mono text-[12px] text-[var(--text-3)]">正在加载索引器列表...</div>
+          <div className="py-10 text-center ef-mono text-[12px] text-[var(--text-3)] ef-anim-pulse">正在加载索引器列表...</div>
         ) : sortedItems.length === 0 ? (
           <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--border)]">
             <div className="text-[14px] font-extrabold text-[var(--text)]">尚未添加任何索引器</div>
@@ -405,6 +405,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
             <div className="flex flex-col gap-1.5">
               <span className="text-[12.5px] font-bold text-[var(--text)]">接入协议类型</span>
               <OptionGroup
+                size="md"
                 options={ADAPTER_OPTIONS}
                 value={draft.adapter_type}
                 onChange={v => setDraft(p => ({ ...p, adapter_type: v as IndexerAdapter }))}
@@ -473,7 +474,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                 optional
                 value={draft.base_url}
                 onChange={e => setDraft(p => ({ ...p, base_url: e.target.value }))}
-                hint="若留空则读取下方 YAML 规则中的 base_url 字段。"
+                hint="若留空则读取下方 YAML 规则中定义的站点根地址。"
               />
               <div className="flex flex-col gap-1.5">
                 <span className="text-[12.5px] font-bold text-[var(--text)]">站点解析规则</span>
