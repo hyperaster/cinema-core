@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cinemaApi } from '../api/client';
 import type {
   BrowseLayout,
   CardDensity,
   DownloaderType,
+  MediaServerLibrary,
   MediaServerType,
   PosterPageSize,
   SettingsData,
 } from '../api/types';
 import {
   Button,
+  Dropdown,
   Field,
   HeroBanner,
   KpiCard,
@@ -19,6 +21,7 @@ import {
   PrefRow,
   Switch,
   useToast,
+  type DropdownOption,
 } from '../components/endfield';
 
 interface SettingsPageProps {
@@ -85,6 +88,10 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
   const [savedExcludeText, setSavedExcludeText] = useState('');
   const [savingSection, setSavingSection] = useState<SectionKey | ''>('');
   const [testing, setTesting] = useState<string>('');
+  const [libraries, setLibraries] = useState<MediaServerLibrary[]>([]);
+  const [libsLoading, setLibsLoading] = useState(false);
+  const [libsError, setLibsError] = useState('');
+  const autoFetchedLibsRef = useRef(false);
 
   const [varPickerTarget, setVarPickerTarget] = useState<TemplateKey | null>(null);
   const [isXl, setIsXl] = useState<boolean>(() =>
@@ -125,7 +132,8 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
       form.qb_username !== saved.qb_username ||
       form.qb_password !== saved.qb_password ||
       form.qb_save_root !== saved.qb_save_root ||
-      form.qb_remote_root !== saved.qb_remote_root
+      form.qb_remote_root !== saved.qb_remote_root ||
+      Boolean(form.qb_auto_delete_completed) !== Boolean(saved.qb_auto_delete_completed)
     );
   }, [form, saved]);
 
@@ -171,7 +179,11 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     return (
       form.media_server_type !== saved.media_server_type ||
       form.media_server_url !== saved.media_server_url ||
-      form.media_server_api_key !== saved.media_server_api_key
+      form.media_server_api_key !== saved.media_server_api_key ||
+      Boolean(form.inventory_monitor_enabled ?? true) !== Boolean(saved.inventory_monitor_enabled ?? true) ||
+      (form.emby_lib_movie || '') !== (saved.emby_lib_movie || '') ||
+      (form.emby_lib_tv || '') !== (saved.emby_lib_tv || '') ||
+      (form.emby_lib_anime || '') !== (saved.emby_lib_anime || '')
     );
   }, [form, saved]);
 
@@ -213,6 +225,50 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
   const patch = <K extends keyof SettingsData>(key: K, val: SettingsData[K]) => {
     setForm(prev => (prev ? { ...prev, [key]: val } : prev));
   };
+
+  const buildMediaServerDraft = useCallback(() => {
+    if (!form) return {};
+    return {
+      media_server_type: form.media_server_type || 'emby',
+      media_server_url: (form.media_server_url || '').trim(),
+      media_server_api_key: (form.media_server_api_key || '').trim(),
+      clear_media_server_api_key: form.media_server_api_key === '' && Boolean(saved?.media_server_api_key),
+    };
+  }, [form, saved]);
+
+  const fetchLibraries = useCallback(
+    async (manual = false) => {
+      if (!form) return;
+      setLibsLoading(true);
+      setLibsError('');
+      try {
+        const res = await cinemaApi.listMediaServerLibraries(buildMediaServerDraft());
+        setLibraries(res.libraries || []);
+        if (!res.ok) {
+          const msg = res.message || '拉取媒体库失败';
+          setLibsError(msg);
+          if (manual) toast(msg);
+        } else if (manual) {
+          toast(`已拉取 ${res.libraries.length} 个媒体库`);
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setLibsError(msg);
+        if (manual) toast(msg);
+      } finally {
+        setLibsLoading(false);
+      }
+    },
+    [form, buildMediaServerDraft, toast],
+  );
+
+  useEffect(() => {
+    if (!form || autoFetchedLibsRef.current) return;
+    if (form.media_server_url.trim() && form.media_server_api_key_set) {
+      autoFetchedLibsRef.current = true;
+      void fetchLibraries(false);
+    }
+  }, [form, fetchLibraries]);
 
   const handleUpdateDisplay = async (
     next: Partial<Pick<SettingsData, 'browse_layout' | 'card_density' | 'page_size'>>,
@@ -342,7 +398,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             : kind === 'bgm'
               ? await cinemaApi.testBgm()
               : kind === 'media_server'
-                ? await cinemaApi.testMediaServer()
+                ? await cinemaApi.testMediaServer(buildMediaServerDraft())
                 : await cinemaApi.testNtfy(
                     form
                       ? {
@@ -422,6 +478,25 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           ].filter(Boolean),
         },
       ];
+
+  const libraryOptionsFor = (key: 'emby_lib_movie' | 'emby_lib_tv' | 'emby_lib_anime'): DropdownOption[] => {
+    const current = String(form[key] || '').trim();
+    const opts: DropdownOption[] = [{ value: '', label: '未绑定媒体库' }];
+    for (const lib of libraries) {
+      const libId = String(lib.id || '').trim();
+      if (!libId) continue;
+      const typeLabel = String(lib.collection_type || '').trim().toUpperCase() || 'LIBRARY';
+      opts.push({
+        value: libId,
+        label: lib.name || libId,
+        sub: `${typeLabel} · ${libId}`,
+      });
+    }
+    if (current && !opts.some(o => o.value === current)) {
+      opts.push({ value: current, label: `已绑定媒体库 ${current}` });
+    }
+    return opts;
+  };
 
   return (
     <section key="settings-loaded" className="ef-anim-page w-full flex flex-col gap-4">
@@ -570,6 +645,22 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               />
             </div>
 
+            <PrefRow
+              title="完成后删任务"
+              desc={
+                <>
+                  <div>开启：整理入库完成后自动从下载器移出已完成种子任务。</div>
+                  <div>关闭：整理入库后保留种子任务记录，便于继续做种或手动核对。</div>
+                </>
+              }
+              control={
+                <Switch
+                  checked={form.qb_auto_delete_completed ?? true}
+                  onCheckedChange={v => patch('qb_auto_delete_completed', v)}
+                />
+              }
+            />
+
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
               {dirtyDownloader ? (
                 <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
@@ -596,6 +687,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                         clear_qb_password: form.qb_password === '' && Boolean(saved.qb_password),
                         qb_save_root: form.qb_save_root,
                         qb_remote_root: form.qb_remote_root,
+                        qb_auto_delete_completed: form.qb_auto_delete_completed ?? true,
                       },
                       '下载器配置已保存',
                     )
@@ -987,6 +1079,22 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               />
             </div>
 
+            <PrefRow
+              title="启用库存监控"
+              desc={
+                <>
+                  <div>开启：在电影、剧集与动画频道展示媒体库库存面板与入库统计。</div>
+                  <div>关闭：隐藏库存面板与库存统计，仅保留订阅和下载监控。</div>
+                </>
+              }
+              control={
+                <Switch
+                  checked={form.inventory_monitor_enabled ?? true}
+                  onCheckedChange={v => patch('inventory_monitor_enabled', v)}
+                />
+              }
+            />
+
             <Field
               label="媒体库地址"
               value={form.media_server_url}
@@ -1000,6 +1108,40 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               onChange={e => patch('media_server_api_key', e.target.value)}
               hint="于媒体服务器后台 API 密钥页面生成。"
             />
+
+            <div className="flex flex-col gap-2.5 pt-2 border-t border-[var(--border)]">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[12.5px] font-bold text-[var(--text)]">各频道媒体库绑定</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={libsLoading}
+                  onClick={() => void fetchLibraries(true)}
+                >
+                  {libsLoading ? '拉取中...' : '↻ 拉取媒体库'}
+                </Button>
+              </div>
+              {libsError && <div className="ef-telemetry err">{libsError}</div>}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {([
+                  { key: 'emby_lib_movie' as const, label: '电影媒体库' },
+                  { key: 'emby_lib_tv' as const, label: '剧集媒体库' },
+                  { key: 'emby_lib_anime' as const, label: '动画媒体库' },
+                ]).map(item => (
+                  <div key={item.key} className="flex flex-col gap-1.5 min-w-0">
+                    <span className="text-[12px] font-bold text-[var(--text-2)]">{item.label}</span>
+                    <Dropdown
+                      options={libraryOptionsFor(item.key)}
+                      value={String(form[item.key] || '')}
+                      onChange={v => patch(item.key, v)}
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="text-[11.5px] text-[var(--text-3)]">
+                点击右上角拉取媒体库可读取当前 EMBY / JELLYFIN 的媒体库列表并在此绑定。
+              </div>
+            </div>
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
               {dirtyMediaServer ? (
@@ -1024,6 +1166,10 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                         media_server_api_key: form.media_server_api_key,
                         clear_media_server_api_key:
                           form.media_server_api_key === '' && Boolean(saved.media_server_api_key),
+                        inventory_monitor_enabled: form.inventory_monitor_enabled ?? true,
+                        emby_lib_movie: form.emby_lib_movie || '',
+                        emby_lib_tv: form.emby_lib_tv || '',
+                        emby_lib_anime: form.emby_lib_anime || '',
                       },
                       '媒体库接口配置已保存',
                     )
@@ -1125,12 +1271,12 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
 
         const ordered = [
           { key: '01', node: panelDisplay, h: 310 },
-          { key: '02', node: panelDownloader, h: 480 },
+          { key: '02', node: panelDownloader, h: 560 },
           { key: '03', node: panelMetadata, h: 300 },
           { key: '04', node: panelPolicy, h: 300 },
           { key: '05', node: panelTemplates, h: form.split_naming_templates ? 1050 : 720 },
           { key: '06', node: panelProxy, h: 420 },
-          { key: '07', node: panelMediaServer, h: 380 },
+          { key: '07', node: panelMediaServer, h: 640 },
           { key: '08', node: panelNtfy, h: 410 },
         ];
 

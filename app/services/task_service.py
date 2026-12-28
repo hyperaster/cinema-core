@@ -87,6 +87,130 @@ def _map_local_to_remote_path(local_path: str, local_root: str, remote_root: str
     return lp
 
 
+CHANNEL_TAG_MAP: dict[str, str] = {
+    "movie": "cmhub-ch-movie",
+    "tv": "cmhub-ch-tv",
+    "anime": "cmhub-ch-anime",
+}
+
+CHANNEL_TAG_ALIASES: dict[str, str] = {
+    "cmhub-ch-movie": "movie", "movie": "movie", "movies": "movie", "电影": "movie",
+    "cmhub-ch-tv": "tv", "tv": "tv", "series": "tv", "drama": "tv", "剧集": "tv", "电视剧": "tv",
+    "cmhub-ch-anime": "anime", "anime": "anime", "animation": "anime", "动画": "anime", "番剧": "anime",
+}
+
+
+def _int_or(value: Any, default: int = 0) -> int:
+    try:
+        if value is None or value == "":
+            return default
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _float_or(value: Any, default: float = 0.0) -> float:
+    try:
+        if value is None or value == "":
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_torrent_tags(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, str):
+        items = raw.split(",")
+    else:
+        items = []
+    return [str(x).strip().lower() for x in items if str(x).strip()]
+
+
+def _classify_torrent_channel(
+    tor: dict[str, Any],
+    tasks_by_hash: dict[str, dict[str, Any]],
+    tasks_by_tag: dict[str, dict[str, Any]],
+) -> tuple[str, dict[str, Any] | None]:
+    tokens = _parse_torrent_tags(tor.get("tags") or tor.get("labels"))
+
+    thash = str(tor.get("hash") or "").strip().lower()
+    matched: dict[str, Any] | None = tasks_by_hash.get(thash) if thash else None
+    if not matched:
+        for tok in tokens:
+            if tok.startswith("cmhub-") and tok in tasks_by_tag:
+                matched = tasks_by_tag[tok]
+                break
+
+    channel = ""
+    # 1. Explicit channel tag token matching CHANNEL_TAG_ALIASES
+    for tok in tokens:
+        if tok in CHANNEL_TAG_ALIASES:
+            channel = CHANNEL_TAG_ALIASES[tok]
+            break
+    # 2. Matched DB task's media_type
+    if not channel and matched:
+        mt = str(matched.get("media_type") or "").strip().lower()
+        if mt in ("movie", "tv", "anime"):
+            channel = mt
+    # 3. save_path segment fallback (basename or parent directory)
+    if not channel:
+        sp = str(tor.get("save_path") or tor.get("content_path") or "").strip().rstrip("/\\")
+        parts = [p for p in re.split(r"[\\/]+", sp) if p]
+        segments: list[str] = []
+        if parts:
+            segments.append(parts[-1].lower())
+            if len(parts) >= 2:
+                segments.append(parts[-2].lower())
+        for seg in segments:
+            for pref, ch in (("movie_", "movie"), ("tv_", "tv"), ("anime_", "anime")):
+                if seg.startswith(pref):
+                    channel = ch
+                    break
+            if channel:
+                break
+    return channel, matched
+
+
+_DL_STATE_MAP: dict[str, tuple[str, str, bool]] = {
+    "metadl": ("获取元数据", "正在拉取磁力元数据；若长期停留在 0%，通常表示该磁力无有效做种节点或已失效，建议更换资源。", True),
+    "forcedmetadl": ("获取元数据", "正在拉取磁力元数据；若长期停留在 0%，通常表示该磁力无有效做种节点或已失效，建议更换资源。", True),
+    "stalleddl": ("等待做种", "当前无可用做种节点或下载速度为 0，正在等待连接。", True),
+    "missingfiles": ("文件缺失", "下载器提示源文件缺失（可能文件已被移库或手动删除）。", True),
+    "error": ("下载出错", "下载器报告任务错误，请检查磁盘空间、权限或种子状态。", True),
+    "pauseddl": ("已暂停", "任务在下载器中处于暂停状态，恢复后方可继续下载入库。", True),
+    "stoppeddl": ("已暂停", "任务在下载器中处于暂停状态，恢复后方可继续下载入库。", True),
+    "queueddl": ("排队校验", "任务正在下载器队列中等待或校验文件。", False),
+    "allocating": ("排队校验", "任务正在下载器队列中等待或校验文件。", False),
+    "checkingdl": ("排队校验", "任务正在下载器队列中等待或校验文件。", False),
+    "checkingresumedata": ("排队校验", "任务正在下载器队列中等待或校验文件。", False),
+    "downloading": ("下载中", "", False),
+    "forceddl": ("下载中", "", False),
+    "uploading": ("已完成/做种", "", False),
+    "stalledup": ("已完成/做种", "", False),
+    "pausedup": ("已完成/做种", "", False),
+    "stoppedup": ("已完成/做种", "", False),
+    "queuedup": ("已完成/做种", "", False),
+    "forcedup": ("已完成/做种", "", False),
+    "checkingup": ("已完成/做种", "", False),
+    "seeding": ("已完成/做种", "", False),
+}
+
+
+def _describe_dl_state(
+    state: str,
+    progress_pct: float,
+    dlspeed: int,
+    num_seeds: int,
+) -> tuple[str, str, bool]:
+    meta = _DL_STATE_MAP.get(str(state or "").strip().lower())
+    if meta:
+        return meta
+    raw = str(state or "").strip()
+    return (raw.upper() if raw else "未知状态", "", False)
+
+
 class TaskService:
     def __init__(self, store: DataStore):
         self.store = store
@@ -203,6 +327,8 @@ class TaskService:
         _validate_download_source(source_link)
 
         tag = f"cmhub-{uuid.uuid4().hex[:10]}"
+        channel_tag = CHANNEL_TAG_MAP[media_type]
+        combined_tags = f"{channel_tag},{tag}"
         info_hash = str(payload.get("info_hash") or "").strip().lower()
         if not info_hash and source_link.startswith("magnet:"):
             info_hash = _extract_magnet_hex_hash(source_link)
@@ -226,21 +352,28 @@ class TaskService:
             except Exception:
                 torrent_bytes = None
 
+        duplicate_adopted = False
         try:
             added_ref = qb.add_torrent(
                 urls="" if torrent_bytes else source_link,
                 torrent_bytes=torrent_bytes,
                 save_path=remote_save_path,
                 category=str(st.get("qb_category") or "cinema-hub"),
-                tags=tag,
+                tags=combined_tags,
             )
         except DownloaderError as e:
             # qBittorrent returns HTTP 409 when the hash already exists (e.g. an earlier
             # attempt added it but the task row was never saved). Adopt it by its known hash.
             if "HTTP 409" in str(e) and info_hash:
                 added_ref = info_hash
+                duplicate_adopted = True
             else:
                 raise
+        if duplicate_adopted and info_hash and hasattr(qb, "add_tags"):
+            try:
+                qb.add_tags(info_hash, combined_tags)  # type: ignore[attr-defined]
+            except Exception:
+                pass
         if not info_hash and added_ref and added_ref.lower() not in ("ok.", "ok"):
             info_hash = added_ref.strip().lower()
 
@@ -332,6 +465,258 @@ class TaskService:
         return {"checked": len(active), "organized": organized_count}
 
     @staticmethod
+    def _live_torrent_fields(tor: dict[str, Any]) -> dict[str, Any]:
+        state = str(tor.get("state") or "")
+        pct = round(_float_or(tor.get("progress"), 0.0) * 100.0, 1)
+        pct = max(0.0, min(100.0, pct))
+        dlspeed = _int_or(tor.get("dlspeed"), 0)
+        upspeed = _int_or(tor.get("upspeed"), 0)
+        num_seeds = _int_or(tor.get("num_seeds"), 0)
+        num_leechs = _int_or(tor.get("num_leechs"), 0)
+        eta = _int_or(tor.get("eta"), 0)
+        label, hint, warning = _describe_dl_state(state, pct, dlspeed, num_seeds)
+        raw_tags = tor.get("tags")
+        if isinstance(raw_tags, list):
+            tags = ",".join(str(x) for x in raw_tags if str(x).strip())
+        elif raw_tags:
+            tags = str(raw_tags)
+        else:
+            raw_labels = tor.get("labels")
+            if isinstance(raw_labels, list):
+                tags = ",".join(str(x) for x in raw_labels if str(x).strip())
+            else:
+                tags = str(raw_labels or "")
+        return {
+            "in_downloader": True,
+            "orphan_in_downloader": False,
+            "missing_in_downloader": False,
+            "dl_state": state,
+            "dl_state_label": label,
+            "dl_hint": hint,
+            "dl_warning": warning,
+            "dlspeed": dlspeed,
+            "upspeed": upspeed,
+            "num_seeds": num_seeds,
+            "num_leechs": num_leechs,
+            "eta": eta,
+            "tags": tags,
+            "category": str(tor.get("category") or ""),
+            "progress": pct,
+            "size_bytes": _int_or(tor.get("size"), 0),
+            "save_path": str(tor.get("save_path") or ""),
+            "content_path": str(tor.get("content_path") or ""),
+        }
+
+    def list_channel_downloads(self, media_type: str) -> dict[str, Any]:
+        mt = str(media_type or "").strip().lower()
+        if mt not in CHANNEL_TAG_MAP:
+            raise ValueError("不支持的媒体频道")
+        st = self.store.get_settings()
+        configured = bool(str(st.get("qb_url") or "").strip())
+
+        all_tasks = self.store.list_tasks(limit=300)
+        tasks_by_hash: dict[str, dict[str, Any]] = {}
+        tasks_by_tag: dict[str, dict[str, Any]] = {}
+        for t in all_tasks:
+            h = str(t.get("torrent_hash") or "").strip().lower()
+            if h:
+                tasks_by_hash[h] = t
+            tg = str(t.get("torrent_tag") or "").strip().lower()
+            if tg:
+                tasks_by_tag[tg] = t
+        channel_tasks = self.store.list_tasks(media_type=mt, limit=100)
+        tasks_by_id = {int(t["id"]): t for t in channel_tasks}
+
+        downloader_ok = True
+        downloader_error = ""
+        torrents: list[dict[str, Any]] = []
+        if configured:
+            try:
+                torrents = self._qb().list_torrents()
+            except Exception as e:
+                downloader_ok = False
+                downloader_error = str(e)
+                torrents = []
+
+        entries: list[dict[str, Any]] = []
+        matched_task_ids: set[int] = set()
+        if configured and downloader_ok:
+            for tor in torrents:
+                if not isinstance(tor, dict):
+                    continue
+                thash = str(tor.get("hash") or "").strip().lower()
+                ch, matched = _classify_torrent_channel(tor, tasks_by_hash, tasks_by_tag)
+                if ch != mt:
+                    continue
+                live = self._live_torrent_fields(tor)
+                task: dict[str, Any] | None = None
+                if matched:
+                    tid_m = _int_or(matched.get("id"), 0)
+                    task = tasks_by_id.get(tid_m)
+                if task is not None:
+                    tid = int(task["id"])
+                    matched_task_ids.add(tid)
+                    entries.append(
+                        {
+                            "task_id": tid,
+                            "title": str(task.get("title") or tor.get("name") or ""),
+                            "torrent_name": str(task.get("torrent_name") or tor.get("name") or ""),
+                            "torrent_hash": thash or str(task.get("torrent_hash") or "").lower(),
+                            "torrent_tag": str(task.get("torrent_tag") or ""),
+                            "status": str(task.get("status") or "downloading"),
+                            "target_path": str(task.get("target_path") or ""),
+                            "error_msg": str(task.get("error_msg") or ""),
+                            "season": _int_or(task.get("season"), 0),
+                            "episode": _int_or(task.get("episode"), 0),
+                            "created_at": _int_or(task.get("created_at"), 0),
+                            "updated_at": _int_or(task.get("updated_at"), 0),
+                            "media_type": mt,
+                            **live,
+                        }
+                    )
+                else:
+                    state_l = str(tor.get("state") or "").strip().lower()
+                    done_states = {
+                        "uploading", "stalledup", "pausedup", "stoppedup",
+                        "queuedup", "forcedup", "checkingup", "seeding",
+                    }
+                    if state_l in ("error", "missingfiles"):
+                        ostatus = "failed"
+                    elif (
+                        bool(tor.get("done"))
+                        or live["progress"] >= 99.99
+                        or state_l in done_states
+                    ):
+                        ostatus = "seeding"
+                    else:
+                        ostatus = "downloading"
+                    entries.append(
+                        {
+                            "task_id": 0,
+                            "title": str(tor.get("name") or tor.get("hash") or ""),
+                            "torrent_name": str(tor.get("name") or ""),
+                            "torrent_hash": thash,
+                            "torrent_tag": "",
+                            "status": ostatus,
+                            "target_path": "",
+                            "error_msg": "",
+                            "season": 0,
+                            "episode": 0,
+                            "created_at": _int_or(tor.get("added_on"), 0),
+                            "updated_at": 0,
+                            "media_type": mt,
+                            **live,
+                            "orphan_in_downloader": True,
+                        }
+                    )
+
+        for task in channel_tasks:
+            tid = int(task["id"])
+            if tid in matched_task_ids:
+                continue
+            status = str(task.get("status") or "")
+            missing = bool(status in ("queued", "downloading") and downloader_ok)
+            entries.append(
+                {
+                    "task_id": tid,
+                    "title": str(task.get("title") or ""),
+                    "torrent_name": str(task.get("torrent_name") or ""),
+                    "torrent_hash": str(task.get("torrent_hash") or "").lower(),
+                    "torrent_tag": str(task.get("torrent_tag") or ""),
+                    "status": status,
+                    "target_path": str(task.get("target_path") or ""),
+                    "error_msg": str(task.get("error_msg") or ""),
+                    "season": _int_or(task.get("season"), 0),
+                    "episode": _int_or(task.get("episode"), 0),
+                    "created_at": _int_or(task.get("created_at"), 0),
+                    "updated_at": _int_or(task.get("updated_at"), 0),
+                    "media_type": mt,
+                    "in_downloader": False,
+                    "orphan_in_downloader": False,
+                    "missing_in_downloader": missing,
+                    "dl_state": "",
+                    "dl_state_label": "未在下载器中" if missing else "",
+                    "dl_hint": (
+                        "下载器中已找不到该任务（可能已被手动删除或未成功提交），可安全删除记录后重新搜索下载。"
+                        if missing
+                        else ""
+                    ),
+                    "dl_warning": missing,
+                    "dlspeed": 0,
+                    "upspeed": 0,
+                    "num_seeds": 0,
+                    "num_leechs": 0,
+                    "eta": 0,
+                    "tags": "",
+                    "category": "",
+                    "progress": max(0.0, min(100.0, _float_or(task.get("progress"), 0.0))),
+                    "size_bytes": _int_or(task.get("size_bytes"), 0),
+                    "save_path": str(task.get("save_path") or ""),
+                    "content_path": "",
+                }
+            )
+
+        def _tier(e: dict[str, Any]) -> int:
+            status = str(e.get("status") or "")
+            if bool(e.get("in_downloader")) and status != "organized":
+                return 0
+            if status == "organized":
+                return 2
+            return 1
+
+        def _sort_key(e: dict[str, Any]) -> tuple[int, int, int]:
+            tier = _tier(e)
+            sub = 0
+            if tier == 0:
+                sub = 0 if (e.get("dl_warning") or e.get("orphan_in_downloader")) else 1
+            ts = max(_int_or(e.get("updated_at"), 0), _int_or(e.get("created_at"), 0))
+            return (tier, sub, -ts)
+
+        entries.sort(key=_sort_key)
+
+        counts = {
+            "live_active": sum(
+                1 for e in entries if bool(e.get("in_downloader")) and str(e.get("status") or "") != "organized"
+            ),
+            "warning": sum(
+                1
+                for e in entries
+                if bool(e.get("dl_warning"))
+                or str(e.get("status") or "") in ("failed", "manual")
+                or bool(e.get("missing_in_downloader"))
+            ),
+            "organized": sum(1 for e in entries if str(e.get("status") or "") == "organized"),
+            "orphan": sum(1 for e in entries if bool(e.get("orphan_in_downloader"))),
+            "total": len(entries),
+        }
+        return {
+            "media_type": mt,
+            "channel_tag": CHANNEL_TAG_MAP[mt],
+            "auto_delete_completed": bool(st.get("qb_auto_delete_completed", True)),
+            "downloader_configured": configured,
+            "downloader_ok": downloader_ok,
+            "downloader_error": downloader_error,
+            "counts": counts,
+            "items": entries,
+        }
+
+    def delete_downloader_torrent(
+        self,
+        torrent_hash: str,
+        *,
+        delete_files: bool = False,
+        task_id: int = 0,
+    ) -> dict[str, Any]:
+        h = str(torrent_hash or "").strip()
+        if not h:
+            raise ValueError("缺少有效的种子哈希")
+        self._qb().delete_torrents(h, delete_files=bool(delete_files))
+        task_deleted = False
+        if int(task_id or 0) > 0:
+            task_deleted = self.store.delete_task(int(task_id))
+        return {"ok": True, "hash": h, "task_deleted": task_deleted}
+
+    @staticmethod
     def _skipped_organize_result(task: dict[str, Any]) -> dict[str, Any]:
         status = str(task.get("status") or "")
         return {
@@ -376,7 +761,12 @@ class TaskService:
                 st = self.store.get_settings()
                 # Automatically remove the finished torrent entry from downloader (keep moved library files intact)
                 # so qBittorrent / Transmission / Aria2 / Deluge do not retain broken red-X missing-file tasks.
-                if new_status == "organized" and task.get("torrent_hash") and str(st.get("qb_url") or "").strip():
+                if (
+                    new_status == "organized"
+                    and task.get("torrent_hash")
+                    and str(st.get("qb_url") or "").strip()
+                    and bool(st.get("qb_auto_delete_completed", True))
+                ):
                     try:
                         self._qb().delete_torrents(str(task["torrent_hash"]), delete_files=False)
                     except Exception:
@@ -391,7 +781,7 @@ class TaskService:
                     send_ntfy(
                         st,
                         f"整理异常: {task['title']}",
-                        f"状态: {new_status.upper()}\n来源: {src}\n原因: {err or '未找到可迁移视频文件，请前往后台任务弹窗排查。'}",
+                        f"状态: {new_status.upper()}\n来源: {src}\n原因: {err or '未找到可迁移视频文件，请前往正在下载面板排查。'}",
                     )
                 return {"task": updated, "result": res}
             except Exception as e:

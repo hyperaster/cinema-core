@@ -313,6 +313,20 @@ class DataStore:
             if n <= 90:
                 return 80
             return 100
+        if key == "qb_auto_delete_completed" or key == "inventory_monitor_enabled":
+            if isinstance(val, bool):
+                return val
+            if isinstance(val, (int, float)):
+                return bool(val)
+            if isinstance(val, str):
+                s = val.strip().lower()
+                if s in ("1", "true", "yes", "on", "enabled"):
+                    return True
+                if s in ("0", "false", "no", "off", "disabled", ""):
+                    return False
+            return True
+        if key in ("emby_lib_movie", "emby_lib_tv", "emby_lib_anime"):
+            return str(val or "").strip()[:128]
         _int_specs = {
             "qb_poll_interval_sec": (30, 10, 3600),
             "sub_poll_minutes": (30, 1, 1440),
@@ -670,7 +684,7 @@ class DataStore:
             "torrent_tag": str(row["torrent_tag"]),
             "torrent_name": str(row["torrent_name"]),
             "media_type": str(row["media_type"]),
-            "anime_kind": anime_kind,
+            "anime_kind": str(row["anime_kind"]),
             "tmdb_id": str(row["tmdb_id"]),
             "bgm_id": str(row["bgm_id"]),
             "subscription_id": int(row["subscription_id"]),

@@ -13,16 +13,18 @@ import type {
   SubscriptionItem,
 } from '../../api/types';
 import { Button, Dropdown, HeroBanner, KpiCard, Panel, SearchBar, useToast } from '../endfield';
+import { DownloadsPanel } from './DownloadsPanel';
+import { InventoryPanel } from './InventoryPanel';
 import { MediaCard } from './MediaCard';
 import { MediaDetailModal } from './MediaDetailModal';
 import { SubscriptionsPanel } from './SubscriptionsPanel';
-import { TaskDrawerModal } from './TaskDrawerModal';
 
 interface MediaChannelPageProps {
   mediaType: MediaType;
   browseLayout: BrowseLayout;
   cardDensity: CardDensity;
   pageSize: PosterPageSize;
+  inventoryMonitorEnabled: boolean;
   onGoSettings: () => void;
 }
 
@@ -50,7 +52,7 @@ const CHANNEL_META: Record<
   },
 };
 
-type SubTab = 'discover' | 'subs';
+type SubTab = 'discover' | 'subs' | 'inventory' | 'downloads';
 
 const MIN_RATINGS = [
   { value: '', label: '全部评分' },
@@ -213,7 +215,14 @@ const row2ChipCls = (active: boolean) =>
       : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)] hover:border-[var(--text-2)]'
   }`;
 
-export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSize, onGoSettings }: MediaChannelPageProps) {
+export function MediaChannelPage({
+  mediaType,
+  browseLayout,
+  cardDensity,
+  pageSize,
+  inventoryMonitorEnabled,
+  onGoSettings,
+}: MediaChannelPageProps) {
   const { toast } = useToast();
   const meta = CHANNEL_META[mediaType];
   const todayWeekday = useMemo(() => getTodayWeekdayId(), []);
@@ -283,11 +292,17 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
   const [calLoading, setCalLoading] = useState(false);
   const [selectedWeekday, setSelectedWeekday] = useState<number>(todayWeekday);
 
-  // Detail modal, task drawer & subscriptions cache
+  // Detail modal & subscriptions / download badge cache
   const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
   const [selectedSeason, setSelectedSeason] = useState<number | undefined>(undefined);
-  const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
   const [subsList, setSubsList] = useState<SubscriptionItem[]>([]);
+  const [dlSummary, setDlSummary] = useState<{ open: number; warning: number } | null>(null);
+
+  useEffect(() => {
+    if (!inventoryMonitorEnabled && subTab === 'inventory') {
+      setSubTab('discover');
+    }
+  }, [inventoryMonitorEnabled, subTab]);
 
   const handleQuickSearchFromSub = useCallback((sub: SubscriptionItem) => {
     const item: MediaItem = {
@@ -323,6 +338,16 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
       setSummary(res.summary);
       setSubsList(sres.items);
     } catch {}
+    try {
+      const dres = await cinemaApi.mediaDownloads(mediaType);
+      const items = dres.items || [];
+      setDlSummary({
+        open: items.filter(it => it.status !== 'organized').length,
+        warning: dres.counts?.warning ?? 0,
+      });
+    } catch {
+      setDlSummary(null);
+    }
   }, [mediaType]);
 
   const isItemSubscribed = (it: MediaItem) => subsList.some(sub => subscriptionMatchesItem(sub, it));
@@ -611,15 +636,32 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
     [totalPages],
   );
 
-  // Streamlined 2 tabs across Movie, TV, Anime: 分类发现 | 我的订阅 (downloads auto-organize in background)
+  // Sub-tabs: 分类发现 | 我的订阅 | 我的库存 (optional) | 正在下载
   const subTabOptions = useMemo(() => {
     const subCnt = (summary?.sub_active ?? 0) + (summary?.sub_completed ?? 0);
     const stalledCnt = summary?.sub_stalled ?? 0;
-    return [
-      { id: 'discover' as SubTab, label: '分类发现', badge: '' },
-      { id: 'subs' as SubTab, label: '我的订阅', badge: summary && subCnt > 0 ? String(subCnt) : '', warn: stalledCnt > 0 },
+    const opts: Array<{ id: SubTab; label: string; badge: string; warn?: boolean }> = [
+      { id: 'discover', label: '分类发现', badge: '' },
+      { id: 'subs', label: '我的订阅', badge: summary && subCnt > 0 ? String(subCnt) : '', warn: stalledCnt > 0 },
     ];
-  }, [summary]);
+    if (inventoryMonitorEnabled) {
+      opts.push({
+        id: 'inventory',
+        label: '我的库存',
+        badge:
+          summary && typeof summary.inventory_total === 'number' && summary.inventory_total > 0
+            ? String(summary.inventory_total)
+            : '',
+      });
+    }
+    opts.push({
+      id: 'downloads',
+      label: '正在下载',
+      badge: dlSummary && dlSummary.open > 0 ? String(dlSummary.open) : '',
+      warn: Boolean(dlSummary && dlSummary.warning > 0),
+    });
+    return opts;
+  }, [summary, inventoryMonitorEnabled, dlSummary]);
 
   const isSeasonalView = mediaType === 'anime' && chart === 'seasonal' && !committedQuery;
 
@@ -643,15 +685,26 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
           <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
             <KpiCard label="SUBSCRIPTIONS // 电影订阅" value={summary ? summary.sub_active : '—'} sub="持续监控出源的新片数" tone="default" />
           </div>
-          <div className="cursor-pointer ef-pressable" onClick={() => setTaskDrawerOpen(true)}>
-            <KpiCard label="ORGANIZED // 累计入库" value={summary ? summary.organized : '—'} sub="已按电影模板迁移入库" tone="default" />
-          </div>
-          <div className="cursor-pointer ef-pressable" onClick={() => setTaskDrawerOpen(true)}>
+          {inventoryMonitorEnabled ? (
+            <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('inventory')}>
+              <KpiCard
+                label="INVENTORY // 我的库存"
+                value={summary ? (summary.inventory_total ?? '—') : '—'}
+                sub={summary ? (summary.inventory_bound ? '媒体库已收录条目' : '尚未绑定媒体库，点此查看') : '正在同步库存状态'}
+                tone="default"
+              />
+            </div>
+          ) : (
+            <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('downloads')}>
+              <KpiCard label="ORGANIZED // 累计入库" value={summary ? summary.organized : '—'} sub="已按电影模板迁移入库" tone="default" />
+            </div>
+          )}
+          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('downloads')}>
             <KpiCard
-              label="DOWNLOADING // 后台任务"
-              value={summary ? activeTaskCnt : '—'}
+              label="DOWNLOADING // 正在下载"
+              value={dlSummary ? dlSummary.open : summary ? activeTaskCnt : '—'}
               sub="点击查看下载与异常重试"
-              tone={failedOrManualCnt > 0 ? 'danger' : 'default'}
+              tone={failedOrManualCnt > 0 || (dlSummary?.warning ?? 0) > 0 ? 'danger' : 'default'}
             />
           </div>
           <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub="已启用且覆盖电影分类" tone="default" />
@@ -672,7 +725,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
               tone={(summary?.sub_stalled ?? 0) > 0 ? 'danger' : 'default'}
             />
           </div>
-          <div className="cursor-pointer ef-pressable" onClick={() => setTaskDrawerOpen(true)}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('downloads')}>
             <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} tone="default" />
           </div>
         </div>
@@ -709,7 +762,7 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
               tone={(summary?.sub_stalled ?? 0) > 0 ? 'danger' : 'default'}
             />
           </div>
-          <div className="cursor-pointer ef-pressable" onClick={() => setTaskDrawerOpen(true)}>
+          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('downloads')}>
             <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} tone="default" />
           </div>
         </div>
@@ -746,20 +799,6 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
               </button>
             );
           })}
-          {activeTaskCnt > 0 && (
-            <button
-              type="button"
-              onClick={() => setTaskDrawerOpen(true)}
-              className={`ef-pressable h-[32px] px-3 text-[12px] font-bold border cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                failedOrManualCnt > 0
-                  ? 'bg-[var(--warn-bg)] border-[var(--warn)] text-[var(--warn)]'
-                  : 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)]'
-              }`}
-            >
-              <span>{failedOrManualCnt > 0 ? '整理异常' : '后台任务'}</span>
-              <span className="ef-mono text-[10px] font-extrabold">{activeTaskCnt}</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -1202,6 +1241,31 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
         </div>
       )}
 
+      {/* SubView 3: Media Library Inventory (optional via settings toggle) */}
+      {subTab === 'inventory' && inventoryMonitorEnabled && (
+        <div className="cm-anim-view">
+          <InventoryPanel
+            mediaType={mediaType}
+            cardDensity={cardDensity}
+            pageSize={pageSize}
+            onGoSettings={onGoSettings}
+          />
+        </div>
+      )}
+
+      {/* SubView 4: Live Downloads & Organizer Monitor */}
+      {subTab === 'downloads' && (
+        <div className="cm-anim-view">
+          <DownloadsPanel
+            mediaType={mediaType}
+            refreshSignal={refreshTick}
+            onChanged={() => {
+              void loadSummary();
+            }}
+          />
+        </div>
+      )}
+
       <MediaDetailModal
         open={Boolean(selectedItem)}
         item={selectedItem}
@@ -1217,13 +1281,6 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
         onSubscribed={() => {
           bumpRefresh();
         }}
-      />
-
-      <TaskDrawerModal
-        open={taskDrawerOpen}
-        mediaType={mediaType}
-        onClose={() => setTaskDrawerOpen(false)}
-        onChanged={bumpRefresh}
       />
     </section>
   );

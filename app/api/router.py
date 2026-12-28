@@ -151,6 +151,20 @@ def make_handler(ctx: AppContext):
                         self._send_bytes(200, img_bytes, ctype, {"Cache-Control": "public, max-age=604800"})
                         return
 
+                    if method == "GET" and path.startswith("/api/media-server/image/"):
+                        item_id = path[len("/api/media-server/image/") :]
+                        try:
+                            img_bytes, ctype = ctx.media_server.fetch_item_image(item_id)
+                            self._send_bytes(
+                                200,
+                                img_bytes,
+                                ctype,
+                                {"Cache-Control": "private, max-age=3600"},
+                            )
+                        except Exception as e:
+                            self._send_json(404, {"error": str(e) or "媒体库海报不存在"})
+                        return
+
                     if path.startswith("/api/indexers"):
                         st, obj = handle_indexers(method, path, body, ctx.store, ctx.indexers)
                         self._send_json(st, obj)
@@ -161,8 +175,17 @@ def make_handler(ctx: AppContext):
                         self._send_json(st, obj)
                         return
 
-                    if path.startswith("/api/media/") or path.startswith("/api/tasks"):
-                        st, obj = handle_media(method, path, query, body, ctx.store, ctx.discover, ctx.tasks)
+                    if path.startswith("/api/media/") or path.startswith("/api/tasks") or path.startswith("/api/downloads"):
+                        st, obj = handle_media(
+                            method,
+                            path,
+                            query,
+                            body,
+                            ctx.store,
+                            ctx.discover,
+                            ctx.tasks,
+                            ctx.media_server,
+                        )
                         self._send_json(st, obj)
                         return
 

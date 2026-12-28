@@ -1,12 +1,15 @@
 import type {
   AnimeCalendarGroup,
   AuthMeResponse,
+  ChannelDownloadsResponse,
   DiscoverResponse,
   DownloadTask,
   IndexerItem,
   IndexerPayload,
+  InventoryResponse,
   MediaItem,
   MediaKpiSummary,
+  MediaServerLibrary,
   MediaType,
   OrganizeLog,
   SettingsData,
@@ -108,8 +111,22 @@ export const cinemaApi = {
   testQb: () => request<{ ok: boolean; message: string }>('/api/settings/test-qb', { method: 'POST' }),
   testTmdb: () => request<{ ok: boolean; message: string }>('/api/settings/test-tmdb', { method: 'POST' }),
   testBgm: () => request<{ ok: boolean; message: string }>('/api/settings/test-bgm', { method: 'POST' }),
-  testMediaServer: () =>
-    request<{ ok: boolean; message: string }>('/api/settings/test-media-server', { method: 'POST' }),
+  testMediaServer: (draft?: Record<string, unknown>) =>
+    request<{ ok: boolean; message: string }>('/api/settings/test-media-server', {
+      method: 'POST',
+      body: JSON.stringify(draft || {}),
+    }),
+  listMediaServerLibraries: (draft?: Record<string, unknown>) =>
+    draft
+      ? request<{ ok: boolean; libraries: MediaServerLibrary[]; message?: string }>(
+          '/api/settings/media-server/libraries',
+          { method: 'POST', body: JSON.stringify(draft) },
+        )
+      : request<{ ok: boolean; libraries: MediaServerLibrary[]; message?: string }>(
+          '/api/settings/media-server/libraries',
+        ),
+  refreshMediaServer: () =>
+    request<{ ok: boolean; message: string }>('/api/settings/media-server/refresh', { method: 'POST' }),
   testNtfy: (payload?: Record<string, unknown>) =>
     request<{ ok: boolean; message: string }>('/api/settings/test-ntfy', {
       method: 'POST',
@@ -170,6 +187,16 @@ export const cinemaApi = {
   // Media Channels
   mediaSummary: (mediaType: MediaType) =>
     request<{ summary: MediaKpiSummary }>(`/api/media/${mediaType}/summary`),
+  mediaInventory: (mediaType: MediaType, params: Record<string, string>, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== '') qs.set(k, v);
+    }
+    const q = qs.toString();
+    return request<InventoryResponse>(`/api/media/${mediaType}/inventory${q ? `?${q}` : ''}`, { signal });
+  },
+  mediaDownloads: (mediaType: MediaType, signal?: AbortSignal) =>
+    request<ChannelDownloadsResponse>(`/api/media/${mediaType}/downloads`, { signal }),
   discoverMedia: (mediaType: MediaType, params: Record<string, string>, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
@@ -209,8 +236,18 @@ export const cinemaApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  deleteTask: (taskId: number) =>
-    request<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
+  deleteTask: (taskId: number, opts?: { deleteTorrent?: boolean; deleteFiles?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (opts?.deleteTorrent) qs.set('delete_torrent', '1');
+    if (opts?.deleteFiles) qs.set('delete_files', '1');
+    const q = qs.toString();
+    return request<{ ok: boolean }>(`/api/tasks/${taskId}${q ? `?${q}` : ''}`, { method: 'DELETE' });
+  },
+  deleteDownloaderTorrent: (payload: { hash: string; delete_files?: boolean; task_id?: number }) =>
+    request<{ ok: boolean; hash?: string; task_deleted?: boolean }>('/api/downloads/delete-torrent', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   // Subscriptions
   listSubscriptions: (params: { media_type?: string; status?: string; anime_kind?: string; include_library?: boolean } = {}) => {

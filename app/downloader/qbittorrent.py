@@ -183,6 +183,15 @@ class QBittorrentClient(BaseDownloader):
                 return "Ok."
         raise DownloaderError(f"添加种子失败: {txt[:300]}")
 
+    def add_tags(self, hashes: str, tags: str) -> None:
+        body = urllib.parse.urlencode({"hashes": hashes, "tags": tags}).encode("utf-8")
+        self._call(
+            "/api/v2/torrents/addTags",
+            method="POST",
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+
     def list_torrents(
         self,
         *,

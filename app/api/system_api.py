@@ -14,6 +14,23 @@ from app.services.discover_service import DiscoverService
 from app.services.task_service import TaskService
 
 
+def _build_media_server_override(store: DataStore, body: dict[str, Any]) -> dict[str, Any]:
+    """Build unsaved draft override from request body; blank key falls back to saved key unless cleared."""
+    override: dict[str, Any] = {}
+    for k in ("media_server_type", "media_server_url", "media_server_api_key"):
+        if k in body and body[k] is not None:
+            override[k] = str(body[k] or "").strip()
+    clear_key = bool(body.get("clear_media_server_api_key"))
+    if "media_server_api_key" not in override and clear_key:
+        override["media_server_api_key"] = ""
+    if not override.get("media_server_api_key") and not clear_key:
+        st = store.get_settings()
+        saved_key = str(st.get("media_server_api_key") or "").strip()
+        if saved_key:
+            override["media_server_api_key"] = saved_key
+    return override
+
+
 def handle_system(
     method: str,
     path: str,
@@ -84,8 +101,26 @@ def handle_system(
 
     if method == "POST" and path == "/api/settings/test-media-server":
         ms = media_server or MediaServerClient(store)
+        override = _build_media_server_override(store, body) if isinstance(body, dict) and body else {}
         try:
-            return 200, ms.test_connection()
+            return 200, ms.test_connection(override=override or None)
+        except Exception as e:
+            return 200, {"ok": False, "message": str(e)}
+
+    if path == "/api/settings/media-server/libraries" and method in ("GET", "POST"):
+        ms = media_server or MediaServerClient(store)
+        override = _build_media_server_override(store, body) if method == "POST" and isinstance(body, dict) else {}
+        try:
+            libs = ms.list_libraries(override=override or None)
+            return 200, {"ok": True, "libraries": libs}
+        except Exception as e:
+            return 200, {"ok": False, "libraries": [], "message": str(e)}
+
+    if method == "POST" and path == "/api/settings/media-server/refresh":
+        ms = media_server or MediaServerClient(store)
+        try:
+            ms.trigger_library_refresh()
+            return 200, {"ok": True, "message": "已触发媒体库扫描刷新"}
         except Exception as e:
             return 200, {"ok": False, "message": str(e)}
 
@@ -115,6 +150,14 @@ def handle_system(
             "tmdb_configured": bool(str(st.get("tmdb_api_key") or "").strip()),
             "proxy_enabled": bool(st.get("proxy_enabled") and str(st.get("proxy_url") or "").strip()),
             "ntfy_enabled": ntfy_ready,
+            "media_server_configured": bool(
+                str(st.get("media_server_url") or "").strip() and str(st.get("media_server_api_key") or "").strip()
+            ),
+            "inventory_monitor_enabled": bool(st.get("inventory_monitor_enabled", True)),
+            "qb_auto_delete_completed": bool(st.get("qb_auto_delete_completed", True)),
+            "emby_lib_movie": str(st.get("emby_lib_movie") or ""),
+            "emby_lib_tv": str(st.get("emby_lib_tv") or ""),
+            "emby_lib_anime": str(st.get("emby_lib_anime") or ""),
             "browse_layout": str(st.get("browse_layout") or "pagination"),
             "card_density": str(st.get("card_density") or "standard"),
             "page_size": int(st.get("page_size") or 30),

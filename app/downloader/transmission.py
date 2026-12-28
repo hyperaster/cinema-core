@@ -87,7 +87,7 @@ class TransmissionClient(BaseDownloader):
             raise DownloaderError("缺少有效种子或磁力链接")
         if save_path:
             args["download-dir"] = save_path
-        labels = [x for x in (category, tags) if x]
+        labels = [x.strip() for x in [category, *tags.split(",")] if x.strip()]
         if labels:
             args["labels"] = labels
         res = self._rpc("torrent-add", args)
@@ -103,7 +103,20 @@ class TransmissionClient(BaseDownloader):
         save_path: str = "",
     ) -> list[dict[str, Any]]:
         args: dict[str, Any] = {
-            "fields": ["id", "hashString", "name", "percentDone", "totalSize", "downloadDir", "status", "labels", "isFinished"],
+            "fields": [
+                "id",
+                "hashString",
+                "name",
+                "percentDone",
+                "totalSize",
+                "downloadDir",
+                "status",
+                "labels",
+                "isFinished",
+                "rateDownload",
+                "rateUpload",
+                "eta",
+            ],
         }
         if hashes:
             args["ids"] = [h.strip().lower() for h in hashes.split("|") if h.strip()]
@@ -125,12 +138,18 @@ class TransmissionClient(BaseDownloader):
             done = pct >= 0.9999 or bool(t.get("isFinished")) or st_code in (5, 6)
             out.append({
                 "hash": str(t.get("hashString") or "").lower(),
+                "name": name,
                 "progress": pct,
                 "size": int(t.get("totalSize") or 0),
                 "save_path": ddir,
                 "content_path": os.path.join(ddir, name) if (ddir and name) else ddir,
                 "state": "uploading" if done else "downloading",
                 "done": done,
+                "labels": labels,
+                "tags": ",".join(labels),
+                "dlspeed": int(t.get("rateDownload") or 0),
+                "upspeed": int(t.get("rateUpload") or 0),
+                "eta": int(t.get("eta") or 0),
             })
         return out
 

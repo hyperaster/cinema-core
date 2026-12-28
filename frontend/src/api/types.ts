@@ -180,6 +180,97 @@ export interface AnimeCalendarGroup {
   items: MediaItem[];
 }
 
+export interface MediaServerLibrary {
+  id: string;
+  name: string;
+  collection_type: string;
+  locations: string[];
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  original_title: string;
+  item_type: string;
+  year: string;
+  rating: number;
+  tmdb_id: string;
+  bgm_id: string;
+  imdb_id: string;
+  path: string;
+  overview: string;
+  date_created: string;
+  episode_count: number;
+  has_poster: boolean;
+  poster_url: string;
+}
+
+export interface InventoryResponse {
+  enabled: boolean;
+  configured: boolean;
+  library_id?: string;
+  library_name?: string;
+  items: InventoryItem[];
+  total: number;
+  total_all?: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  message?: string;
+  error?: string;
+}
+
+export interface ChannelDownloadItem {
+  task_id: number;
+  title: string;
+  torrent_name: string;
+  torrent_hash: string;
+  torrent_tag?: string;
+  status: string;
+  target_path: string;
+  error_msg: string;
+  season: number;
+  episode: number;
+  created_at: number;
+  updated_at: number;
+  media_type?: MediaType;
+  in_downloader: boolean;
+  orphan_in_downloader: boolean;
+  missing_in_downloader: boolean;
+  dl_state: string;
+  dl_state_label: string;
+  dl_hint: string;
+  dl_warning: boolean;
+  dlspeed: number;
+  upspeed: number;
+  num_seeds: number;
+  num_leechs: number;
+  eta: number;
+  tags: string;
+  category: string;
+  progress: number;
+  size_bytes: number;
+  save_path: string;
+  content_path: string;
+}
+
+export interface ChannelDownloadsResponse {
+  media_type?: MediaType;
+  channel_tag: string;
+  auto_delete_completed: boolean;
+  downloader_configured: boolean;
+  downloader_ok: boolean;
+  downloader_error: string;
+  counts: {
+    live_active: number;
+    warning: number;
+    organized: number;
+    orphan: number;
+    total: number;
+  };
+  items: ChannelDownloadItem[];
+}
+
 export interface MediaKpiSummary {
   downloading: number;
   pending_organize: number;
@@ -191,6 +282,10 @@ export interface MediaKpiSummary {
   sub_stalled: number;
   seasonal_total?: number;
   anime_kinds: { tv: number; movie: number; ova: number };
+  inventory_enabled?: boolean;
+  inventory_bound?: boolean;
+  inventory_total?: number | null;
+  channel_tag?: string;
 }
 
 export interface DownloadTask {
@@ -260,6 +355,7 @@ export interface SettingsData {
   qb_save_root: string;
   qb_remote_root: string;
   qb_poll_interval_sec: number;
+  qb_auto_delete_completed: boolean;
   organize_overwrite: boolean;
   organize_keep_subtitles: boolean;
   organize_min_video_mb: number;
@@ -280,6 +376,10 @@ export interface SettingsData {
   media_server_url: string;
   media_server_api_key: string;
   media_server_api_key_set?: boolean;
+  inventory_monitor_enabled: boolean;
+  emby_lib_movie: string;
+  emby_lib_tv: string;
+  emby_lib_anime: string;
   ntfy_enabled: boolean;
   ntfy_host: string;
   ntfy_base: string;
@@ -299,6 +399,12 @@ export interface SystemStatus {
   tmdb_configured: boolean;
   proxy_enabled: boolean;
   ntfy_enabled: boolean;
+  media_server_configured?: boolean;
+  inventory_monitor_enabled?: boolean;
+  qb_auto_delete_completed?: boolean;
+  emby_lib_movie?: string;
+  emby_lib_tv?: string;
+  emby_lib_anime?: string;
   browse_layout?: BrowseLayout;
   card_density?: CardDensity;
   page_size?: PosterPageSize;

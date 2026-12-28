@@ -35,6 +35,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "qb_save_root": DOWNLOADS_DIR,
     "qb_remote_root": DOWNLOADS_DIR,
     "qb_poll_interval_sec": 30,
+    "qb_auto_delete_completed": True,
     # Unified Organizer (download to dedicated dir -> verify -> rename & move to library)
     "organize_overwrite": False,
     "organize_keep_subtitles": True,
@@ -58,6 +59,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "media_server_type": "emby",  # emby | jellyfin
     "media_server_url": "",
     "media_server_api_key": "",
+    "inventory_monitor_enabled": True,
+    "emby_lib_movie": "",
+    "emby_lib_tv": "",
+    "emby_lib_anime": "",
     # Notification (NTFY: ntfy_host primary -> ntfy_base fallback)
     "ntfy_enabled": False,
     "ntfy_host": "",
