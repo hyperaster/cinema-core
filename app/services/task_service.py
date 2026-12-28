@@ -226,13 +226,21 @@ class TaskService:
             except Exception:
                 torrent_bytes = None
 
-        added_ref = qb.add_torrent(
-            urls="" if torrent_bytes else source_link,
-            torrent_bytes=torrent_bytes,
-            save_path=remote_save_path,
-            category=str(st.get("qb_category") or "cinema-hub"),
-            tags=tag,
-        )
+        try:
+            added_ref = qb.add_torrent(
+                urls="" if torrent_bytes else source_link,
+                torrent_bytes=torrent_bytes,
+                save_path=remote_save_path,
+                category=str(st.get("qb_category") or "cinema-hub"),
+                tags=tag,
+            )
+        except DownloaderError as e:
+            # qBittorrent returns HTTP 409 when the hash already exists (e.g. an earlier
+            # attempt added it but the task row was never saved). Adopt it by its known hash.
+            if "HTTP 409" in str(e) and info_hash:
+                added_ref = info_hash
+            else:
+                raise
         if not info_hash and added_ref and added_ref.lower() not in ("ok.", "ok"):
             info_hash = added_ref.strip().lower()
 

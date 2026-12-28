@@ -161,9 +161,27 @@ class QBittorrentClient(BaseDownloader):
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
         txt = raw.decode("utf-8", errors="replace").strip()
-        if txt and txt.lower() not in ("ok.", "ok"):
-            raise DownloaderError(f"添加种子失败: {txt}")
-        return txt or "Ok."
+        # qBittorrent <= 5.2 returns plain "Ok."; v5.3+ returns JSON with add result counters.
+        if not txt or txt.lower() in ("ok.", "ok"):
+            return txt or "Ok."
+        try:
+            info = json.loads(txt)
+        except (TypeError, ValueError):
+            raise DownloaderError(f"添加种子失败: {txt[:300]}")
+        if isinstance(info, dict):
+            ids = info.get("added_torrent_ids")
+            if isinstance(ids, list):
+                for item in ids:
+                    if isinstance(item, str) and item.strip():
+                        return item.strip().lower()
+            success = info.get("success_count")
+            pending = info.get("pending_count")
+            failed = info.get("failure_count")
+            if isinstance(success, int) and success > 0:
+                return "Ok."
+            if isinstance(pending, int) and pending > 0 and not (isinstance(failed, int) and failed > 0):
+                return "Ok."
+        raise DownloaderError(f"添加种子失败: {txt[:300]}")
 
     def list_torrents(
         self,
