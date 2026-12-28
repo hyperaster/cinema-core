@@ -670,7 +670,7 @@ class DataStore:
             "torrent_tag": str(row["torrent_tag"]),
             "torrent_name": str(row["torrent_name"]),
             "media_type": str(row["media_type"]),
-            "anime_kind": str(row["anime_kind"]),
+            "anime_kind": anime_kind,
             "tmdb_id": str(row["tmdb_id"]),
             "bgm_id": str(row["bgm_id"]),
             "subscription_id": int(row["subscription_id"]),
@@ -956,7 +956,12 @@ class DataStore:
         ref_ts = last_ep_at if last_ep_at > 0 else created_at
         unfinished = (total_ep == 0) or (cur_ep < total_ep)
         media_type = str(row["media_type"])
-        anime_kind = str(row["anime_kind"])
+        anime_kind = str(row["anime_kind"] or "").strip().lower()
+        if media_type == "anime":
+            if anime_kind not in ("tv", "movie", "ova"):
+                anime_kind = "tv"
+        else:
+            anime_kind = ""
         is_film_sub = media_type == "movie" or anime_kind == "movie"
         is_stalled = bool(
             not is_film_sub and enabled and status == "ongoing" and unfinished and ref_ts > 0 and ref_ts < cutoff
@@ -966,7 +971,7 @@ class DataStore:
         return {
             "id": int(row["id"]),
             "media_type": str(row["media_type"]),
-            "anime_kind": str(row["anime_kind"]),
+            "anime_kind": anime_kind,
             "tmdb_id": str(row["tmdb_id"]),
             "bgm_id": str(row["bgm_id"]),
             "title": str(row["title"]),
@@ -1037,9 +1042,10 @@ class DataStore:
                 for row in con.execute(
                     "SELECT anime_kind, COUNT(1) AS c FROM subscriptions WHERE media_type='anime' GROUP BY anime_kind"
                 ).fetchall():
-                    k = str(row["anime_kind"] or "tv")
-                    if k in anime_kinds:
-                        anime_kinds[k] = int(row["c"])
+                    k = str(row["anime_kind"] or "").strip().lower()
+                    if k not in anime_kinds:
+                        k = "tv"
+                    anime_kinds[k] += int(row["c"])
             return {
                 "downloading": int(t_active),
                 "pending_organize": int(t_pending),

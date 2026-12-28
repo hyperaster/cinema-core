@@ -90,12 +90,20 @@ export function SubscriptionsPanel({
         if (statusFilter === 'completed' && it.status !== 'completed') return false;
         if (statusFilter === 'stalled' && !isSubStalledOrPaused(it)) return false;
         if (qLower) {
-          const hay = `${it.title || ''} ${it.original_title || ''} ${it.subgroup || ''}`.toLowerCase();
-          if (!hay.includes(qLower)) return false;
+          const compact = (v: string) => v.toLowerCase().replace(/[\s·‧・•:：!！?？,，。.、\-_—~～'"“”‘’「」『』【】\[\]()（）]+/g, '');
+          const hay = `${it.title || ''} ${it.original_title || ''} ${it.subgroup || ''}`;
+          if (!hay.toLowerCase().includes(qLower)) {
+            const qCompact = compact(searchQuery);
+            const hayCompact = compact(hay);
+            const namesCompact = [it.title || '', it.original_title || ''].map(compact).filter(n => n.length >= 2);
+            const directHit = qCompact && hayCompact.includes(qCompact);
+            const titleContainedInQuery = namesCompact.some(n => qCompact.includes(n));
+            if (!directHit && !titleContainedInQuery) return false;
+          }
         }
         return true;
       }),
-    [allItems, statusFilter, qLower],
+    [allItems, statusFilter, qLower, searchQuery],
   );
 
   const stalledCount = useMemo(() => allItems.filter(isSubStalledOrPaused).length, [allItems]);
@@ -304,13 +312,16 @@ export function SubscriptionsPanel({
   // - TV: single unified list
   const sections = useMemo(() => {
     if (mediaType === 'anime') {
+      const knownKinds = new Set(['tv', 'movie', 'ova']);
       const tvItems = filtered.filter(i => !i.anime_kind || i.anime_kind === 'tv');
       const movieItems = filtered.filter(i => i.anime_kind === 'movie');
       const ovaItems = filtered.filter(i => i.anime_kind === 'ova');
+      const otherItems = filtered.filter(i => Boolean(i.anime_kind) && !knownKinds.has(i.anime_kind));
       return [
         { key: 'tv', label: 'TV 番剧', items: tvItems },
         { key: 'movie', label: '剧场版', items: movieItems },
         { key: 'ova', label: 'OVA', items: ovaItems },
+        { key: 'other', label: '其他', items: otherItems },
       ].filter(sec => sec.items.length > 0);
     }
     if (mediaType === 'movie') {

@@ -88,6 +88,92 @@ function cacheSet(key: string, data: DiscoverResponse): void {
   DISCOVER_CACHE.set(key, { ts: Date.now(), data });
 }
 
+const _SEASON_DIGITS: Record<string, number> = {
+  一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
+};
+
+function parseCjkNumber(raw: string): number | null {
+  const t = raw.trim();
+  if (/^\d+$/.test(t)) return Number(t);
+  if (!t) return null;
+  if (t.includes('十')) {
+    const [a, b] = t.split('十');
+    const tens = a ? (_SEASON_DIGITS[a] ?? 0) : 1;
+    const ones = b ? (_SEASON_DIGITS[b] ?? 0) : 0;
+    const out = tens * 10 + ones;
+    return out > 0 ? out : null;
+  }
+  return _SEASON_DIGITS[t] ?? null;
+}
+
+function extractSeasonHint(raw: string): number | null {
+  const text = (raw || '').trim();
+  if (!text) return null;
+  const cjk = text.match(/第\s*(\d+|[一二两三四五六七八九十]+)\s*[季期]/);
+  if (cjk) {
+    const n = parseCjkNumber(cjk[1]);
+    if (n) return n;
+  }
+  const en = text.match(/\bseason\s*(\d{1,2})\b/i);
+  if (en) return Number(en[1]) || null;
+  const short = text.match(/(?<![A-Za-z0-9])S(\d{1,2})(?![0-9])/i);
+  if (short) return Number(short[1]) || null;
+  return null;
+}
+
+function normalizeTitleText(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/[\s·‧・•:：!！?？,，。.、\-_—~～'"“”‘’「」『』【】\[\]()（）]+/g, '');
+}
+
+function stripSeasonSuffix(raw: string): string {
+  return raw
+    .replace(/第(?:\d+|[一二两三四五六七八九十]+)[季期]/g, '')
+    .replace(/season\d{1,2}/g, '')
+    .replace(/(?<![a-z0-9])s\d{1,2}(?![0-9])/g, '');
+}
+
+function titlesOverlap(a: string, b: string): boolean {
+  const na = normalizeTitleText(a);
+  const nb = normalizeTitleText(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ba = stripSeasonSuffix(na);
+  const bb = stripSeasonSuffix(nb);
+  return Boolean(ba && bb && ba === bb);
+}
+
+function itemSeasonNumber(item: MediaItem): number {
+  if (item.seasons && item.seasons.length === 1) {
+    return Number(item.seasons[0].season_number) || 1;
+  }
+  return extractSeasonHint(item.title) ?? extractSeasonHint(item.original_title) ?? 1;
+}
+
+function subscriptionMatchesItem(sub: SubscriptionItem, item: MediaItem): boolean {
+  if (sub.media_type && item.media_type && sub.media_type !== item.media_type) return false;
+  if (item.media_type === 'anime' && item.anime_kind && sub.anime_kind && item.anime_kind !== sub.anime_kind) {
+    return false;
+  }
+  const itemBgm = String(item.bgm_id || '').trim();
+  const subBgm = String(sub.bgm_id || '').trim();
+  const itemTmdb = String(item.tmdb_id || '').trim();
+  const subTmdb = String(sub.tmdb_id || '').trim();
+  // Never fall back to fuzzy title matching when both sides carry conflicting strong IDs.
+  if (itemBgm && subBgm) return itemBgm === subBgm;
+  if (itemTmdb && subTmdb && itemTmdb !== subTmdb) return false;
+
+  const skipSeason = item.media_type !== 'anime' || item.anime_kind === 'movie' || sub.anime_kind === 'movie';
+  if (!skipSeason && itemSeasonNumber(item) !== (Number(sub.season) || 1)) return false;
+
+  if (itemTmdb && subTmdb && itemTmdb === subTmdb) return true;
+  return (
+    titlesOverlap(item.title, sub.title) ||
+    (Boolean(item.original_title) && Boolean(sub.original_title) && titlesOverlap(item.original_title, sub.original_title))
+  );
+}
+
 function getTodayWeekdayId(): number {
   const d = new Date().getDay();
   return d === 0 ? 7 : d;
@@ -198,7 +284,6 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
   const [selectedSeason, setSelectedSeason] = useState<number | undefined>(undefined);
   const [taskDrawerOpen, setTaskDrawerOpen] = useState(false);
   const [subsList, setSubsList] = useState<SubscriptionItem[]>([]);
-  const [subbedKeys, setSubbedKeys] = useState<Set<string>>(new Set());
 
   const handleQuickSearchFromSub = useCallback((sub: SubscriptionItem) => {
     const item: MediaItem = {
@@ -231,21 +316,10 @@ export function MediaChannelPage({ mediaType, browseLayout, cardDensity, pageSiz
       ]);
       setSummary(res.summary);
       setSubsList(sres.items);
-      const keys = new Set<string>();
-      for (const s of sres.items) {
-        if (s.tmdb_id) keys.add(`tmdb:${s.tmdb_id}`);
-        if (s.bgm_id) keys.add(`bgm:${s.bgm_id}`);
-        if (s.title) keys.add(`title:${s.title.toLowerCase()}`);
-      }
-      setSubbedKeys(keys);
     } catch {}
   }, [mediaType]);
 
-  const isItemSubscribed = (it: MediaItem) => {
-    if (it.tmdb_id && subbedKeys.has(`tmdb:${it.tmdb_id}`)) return true;
-    if (it.bgm_id && subbedKeys.has(`bgm:${it.bgm_id}`)) return true;
-    return Boolean(it.title && subbedKeys.has(`title:${it.title.toLowerCase()}`));
-  };
+  const isItemSubscribed = (it: MediaItem) => subsList.some(sub => subscriptionMatchesItem(sub, it));
 
   const discoverParams = useMemo(() => {
     const params: Record<string, string> = {
