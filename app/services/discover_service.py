@@ -25,7 +25,11 @@ RANKING_PERIODS = [
 
 
 def _norm_title(s: str) -> str:
-    return re.sub(r"[\s\-_·:：!！?？.,，。'\"「」『』【】\[\]()（）]+", "", (s or "").lower())
+    return re.sub(
+        r"[\s\-_·‧・•—~～:：!！?？.,，。'\"“”‘’「」『』【】\[\]()（）]+",
+        "",
+        (s or "").lower(),
+    )
 
 
 def _parse_date(date_str: str) -> datetime.date | None:

@@ -8,7 +8,7 @@ from typing import Any
 from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient, MediaServerError
 from app.services.discover_service import DiscoverService
-from app.services.task_service import CHANNEL_TAG_MAP, TaskService
+from app.services.task_service import TaskService, resolve_channel_tags
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -59,7 +59,7 @@ def handle_media(
                     except Exception:
                         inv_total = None
         summary["inventory_total"] = inv_total
-        summary["channel_tag"] = CHANNEL_TAG_MAP.get(mt, f"cmhub-ch-{mt}")
+        summary["channel_tag"] = resolve_channel_tags(st).get(mt, f"cmhub-ch-{mt}")
         return 200, {"summary": summary}
 
     if len(parts) == 4 and parts[:2] == ["api", "media"] and parts[3] == "inventory" and method == "GET":

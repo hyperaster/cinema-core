@@ -281,7 +281,7 @@ class SubscriptionService:
                     resolved_totals += 1
                     s["total_episodes"] = bgm_total
                 bgm_poster = str(bgm_info.get("poster_url") or "")
-                if bgm_poster and "image.tmdb.org" in str(s.get("poster_url") or ""):
+                if bgm_poster and bgm_poster != str(s.get("poster_url") or "").strip():
                     patch["poster_url"] = bgm_poster
                     s["poster_url"] = bgm_poster
 

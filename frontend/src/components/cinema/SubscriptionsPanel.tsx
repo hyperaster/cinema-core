@@ -128,11 +128,11 @@ export function SubscriptionsPanel({
 
   useEffect(() => {
     if (initialSubs.length === 0) return;
-    if (!hasLibLoadedRef.current || allItems.length === 0) {
+    if (!hasLibLoadedRef.current) {
       setAllItems(initialSubs);
       setLoading(false);
     }
-  }, [initialSubs, allItems.length]);
+  }, [initialSubs]);
 
   useEffect(() => {
     void load();

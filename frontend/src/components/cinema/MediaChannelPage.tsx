@@ -330,14 +330,16 @@ export function MediaChannelPage({
   const calendarAbortRef = useRef<AbortController | null>(null);
 
   const loadSummary = useCallback(async () => {
-    try {
-      const [res, sres] = await Promise.all([
-        cinemaApi.mediaSummary(mediaType),
-        cinemaApi.listSubscriptions({ media_type: mediaType }),
-      ]);
-      setSummary(res.summary);
-      setSubsList(sres.items);
-    } catch {}
+    const [summaryRes, subsRes] = await Promise.allSettled([
+      cinemaApi.mediaSummary(mediaType),
+      cinemaApi.listSubscriptions({ media_type: mediaType }),
+    ]);
+    if (summaryRes.status === 'fulfilled') {
+      setSummary(summaryRes.value.summary);
+    }
+    if (subsRes.status === 'fulfilled') {
+      setSubsList(subsRes.value.items);
+    }
     try {
       const dres = await cinemaApi.mediaDownloads(mediaType);
       const items = dres.items || [];

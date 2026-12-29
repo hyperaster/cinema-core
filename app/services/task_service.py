@@ -207,6 +207,9 @@ def _resolve_channel_tags(st: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+resolve_channel_tags = _resolve_channel_tags
+
+
 def _int_or(value: Any, default: int = 0) -> int:
     try:
         if value is None or value == "":
