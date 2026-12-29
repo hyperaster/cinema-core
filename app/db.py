@@ -327,6 +327,9 @@ class DataStore:
             return True
         if key in ("emby_lib_movie", "emby_lib_tv", "emby_lib_anime"):
             return str(val or "").strip()[:128]
+        if key in ("qb_tag_movie", "qb_tag_tv", "qb_tag_anime"):
+            tag = str(val or "").strip().replace(",", "-").strip()[:48]
+            return tag or str(DEFAULT_SETTINGS.get(key) or "")
         _int_specs = {
             "qb_poll_interval_sec": (30, 10, 3600),
             "sub_poll_minutes": (30, 1, 1440),

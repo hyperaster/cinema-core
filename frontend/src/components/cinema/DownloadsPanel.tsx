@@ -335,6 +335,22 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
   }, [allItems, filter, searchQuery]);
 
   const channelTag = (data?.channel_tag || `cmhub-ch-${mediaType}`).toUpperCase();
+  const downloaderBadge = !data
+    ? null
+    : !data.downloader_configured
+      ? {
+          label: 'DOWNLOADER // 未配置',
+          cls: 'border-[rgba(255,184,0,0.55)] bg-[rgba(255,184,0,0.16)] text-[#ffcc33]',
+        }
+      : !data.downloader_ok
+        ? {
+            label: 'DOWNLOADER // 离线',
+            cls: 'border-[rgba(255,71,105,0.6)] bg-[rgba(255,71,105,0.18)] text-[#ff6b86]',
+          }
+        : {
+            label: 'DOWNLOADER // 在线',
+            cls: 'border-[rgba(0,255,162,0.55)] bg-[rgba(0,255,162,0.16)] text-[#00ffa2]',
+          };
 
   const renderCard = (item: ChannelDownloadItem) => {
     const badge = resolveStateBadge(item);
@@ -516,7 +532,32 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
     <Panel
       className="cm-panel"
       idx="01"
-      title="DOWNLOADS // 正在下载"
+      title={
+        <span className="inline-flex items-center gap-1.5 flex-wrap align-middle whitespace-normal">
+          <span className="whitespace-nowrap">DOWNLOADS // 正在下载</span>
+          <span className="ef-mono text-[10.5px] font-bold px-1.5 py-0.5 border whitespace-nowrap border-white/25 bg-white/10 text-white/90">
+            CHANNEL TAG: {channelTag}
+          </span>
+          {data && (
+            <span className="ef-mono text-[10.5px] font-bold px-1.5 py-0.5 border whitespace-nowrap border-white/20 bg-white/8 text-white/85">
+              入库删下载任务：{data.auto_delete_completed ? '已开启' : '已关闭（做种模式）'}
+            </span>
+          )}
+          {data && (
+            <span className="ef-mono text-[10.5px] font-bold px-1.5 py-0.5 border whitespace-nowrap border-white/20 bg-white/8 text-white/85">
+              入库删下载记录：{data.auto_delete_organized_task ? '已开启' : '已关闭'}
+            </span>
+          )}
+          {data && downloaderBadge && (
+            <span
+              title={!data.downloader_configured || data.downloader_ok ? undefined : data.downloader_error || undefined}
+              className={`ef-mono text-[10.5px] font-bold px-1.5 py-0.5 border whitespace-nowrap ${downloaderBadge.cls}`}
+            >
+              {downloaderBadge.label}
+            </span>
+          )}
+        </span>
+      }
       headRight={
         <div className="flex items-center gap-1.5 flex-wrap">
           <Button size="sm" variant="topbar" disabled={syncing} onClick={() => void handleSync()}>
@@ -529,35 +570,6 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
       }
     >
       <div className="flex flex-col gap-3.5">
-        <div className="flex items-center gap-2 flex-wrap ef-mono text-[11px]">
-          <span className="px-2 py-1 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-2)] font-bold">
-            CHANNEL TAG: {channelTag}
-          </span>
-          {data && (
-            <span className="px-2 py-1 border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] font-bold">
-              入库删下载任务：{data.auto_delete_completed ? '已开启' : '已关闭（做种模式）'}
-            </span>
-          )}
-          {data && (
-            <span className="px-2 py-1 border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] font-bold">
-              入库删下载记录：{data.auto_delete_organized_task ? '已开启' : '已关闭'}
-            </span>
-          )}
-          {data && !data.downloader_configured ? (
-            <span className="px-2 py-1 border border-[var(--warn)] bg-[var(--warn-bg)] text-[var(--warn)] font-bold">
-              DOWNLOADER // 未配置
-            </span>
-          ) : data && !data.downloader_ok ? (
-            <span className="px-2 py-1 border border-[var(--danger)] bg-[var(--danger-bg)] text-[var(--danger)] font-bold break-all">
-              DOWNLOADER // 离线：{data.downloader_error || '连接失败'}
-            </span>
-          ) : data ? (
-            <span className="px-2 py-1 border border-[var(--ok)] bg-[var(--ok-bg)] text-[var(--ok)] font-bold">
-              DOWNLOADER // 在线
-            </span>
-          ) : null}
-        </div>
-
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <SearchBar
             value={searchQuery}

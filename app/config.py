@@ -36,6 +36,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "qb_remote_root": DOWNLOADS_DIR,
     "qb_poll_interval_sec": 30,
     "qb_auto_delete_completed": True,
+    "qb_tag_movie": "cmhub-ch-movie",
+    "qb_tag_tv": "cmhub-ch-tv",
+    "qb_tag_anime": "cmhub-ch-anime",
     "auto_delete_organized_task": False,
     # Unified Organizer (download to dedicated dir -> verify -> rename & move to library)
     "organize_overwrite": False,

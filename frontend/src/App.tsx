@@ -135,7 +135,7 @@ function CinemaHubWorkspace({
   useEffect(() => {
     const fav = document.getElementById('ef-favicon') as HTMLLinkElement | null;
     if (fav) {
-      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.5.4' : '/icons/icon-dark-256.png?v=0.5.4';
+      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.5.5' : '/icons/icon-dark-256.png?v=0.5.5';
     }
   }, [theme]);
 
@@ -181,10 +181,10 @@ function CinemaHubWorkspace({
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.5.4'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.5.5'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
-      brandIconLight="/icons/icon-light-256.png?v=0.5.4"
-      brandIconDark="/icons/icon-dark-256.png?v=0.5.4"
+      brandIconLight="/icons/icon-light-256.png?v=0.5.5"
+      brandIconDark="/icons/icon-dark-256.png?v=0.5.5"
       navItems={NAV_ITEMS}
       activeTab={activeTab}
       onSelectTab={id => {

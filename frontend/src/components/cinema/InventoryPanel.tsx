@@ -135,27 +135,6 @@ export function InventoryPanel({ mediaType, cardDensity, pageSize, onGoSettings 
     setPage(1);
   };
 
-  const copyPath = async (text: string) => {
-    if (!text) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-      }
-      toast('文件路径已复制到剪贴板');
-    } catch {
-      toast('复制失败，请手动选择路径');
-    }
-  };
-
   const items = data?.items || [];
   const totalPages = Math.max(1, data?.total_pages || 1);
   const pageOptions = useMemo(
@@ -281,18 +260,6 @@ export function InventoryPanel({ mediaType, cardDensity, pageSize, onGoSettings 
               入库 {dateStr}
             </span>
           </div>
-          {item.path ? (
-            <button
-              type="button"
-              title="点击复制文件路径"
-              onClick={() => void copyPath(item.path)}
-              className="ef-pressable text-left w-full border-0 bg-transparent p-0 cursor-pointer ef-mono text-[10px] leading-[1.35] text-[var(--text-2)] hover:text-[var(--accent-tag-fg)] break-all line-clamp-2"
-            >
-              {item.path}
-            </button>
-          ) : (
-            <span className="ef-mono text-[10px] text-[var(--text-3)]">—</span>
-          )}
         </div>
       </article>
     );
@@ -315,22 +282,6 @@ export function InventoryPanel({ mediaType, cardDensity, pageSize, onGoSettings 
       }
     >
       <div className="flex flex-col gap-3.5">
-        {data && (
-          <div className="flex items-center gap-2 flex-wrap ef-mono text-[11px]">
-            <span className="px-2 py-1 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-2)] font-bold">
-              LIBRARY // {data.library_name || data.library_id || 'UNBOUND'}
-            </span>
-            <span className="px-2 py-1 border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] font-bold">
-              TOTAL // {data.total_all ?? data.total ?? 0} 部
-            </span>
-            {committedQuery && (
-              <span className="px-2 py-1 border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)] font-bold">
-                MATCH // {data.total ?? 0} 部
-              </span>
-            )}
-          </div>
-        )}
-
         {!blocked && (
           <>
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -346,7 +297,7 @@ export function InventoryPanel({ mediaType, cardDensity, pageSize, onGoSettings 
                   setCommittedQuery(query.trim());
                   setPage(1);
                 }}
-                placeholder="按片名、路径或 ID 搜索"
+                placeholder="按片名或 ID 搜索"
               />
             </div>
 

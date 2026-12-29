@@ -636,13 +636,12 @@ export function MediaChannelPage({
     [totalPages],
   );
 
-  // Sub-tabs: 分类发现 | 我的订阅 | 我的库存 (optional) | 正在下载
+  // Sub-tabs: 分类发现 | 我的库存 (optional) | 我的订阅 | 正在下载
   const subTabOptions = useMemo(() => {
     const subCnt = subsList.length || summary?.sub_total || ((summary?.sub_active ?? 0) + (summary?.sub_completed ?? 0) + (summary?.sub_stalled ?? 0));
     const stalledCnt = summary?.sub_stalled ?? 0;
     const opts: Array<{ id: SubTab; label: string; badge: string; warn?: boolean }> = [
       { id: 'discover', label: '分类发现', badge: '' },
-      { id: 'subs', label: '我的订阅', badge: subCnt > 0 ? String(subCnt) : '', warn: stalledCnt > 0 },
     ];
     if (inventoryMonitorEnabled) {
       opts.push({
@@ -654,6 +653,12 @@ export function MediaChannelPage({
             : '',
       });
     }
+    opts.push({
+      id: 'subs',
+      label: '我的订阅',
+      badge: subCnt > 0 ? String(subCnt) : '',
+      warn: stalledCnt > 0,
+    });
     opts.push({
       id: 'downloads',
       label: '正在下载',

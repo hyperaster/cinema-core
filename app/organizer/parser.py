@@ -307,7 +307,7 @@ def scan_media_source(
     """Scan a single file or directory and return (videos, subtitles)."""
     videos: list[ParsedMediaFile] = []
     subtitles: list[ParsedMediaFile] = []
-    min_bytes = max(1, int(min_video_mb)) * 1024 * 1024
+    min_bytes = max(0, int(min_video_mb)) * 1024 * 1024
 
     def _inspect(fpath: str, rel: str) -> None:
         ext = os.path.splitext(fpath)[1].lower()

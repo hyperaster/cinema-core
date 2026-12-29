@@ -111,6 +111,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
       const settings = {
         ...res.settings,
         auto_delete_organized_task: res.settings.auto_delete_organized_task ?? false,
+        qb_tag_movie: res.settings.qb_tag_movie ?? 'cmhub-ch-movie',
+        qb_tag_tv: res.settings.qb_tag_tv ?? 'cmhub-ch-tv',
+        qb_tag_anime: res.settings.qb_tag_anime ?? 'cmhub-ch-anime',
       };
       setForm(settings);
       setSaved(settings);
@@ -133,6 +136,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
       form.downloader_type !== saved.downloader_type ||
       form.qb_url !== saved.qb_url ||
       form.qb_category !== saved.qb_category ||
+      form.qb_tag_movie !== saved.qb_tag_movie ||
+      form.qb_tag_tv !== saved.qb_tag_tv ||
+      form.qb_tag_anime !== saved.qb_tag_anime ||
       form.qb_username !== saved.qb_username ||
       form.qb_password !== saved.qb_password ||
       form.qb_save_root !== saved.qb_save_root ||
@@ -651,6 +657,27 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               />
             </div>
 
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <Field
+                label="电影频道标签"
+                value={form.qb_tag_movie ?? ''}
+                onChange={e => patch('qb_tag_movie', e.target.value)}
+                placeholder="cmhub-ch-movie"
+              />
+              <Field
+                label="剧集频道标签"
+                value={form.qb_tag_tv ?? ''}
+                onChange={e => patch('qb_tag_tv', e.target.value)}
+                placeholder="cmhub-ch-tv"
+              />
+              <Field
+                label="动画频道标签"
+                value={form.qb_tag_anime ?? ''}
+                onChange={e => patch('qb_tag_anime', e.target.value)}
+                placeholder="cmhub-ch-anime"
+              />
+            </div>
+
             <PrefRow
               title="入库删下载任务"
               desc={
@@ -704,6 +731,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                         downloader_type: form.downloader_type,
                         qb_url: form.qb_url,
                         qb_category: form.qb_category,
+                        qb_tag_movie: form.qb_tag_movie ?? '',
+                        qb_tag_tv: form.qb_tag_tv ?? '',
+                        qb_tag_anime: form.qb_tag_anime ?? '',
                         qb_username: form.qb_username,
                         qb_password: form.qb_password,
                         clear_qb_password: form.qb_password === '' && Boolean(saved.qb_password),

@@ -184,11 +184,27 @@ CHANNEL_TAG_MAP: dict[str, str] = {
     "anime": "cmhub-ch-anime",
 }
 
+CHANNEL_TAG_SETTING_KEYS: dict[str, str] = {
+    "movie": "qb_tag_movie",
+    "tv": "qb_tag_tv",
+    "anime": "qb_tag_anime",
+}
+
 CHANNEL_TAG_ALIASES: dict[str, str] = {
     "cmhub-ch-movie": "movie", "movie": "movie", "movies": "movie", "电影": "movie",
     "cmhub-ch-tv": "tv", "tv": "tv", "series": "tv", "drama": "tv", "剧集": "tv", "电视剧": "tv",
     "cmhub-ch-anime": "anime", "anime": "anime", "animation": "anime", "动画": "anime", "番剧": "anime",
 }
+
+
+def _resolve_channel_tags(st: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for channel, key in CHANNEL_TAG_SETTING_KEYS.items():
+        fallback = CHANNEL_TAG_MAP[channel]
+        raw = st.get(key) if isinstance(st, dict) else None
+        tag = str(raw or "").strip().replace(",", "-").strip()[:48]
+        out[channel] = tag or fallback
+    return out
 
 
 def _int_or(value: Any, default: int = 0) -> int:
@@ -223,6 +239,7 @@ def _classify_torrent_channel(
     tor: dict[str, Any],
     tasks_by_hash: dict[str, dict[str, Any]],
     tasks_by_tag: dict[str, dict[str, Any]],
+    channel_tag_map: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     tokens = _parse_torrent_tags(tor.get("tags") or tor.get("labels"))
 
@@ -234,11 +251,18 @@ def _classify_torrent_channel(
                 matched = tasks_by_tag[tok]
                 break
 
+    token_channels = dict(CHANNEL_TAG_ALIASES)
+    if channel_tag_map:
+        for ch, custom_tag in channel_tag_map.items():
+            tag = str(custom_tag or "").strip().lower()
+            if ch in ("movie", "tv", "anime") and tag:
+                token_channels[tag] = ch
+
     channel = ""
     # 1. Explicit channel tag token matching CHANNEL_TAG_ALIASES
     for tok in tokens:
-        if tok in CHANNEL_TAG_ALIASES:
-            channel = CHANNEL_TAG_ALIASES[tok]
+        if tok in token_channels:
+            channel = token_channels[tok]
             break
     # 2. Matched DB task's media_type
     if not channel and matched:
@@ -479,19 +503,22 @@ class TaskService:
             raise ValueError("作品标题不能为空")
         download_url = str(payload.get("download_url") or "").strip()
         magnet_url = str(payload.get("magnet_url") or "").strip()
+        if download_url.lower().startswith("magnet:") and not magnet_url:
+            magnet_url, download_url = download_url, ""
+        if download_url.startswith("//"):
+            download_url = "https:" + download_url
         source_link = magnet_url or download_url
         if not source_link:
             raise ValueError("缺少有效的种子或磁力链接")
-        if magnet_url and not magnet_url.lower().startswith("magnet:"):
-            raise ValueError("磁力链接格式无效")
-        if download_url and not download_url.lower().startswith(("http://", "https://")):
-            raise ValueError("种子下载链接必须以 http:// 或 https:// 开头")
+        if not source_link.lower().startswith(("magnet:", "http://", "https://")):
+            raise ValueError("种子下载链接必须以 magnet:、http:// 或 https:// 开头")
         proxy_enabled = bool(st.get("proxy_enabled"))
         proxy_url = str(st.get("proxy_url") or "").strip() if proxy_enabled else ""
         _validate_download_source(source_link, proxy_enabled=proxy_enabled)
 
         tag = f"cmhub-{uuid.uuid4().hex[:10]}"
-        channel_tag = CHANNEL_TAG_MAP[media_type]
+        channel_tags = _resolve_channel_tags(st)
+        channel_tag = channel_tags[media_type]
         combined_tags = f"{channel_tag},{tag}"
         info_hash = str(payload.get("info_hash") or "").strip().lower()
 
@@ -649,6 +676,7 @@ class TaskService:
             raise ValueError("不支持的媒体频道")
         st = self.store.get_settings()
         configured = bool(str(st.get("qb_url") or "").strip())
+        channel_tags = _resolve_channel_tags(st)
 
         all_tasks = self.store.list_tasks(limit=300)
         tasks_by_hash: dict[str, dict[str, Any]] = {}
@@ -681,7 +709,9 @@ class TaskService:
                 if not isinstance(tor, dict):
                     continue
                 thash = str(tor.get("hash") or "").strip().lower()
-                ch, matched = _classify_torrent_channel(tor, tasks_by_hash, tasks_by_tag)
+                ch, matched = _classify_torrent_channel(
+                    tor, tasks_by_hash, tasks_by_tag, channel_tag_map=channel_tags
+                )
                 if ch != mt:
                     continue
                 live = self._live_torrent_fields(tor)
@@ -827,7 +857,7 @@ class TaskService:
         }
         return {
             "media_type": mt,
-            "channel_tag": CHANNEL_TAG_MAP[mt],
+            "channel_tag": channel_tags[mt],
             "auto_delete_completed": bool(st.get("qb_auto_delete_completed", True)),
             "auto_delete_organized_task": bool(st.get("auto_delete_organized_task", False)),
             "downloader_configured": configured,
@@ -851,7 +881,8 @@ class TaskService:
         qb_remote_root = str(st.get("qb_remote_root") or "/DOWNLOADS").rstrip("/")
         qb_save_root = str(st.get("qb_save_root") or "/DOWNLOADS").rstrip("/")
         media_type = str(task.get("media_type") or "movie").lower()
-        channel_tag = CHANNEL_TAG_MAP.get(media_type, CHANNEL_TAG_MAP["movie"])
+        channel_tags = _resolve_channel_tags(st)
+        channel_tag = channel_tags.get(media_type, channel_tags["movie"])
         tag = str(task.get("torrent_tag") or f"cmhub-{uuid.uuid4().hex[:10]}")
         combined_tags = f"{channel_tag},{tag}"
         remote_save_path = _map_local_to_remote_path(str(task.get("save_path") or ""), qb_save_root, qb_remote_root)

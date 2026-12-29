@@ -356,6 +356,9 @@ export interface SettingsData {
   qb_password: string;
   qb_password_set?: boolean;
   qb_category: string;
+  qb_tag_movie?: string;
+  qb_tag_tv?: string;
+  qb_tag_anime?: string;
   qb_save_root: string;
   qb_remote_root: string;
   qb_poll_interval_sec: number;
@@ -408,6 +411,9 @@ export interface SystemStatus {
   inventory_monitor_enabled?: boolean;
   qb_auto_delete_completed?: boolean;
   auto_delete_organized_task?: boolean;
+  qb_tag_movie?: string;
+  qb_tag_tv?: string;
+  qb_tag_anime?: string;
   emby_lib_movie?: string;
   emby_lib_tv?: string;
   emby_lib_anime?: string;

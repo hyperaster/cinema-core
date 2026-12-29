@@ -549,8 +549,10 @@ class YamlIndexer(BaseIndexer):
         info_hash = self._extract_field_elem(row, fields.get("infohash")).strip().lower()
         if _is_dummy_row(title, info_hash):
             return None
-        if download.startswith("magnet:") and not magnet:
-            magnet, download = download, ""
+        if download.lower().startswith("magnet:"):
+            if not magnet:
+                magnet = download
+            download = ""
         if magnet.lower().startswith("magnet:"):
             magnet = enrich_magnet_with_trackers(magnet, display_name=title)
         return TorrentResult(
@@ -701,8 +703,10 @@ class YamlIndexer(BaseIndexer):
         ).strip().lower()
         if _is_dummy_row(title, info_hash):
             return None
-        if download.startswith("magnet:") and not magnet:
-            magnet, download = download, ""
+        if download.lower().startswith("magnet:"):
+            if not magnet:
+                magnet = download
+            download = ""
         if not magnet and re.fullmatch(r"[0-9a-f]{40}", info_hash):
             magnet = f"magnet:?xt=urn:btih:{info_hash}"
         if magnet.lower().startswith("magnet:"):

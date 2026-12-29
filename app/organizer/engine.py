@@ -139,7 +139,8 @@ class OrganizerEngine:
         is_single_film = media_type == "movie" or (media_type == "anime" and anime_kind == "movie")
         overwrite = bool(settings.get("organize_overwrite", False))
         keep_subs = bool(settings.get("organize_keep_subtitles", True))
-        min_mb = int(settings.get("organize_min_video_mb") or 40)
+        raw_min_mb = settings.get("organize_min_video_mb")
+        min_mb = 40 if raw_min_mb in (None, "") else int(raw_min_mb)
         parsed_meta = enrich_result(TorrentResult(title=str(task.get("torrent_name") or "")))
         t_res = parsed_meta.resolution
         t_codec = parsed_meta.codec
