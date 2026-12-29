@@ -1,40 +1,55 @@
-# CINEMA HUB (`cinema-core`)
-
-基于 Python 3.12 与 React 19 的一体化自托管影视索引、追更订阅与媒体库整理终端，以单容器统一覆盖电影、电视剧与动画片的发现、搜种、下载绑定及规范重命名迁移入库全链路。
-
-## 核心特性
-- **零内置可扩展索引引擎**：支持自由增删 `RSS`、`TORZNAB` 与声明式 `YAML`（HTML / JSON / XML）三类索引器，按电影 → 电视剧 → 动画片顺序排列并按频道精确路由检索，内置 Ani-RSS 风格的 Mikan 番剧页字幕组 RSS 自动发现，支持一键「▶ 全部测速」并发体检所有已启用站点。
-- **分类发现、周期榜单与当季新番**：
-  - 电影与剧集频道提供「分类筛选（含近期上映排序、纯电视剧过滤综艺、隐藏已入库开关）/ 排行榜（默认历史榜，冲突选项自动屏蔽隐藏）」；
-  - 动画频道提供「分类筛选（默认走 TMDB 亚秒级引擎，支持类型、国家地区、题材标签、年份、新旧播出排序与隐藏已入库）/ 当季新番（Bangumi 按周一至周日分日展示，支持仅看未订阅过滤）/ 排行榜」，启动后后台预热首页目录缓存，各数据源海报全链路严格一致；
-  - 卡片右上角采用全大写英文状态标自动标示上映、连载与入库状态（电影：`UPCOMING` / `THEATRICAL` / `RELEASED`；剧集与动画：`UPCOMING` / `AIRING` / `ENDED`，实时拉取 TMDB 剧集连载状态并本地缓存；已入库/已订阅标示 `IN LIB` / `SUBBED`），前端内置请求防抖、中断与内存缓存防超时。
-- **全品类订阅、字幕组追更与 Emby / Jellyfin 媒体库同步**：
-  - **资源弹窗快捷筛选与入库预览**：资源检索弹窗支持清晰度（`2160P` / `1080P`）与字幕/封装快捷过滤（电影：`中字` / `REMUX`；剧集与动画：`简中` / `繁中` / `仅合集`），并实时展示下载后的预计目标入库路径；
-  - **电影订阅**：支持对已宣发上映但暂无高清资源的电影开启出源监控（严格校验有效做种活跃度，杜绝死种误触发），检索结果按种子活跃度从高到低排列并展示清晰度；命中资源自动推送下载并发送 NTFY 通知；
-  - **剧集与动画订阅**：检索结果按字幕组分组去重并精准区分合集与单集，支持锁定指定字幕组追更、多季绝对集号（如 E29–E38）自动偏移对齐、我的订阅按片名或字幕组实时搜索，以及在订阅卡片一键「搜资源」补下缺集；
-  - **Emby / Jellyfin API 自动联动**：库内剧集与 Bangumi 单季标号及已播集数精准对齐，区分「库内齐全」「追平进度」与真实漏集，支持手动一键同步及后台每 20 分钟定时自动同步进度。
-- **多主流下载器、实时心跳告警与三合一统一迁移整理**：原生支持 **qBittorrent / Transmission / Aria2 / Deluge** 四类主流下载器（支持 Hash / 标签 / 保存目录三级追踪与移库后自动清理下载器残留任务）；后台定时探测下载器真实心跳并在顶栏实时反映离线态，整理失败或下载器连续失联时自动推送去重 NTFY 告警；下载完成后按 3 套命名模板（支持「选择变量」与一键「恢复默认」，自动沿用原文件扩展名）重命名迁移入库并自动配对迁移外挂字幕。
-- **安全访问控制**：首次启动无默认密码建管向导、`scrypt` 密码哈希、`HttpOnly` 单管理员会话凭证与 NTFY 精简推送。
-
-## 快速部署
-
-```bash
-docker run -d \
-  --name cinema-hub \
-  --restart unless-stopped \
-  -p 11040:11040 \
-  -e TZ=Asia/Shanghai \
-  -v ./data:/data \
-  -v /path/to/downloads:/DOWNLOADS \
-  -v /path/to/library:/LIBRARY \
-  hyperastra/cinema-core:latest
+```text
+SYS.MODULE // CINEMA-CORE
+CLASS      :: SELF-HOSTED MEDIA INDEXER, SUBSCRIPTION TRACKER & ORGANIZER
+RUNTIME    :: PYTHON 3.12 + SQLITE + REACT 19
 ```
 
-启动后访问 `http://<主机地址>:11040` 完成首个管理员账号初始化。
+# CINEMA-CORE
 
-## 环境变量
+[![IMAGE](https://img.shields.io/badge/DOCKER_HUB-cinema--core-F3C704?style=flat-square&labelColor=191919)](https://hub.docker.com/r/hyperastra/cinema-core)
+[![ARCH](https://img.shields.io/badge/PLATFORM-amd64_%7C_arm64-191919?style=flat-square&labelColor=35373C)](https://github.com/hyperaster/cinema-core/actions)
+[![UI](https://img.shields.io/badge/WEBUI-Endfield_x_PRTS-00FFA2?style=flat-square&labelColor=191919)](#01--overview)
 
-| 变量 | 默认值 | 说明 |
+> 一体化自托管影视索引、追更订阅与媒体库自动整理终端（**CINEMA HUB**）。基于 Python 3.12 + SQLite 与 React 19 构建，以单容器统一覆盖电影、电视剧与动画片的发现、搜种、多下载器投递及规范重命名迁移入库全链路。
+
+---
+
+## 01 // OVERVIEW
+
+- **Endfield × PRTS WebUI**：PC 与移动端自适应布局，默认跟随系统深浅主题与动态图标（炭灰深色 / 混凝土浅灰），统一工业黄 `#F3C704`，设置页采用短列优先双列排布并内置请求防抖、中断与内存缓存。
+- **零内置可扩展索引引擎**：支持自由增删 `RSS`、`TORZNAB` 与声明式 `YAML`（HTML / JSON / XML）三类索引器，按电影、电视剧、动画片频道精确路由检索；内置 Mikan 番剧页字幕组 RSS 自动发现、一键「全部测速」、公共 Tracker 自动注入与 BEP-15 UDP 实时测活、TMDB 英文名补充检索及 YTS 多清晰度展开。
+- **四页签频道与当季新番**：电影、剧集、动画频道统一提供「分类发现 → 我的库存 → 我的订阅 → 正在下载」四页签流程；动画频道集成 Bangumi 当季新番分日展示、周期榜单与未订阅过滤；卡片右上角自动标示上映、连载与入库状态徽标（`UPCOMING` / `THEATRICAL` / `RELEASED` / `AIRING` / `ENDED` / `IN LIB` / `SUBBED`）。
+- **全品类订阅与媒体库联动**：资源弹窗支持清晰度与字幕/封装快捷过滤并实时预览预计入库路径；支持电影出源监控（严格校验有效做种活跃度）、剧集与动画按字幕组锁定追更及多季绝对集号自动偏移；支持 Emby / Jellyfin 动态库绑定、缺集判定、手动一键同步与后台定时同步进度。
+- **四类下载器与自动整理入库**：原生支持 **qBittorrent (v5.3+) / Transmission / Aria2 / Deluge** 四类下载器，支持可配置三频道下载器标签（`qb_tag_movie` / `qb_tag_tv` / `qb_tag_anime`）、做种模式（硬链 / 跨卷复制）与独立「入库删下载任务 / 入库删下载记录」开关；支持 `.torrent` 失败重试、磁力回退、一键重推与补 Tracker；下载完成后按 3 套命名模板重命名迁移入库并自动配对迁移外挂字幕。
+- **安全访问控制与告警**：首次启动无默认密码建管向导，内置 `scrypt` 密码哈希、`HttpOnly` 会话凭证、下载器实时心跳探测与 NTFY 主备回退告警推送。
+
+---
+
+## 02 // DEPLOYMENT
+
+```yaml
+services:
+  cinema-hub:
+    image: hyperastra/cinema-core:latest
+    container_name: cinema-hub
+    restart: unless-stopped
+    ports:
+      - "11040:11040"
+    environment:
+      - TZ=Asia/Shanghai
+      - CM_PORT=11040
+      - CM_DATA_DIR=/data
+      - CM_DOWNLOADS_DIR=/DOWNLOADS
+      - CM_LIBRARY_DIR=/LIBRARY
+    volumes:
+      - ./data:/data
+      - ./downloads:/DOWNLOADS
+      - ./library:/LIBRARY
+```
+
+### 环境变量
+
+| 变量 | 默认 | 说明 |
 | :--- | :--- | :--- |
 | `CM_HOST` | `0.0.0.0` | Web 控制台监听地址 |
 | `CM_PORT` | `11040` | Web 控制台监听端口 |
@@ -42,17 +57,19 @@ docker run -d \
 | `CM_DOWNLOADS_DIR` | `/DOWNLOADS` | 默认专用下载目录路径 |
 | `CM_LIBRARY_DIR` | `/LIBRARY` | 默认媒体库根路径 |
 
+启动后访问 `http://<host>:11040`，首次打开按初始化向导创建首个管理员账号即可开始配置索引器、下载器与媒体库路径。
+
 ---
 
-## 索引器接入与声明式 YAML 规则语法
+## 03 // INDEXER & YAML SPEC
 
-在 Web 控制台「04 索引管理 → + 添加索引器」中，可通过以下三种方式灵活接入任意外部资源站：
+在 Web 控制台「索引管理 → + 添加索引器」中，可通过以下三种方式接入任意外部资源站：
 
 1. **RSS 订阅源 (`rss`)**：适用于一切提供搜索 RSS / Atom 的动漫或 BT 站点。在地址中使用 `{query}` 占位符传递搜索关键词即可（如 `https://example.org/rss?q={query}`）。
 2. **TORZNAB 接口 (`torznab`)**：兼容标准 Torznab API（可直接对接 Jackett / Prowlarr 或支持 Torznab 的私站接口）。
 3. **声明式 YAML 规则站 (`yaml`)**：适用于返回 HTML 页面、JSON API 或自定义 XML 的资源站，无需改动源码即可在界面直接新增、测试并保存。
 
-### YAML 规则结构说明
+### 3.1 YAML 规则结构说明
 
 ```yaml
 name: 站点显示名
@@ -102,7 +119,7 @@ fields:
     selector: "td.date"             # 支持 Unix 时间戳、ISO8601 或 RFC2822 日期
 ```
 
-### 字段后处理过滤器 (`filters`)
+### 3.2 字段后处理过滤器 (`filters`)
 
 任意 `fields.*` 节点均可附带 `regex`（正则捕获）与 `filters` 链式处理器：
 
@@ -120,7 +137,7 @@ fields:
         args: ["\\s+", " "]
 ```
 
-### JSON API 站点示例（GET / POST）
+### 3.3 JSON API 站点示例（GET / POST）
 
 ```yaml
 # 示例：JSON GET 接口
