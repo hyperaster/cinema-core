@@ -49,7 +49,7 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
         <div className="ef-prts-mask relative px-6 py-5 bg-[var(--panel-head-bg)] text-[var(--panel-head-fg)] border-b border-[var(--panel-head-border)] overflow-hidden">
           <div className="relative z-[1] flex items-center gap-3.5">
             <img
-              src={theme === 'light' ? '/icons/icon-light-256.png?v=0.5.7' : '/icons/icon-dark-256.png?v=0.5.7'}
+              src={theme === 'light' ? '/icons/icon-light-256.png?v=0.5.8' : '/icons/icon-dark-256.png?v=0.5.8'}
               alt="CINEMA HUB"
               width={48}
               height={48}

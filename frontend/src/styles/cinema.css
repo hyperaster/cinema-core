@@ -76,3 +76,84 @@ html {
 .cm-anim-view {
   animation: efFadeIn 0.16s ease;
 }
+
+/* Fullscreen Cinema Detail Page (aligned with ReaderHub BookDetailPage / VoiceHub WorkDetailPage) */
+.cc-detail-fixed-head {
+  flex-shrink: 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 16px 22px 14px;
+  overflow-x: hidden;
+}
+.cc-detail-hero {
+  display: flex;
+  gap: 20px;
+  align-items: stretch;
+}
+.cc-detail-cover-wrap {
+  width: 168px;
+  flex-shrink: 0;
+  aspect-ratio: 2 / 3;
+  align-self: flex-start;
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+}
+.cc-detail-extra-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cc-detail-ops-wrap {
+  margin-top: auto;
+}
+
+@media (max-width: 900px) {
+  .cc-detail-fixed-head {
+    padding: 10px 12px;
+    overscroll-behavior: none;
+    transition: padding 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .cc-detail-hero {
+    gap: 12px;
+  }
+  .cc-detail-cover-wrap {
+    width: 102px;
+    transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .cc-detail-extra,
+  .cc-detail-ops-wrap {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transition: grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+  }
+  .cc-detail-extra-inner,
+  .cc-detail-ops-inner {
+    overflow: hidden;
+    min-height: 0;
+  }
+  .cc-detail-fixed-head.compact {
+    padding: 8px 12px;
+  }
+  .cc-detail-fixed-head.compact .cc-detail-hero {
+    align-items: center;
+    gap: 10px;
+  }
+  .cc-detail-fixed-head.compact .cc-detail-cover-wrap {
+    width: 56px;
+  }
+  .cc-detail-fixed-head.compact .cc-detail-title {
+    font-size: 13.5px;
+    -webkit-line-clamp: 1;
+  }
+  .cc-detail-fixed-head.compact .cc-detail-extra,
+  .cc-detail-fixed-head.compact .cc-detail-ops-wrap {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .cc-detail-fixed-head.compact .cc-detail-orig {
+    display: none;
+  }
+}

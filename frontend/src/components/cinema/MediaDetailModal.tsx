@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { cinemaApi, posterProxyUrl } from '../../api/client';
 import type {
   MediaItem,
@@ -6,13 +7,16 @@ import type {
   SubscriptionItem,
   TorrentResult,
 } from '../../api/types';
-import { Button, Dropdown, Modal, useToast } from '../endfield';
+import { useScrollLock } from '../../hooks/useScrollLock';
+import { Button, Dropdown, useToast } from '../endfield';
 
 interface MediaDetailModalProps {
   open: boolean;
   item: MediaItem | null;
   initialSeason?: number;
   existingSubs?: SubscriptionItem[];
+  /** Suppress ESC dismiss while a higher-level modal/dialog (e.g. SubscriptionModal) is open. */
+  hasOverlayAbove?: boolean;
   onClose: () => void;
   onTaskCreated: () => void;
   onSubscribed?: () => void;
@@ -71,6 +75,7 @@ export function MediaDetailModal({
   item,
   initialSeason,
   existingSubs = [],
+  hasOverlayAbove = false,
   onClose,
   onTaskCreated,
   onSubscribed,
@@ -95,8 +100,21 @@ export function MediaDetailModal({
   const [featFilter, setFeatFilter] = useState<FeatFilter>('');
   const [targetPreview, setTargetPreview] = useState('');
   const [posterErr, setPosterErr] = useState(false);
+  const [compact, setCompact] = useState(false);
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchSeqRef = useRef(0);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const compactRef = useRef(false);
+  const compactLockRef = useRef(0);
+  const compactRafRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const setCompactState = useCallback((next: boolean) => {
+    compactRef.current = next;
+    setCompact(next);
+  }, []);
 
   const itemId = item ? (item.source === 'bangumi' ? item.bgm_id : item.tmdb_id) : '';
   const itemMediaType = item?.media_type ?? 'movie';
@@ -125,6 +143,14 @@ export function MediaDetailModal({
     setFeatFilter('');
     setTargetPreview('');
     setPosterErr(false);
+    if (compactRafRef.current) {
+      cancelAnimationFrame(compactRafRef.current);
+      compactRafRef.current = 0;
+    }
+    setCompactState(false);
+    compactLockRef.current = 0;
+    lastScrollTopRef.current = 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
 
     if (!itemId) return;
     let cancelled = false;
@@ -176,6 +202,45 @@ export function MediaDetailModal({
     return d.title === it.title;
   };
   const activeItem = detailMatchesItem(detail, item) ? detail : item;
+  useScrollLock(open && Boolean(activeItem));
+
+  // Escape key closes the detail page only when no higher-level modal/dialog is above it.
+  useEffect(() => {
+    if (!open || !activeItem || hasOverlayAbove) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, activeItem, hasOverlayAbove]);
+
+  // Mobile scroll-collapse with 360ms hysteresis lock (aligned with ReaderHub BookDetailPage).
+  const handleBodyScroll = () => {
+    if (compactRafRef.current) return;
+    compactRafRef.current = requestAnimationFrame(() => {
+      compactRafRef.current = 0;
+      const el = scrollRef.current;
+      if (!el || window.innerWidth > 900) {
+        if (compactRef.current) setCompactState(false);
+        return;
+      }
+      const y = el.scrollTop;
+      const prevY = lastScrollTopRef.current;
+      lastScrollTopRef.current = y;
+      const now = Date.now();
+      if (now < compactLockRef.current) return;
+      const hasOverflow = el.scrollHeight - el.clientHeight > 72;
+      if (y > 32 && hasOverflow && !compactRef.current) {
+        setCompactState(true);
+        compactLockRef.current = now + 360;
+      } else if (y <= 2 && compactRef.current && y < prevY) {
+        setCompactState(false);
+        compactLockRef.current = now + 360;
+      }
+    });
+  };
+
   const autoAnimeKind = activeItem?.media_type === 'anime' ? (activeItem.anime_kind || 'tv') : '';
   const isSingleFilm =
     activeItem?.media_type === 'movie' ||
@@ -504,7 +569,7 @@ export function MediaDetailModal({
     }
   };
 
-  if (!activeItem) return null;
+  if (!open || !activeItem) return null;
 
   const autoKindTag =
     activeItem.media_type === 'anime'
@@ -514,124 +579,182 @@ export function MediaDetailModal({
           ? 'OVA'
           : 'TV'
       : '';
+  const mediaTypeLabel = activeItem.media_type.toUpperCase();
 
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={`${activeItem.media_type.toUpperCase()} // ${activeItem.title}`}
-      kicker="MEDIA DETAIL & RESOURCE DISPATCH"
-      size="lg"
-      dismissOnBackdrop={false}
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="ef-anim-page fixed inset-0 z-[150] w-screen h-[100dvh] bg-[var(--bg)] flex flex-col overflow-hidden"
     >
-      <div className="flex flex-col gap-4">
-        {/* Top Meta Strip */}
-        <div className="flex flex-col sm:flex-row gap-4 p-3.5 bg-[var(--surface-2)] border border-[var(--border)]">
-          <div className="w-[116px] shrink-0 aspect-[2/3] bg-[var(--surface-3)] border border-[var(--border-strong)] overflow-hidden self-start">
+      {/* Tactical Single-Line Dark Topbar (aligned with BookDetailPage / WorkDetailPage) */}
+      <div
+        className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-2 sm:px-4 sm:py-2.5 bg-[var(--panel-head-bg)] text-[var(--panel-head-fg)] border-b border-[var(--panel-head-border)] border-t-[3px] border-t-[#f3c704] flex-nowrap"
+        style={{ paddingTop: 'calc(8px + env(safe-area-inset-top))' }}
+      >
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden flex-nowrap">
+          <Button
+            variant="topbar"
+            onClick={onClose}
+            className="!px-2.5 sm:!px-3 !py-1 !text-[11.5px] sm:!text-[12px]"
+          >
+            ← 返回<span className="hidden sm:inline">频道</span>
+          </Button>
+          <span className="ef-mono text-[11px] sm:text-[12px] font-extrabold px-1.5 sm:px-2 py-0.5 bg-[#f3c704] text-[#181a1f] whitespace-nowrap shrink-0">
+            {mediaTypeLabel}
+          </span>
+          <span className="ef-mono text-[11px] sm:text-[12px] font-bold text-[var(--panel-head-fg)] opacity-90 truncate min-w-0">
+            {activeItem.title}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
+          {activeItem.in_library ? (
+            <span className="ef-mono text-[10px] sm:text-[11px] font-extrabold px-1.5 sm:px-2 py-0.5 bg-[#00ffa2] text-[#181a1f] whitespace-nowrap shrink-0">
+              IN LIBRARY
+            </span>
+          ) : activeItem.rating > 0 ? (
+            <span className="ef-mono text-[10px] sm:text-[11px] font-extrabold px-1.5 sm:px-2 py-0.5 border border-[rgba(243,199,4,0.55)] text-[#f3c704] whitespace-nowrap shrink-0">
+              SCORE {activeItem.rating.toFixed(1)}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Fixed Hero Metadata Header with Mobile Scroll-Collapse */}
+      <div className={`cc-detail-fixed-head ${compact ? 'compact' : ''}`}>
+        <div
+          className="cc-detail-hero"
+          onClick={e => {
+            if (
+              compactRef.current &&
+              window.innerWidth <= 900 &&
+              !(e.target as HTMLElement).closest('button, a')
+            ) {
+              setCompactState(false);
+              compactLockRef.current = Date.now() + 360;
+            }
+          }}
+        >
+          <div className="cc-detail-cover-wrap">
             {activeItem.poster_url && !posterErr ? (
               <img
                 src={posterProxyUrl(activeItem.poster_url, true)}
                 alt={activeItem.title}
                 onError={() => setPosterErr(true)}
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover block"
               />
             ) : (
-              <div className="w-full h-full grid place-items-center ef-mono text-[11px] text-[var(--text-3)]">
+              <div className="w-full h-full grid place-items-center ef-mono text-[11px] font-bold text-[var(--text-3)]">
                 NO POSTER
               </div>
             )}
           </div>
 
-          <div className="flex-1 min-w-0 flex flex-col gap-2.5">
-            <div className="flex items-start justify-between gap-2 flex-wrap">
-              <div className="min-w-0">
-                <h3 className="m-0 text-[16px] font-extrabold text-[var(--text)] break-words">
-                  {activeItem.title}
-                </h3>
-                {activeItem.original_title && activeItem.original_title !== activeItem.title && (
-                  <div className="text-[12px] text-[var(--text-2)] mt-0.5 break-words">
-                    {activeItem.original_title}
-                  </div>
-                )}
+          <div className="flex-1 min-w-0 flex flex-col gap-2">
+            <h1 className="cc-detail-title m-0 text-[15px] md:text-[20px] font-extrabold leading-[1.3] text-[var(--text)] break-words line-clamp-2 md:line-clamp-none">
+              {activeItem.title}
+            </h1>
+            {activeItem.original_title && activeItem.original_title !== activeItem.title && (
+              <div className="cc-detail-orig text-[12px] text-[var(--text-2)] -mt-1 break-words">
+                {activeItem.original_title}
               </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {autoKindTag && (
-                  <span className="ef-mono text-[11px] font-bold px-2 py-0.5 bg-[var(--surface-3)] text-[var(--accent-tag-fg)] border border-[var(--border)]">
-                    {autoKindTag}
-                  </span>
-                )}
-                {activeItem.year && (
-                  <span className="ef-mono text-[11px] font-bold px-2 py-0.5 bg-[var(--surface-3)] text-[var(--text)] border border-[var(--border)]">
-                    {activeItem.year}
-                  </span>
-                )}
-                {activeItem.rating > 0 && (
-                  <span className="ef-mono text-[11px] font-extrabold px-2 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-ink)]">
-                    SCORE {activeItem.rating.toFixed(1)}
-                  </span>
-                )}
-                {activeItem.status && (
-                  <span className="ef-mono text-[11px] font-bold px-2 py-0.5 bg-[var(--surface)] text-[var(--ok)] border border-[var(--border)]">
-                    {activeItem.status}
-                  </span>
+            )}
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {autoKindTag && (
+                <span className="ef-mono text-[11px] font-bold px-2 py-0.5 bg-[var(--surface-3)] text-[var(--accent-tag-fg)] border border-[var(--border)]">
+                  {autoKindTag}
+                </span>
+              )}
+              {activeItem.year && (
+                <span className="ef-mono text-[11px] font-bold px-2 py-0.5 bg-[var(--surface-3)] text-[var(--text)] border border-[var(--border)]">
+                  {activeItem.year}
+                </span>
+              )}
+              {activeItem.rating > 0 && (
+                <span className="ef-mono text-[11px] font-extrabold px-2 py-0.5 bg-[var(--accent-ui)] text-[var(--accent-ui-ink)]">
+                  SCORE {activeItem.rating.toFixed(1)}
+                </span>
+              )}
+              {activeItem.status && (
+                <span className="ef-mono text-[11px] font-bold px-2 py-0.5 bg-[var(--surface)] text-[var(--ok)] border border-[var(--border)]">
+                  {activeItem.status}
+                </span>
+              )}
+            </div>
+
+            <div className="cc-detail-extra">
+              <div className="cc-detail-extra-inner">
+                {loadingDetail ? (
+                  <div className="ef-mono text-[11.5px] text-[var(--text-3)]">正在同步详细信息...</div>
+                ) : (
+                  <p className="m-0 text-[12.5px] text-[var(--text-2)] leading-relaxed whitespace-pre-wrap max-h-[96px] overflow-y-auto pr-1">
+                    {activeItem.overview || '暂无简介信息。'}
+                  </p>
                 )}
               </div>
             </div>
 
-            {loadingDetail ? (
-              <div className="ef-mono text-[11.5px] text-[var(--text-3)]">正在同步详细信息...</div>
-            ) : (
-              <p className="m-0 text-[12.5px] text-[var(--text-2)] leading-relaxed line-clamp-3">
-                {activeItem.overview || '暂无简介信息。'}
-              </p>
-            )}
-
             {/* Streamlined Action Row: Season Picker (if series) + Smart Search + Movie Subscribe */}
-            <div className="pt-2.5 mt-auto border-t border-[var(--border)] flex flex-wrap items-end justify-between gap-2.5">
-              <div className="flex flex-wrap items-end gap-2.5">
-                {!isSingleFilm && (
-                  <div className="flex flex-col gap-1 min-w-[160px]">
-                    <span className="text-[11.5px] font-bold text-[var(--text-2)]">选择季号</span>
-                    <Dropdown
-                      size="sm"
-                      options={seasonOptions}
-                      value={String(season)}
-                      onChange={v => {
-                        const nextS = Number(v) || 1;
-                        searchSeqRef.current += 1;
-                        searchAbortRef.current?.abort();
-                        searchAbortRef.current = null;
-                        setSearching(false);
-                        setSeason(nextS);
-                        setTorrents([]);
-                        setGroups([]);
-                        setSearchNote('');
-                        setResFilter('');
-                        setFeatFilter('');
-                      }}
-                    />
+            <div className="cc-detail-ops-wrap">
+              <div className="cc-detail-ops-inner">
+                <div className="pt-2.5 border-t border-[var(--border)] flex flex-wrap items-end justify-between gap-2.5">
+                  <div className="flex flex-wrap items-end gap-2.5">
+                    {!isSingleFilm && (
+                      <div className="flex flex-col gap-1 min-w-[160px]">
+                        <span className="text-[11.5px] font-bold text-[var(--text-2)]">选择季号</span>
+                        <Dropdown
+                          size="sm"
+                          options={seasonOptions}
+                          value={String(season)}
+                          onChange={v => {
+                            const nextS = Number(v) || 1;
+                            searchSeqRef.current += 1;
+                            searchAbortRef.current?.abort();
+                            searchAbortRef.current = null;
+                            setSearching(false);
+                            setSeason(nextS);
+                            setTorrents([]);
+                            setGroups([]);
+                            setSearchNote('');
+                            setResFilter('');
+                            setFeatFilter('');
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
 
-              <div className="flex items-center gap-2 flex-wrap ml-auto">
-                {isSingleFilm && (
-                  <Button
-                    variant="outline"
-                    disabled={subbingMovie || isMovieSubscribed}
-                    onClick={() => void handleSubscribeMovie()}
-                  >
-                    {isMovieSubscribed ? '已订阅出源' : subbingMovie ? '订阅中...' : '+ 订阅出源'}
-                  </Button>
-                )}
-                <Button variant="accent" disabled={searching} onClick={() => void runSmartSearch()}>
-                  {searching ? '智能检索中...' : '▶ 检索资源'}
-                </Button>
+                  <div className="flex items-center gap-2 flex-wrap ml-auto">
+                    {isSingleFilm && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={subbingMovie || isMovieSubscribed}
+                        onClick={() => void handleSubscribeMovie()}
+                      >
+                        {isMovieSubscribed ? '已订阅出源' : subbingMovie ? '订阅中...' : '+ 订阅出源'}
+                      </Button>
+                    )}
+                    <Button size="sm" variant="accent" disabled={searching} onClick={() => void runSmartSearch()}>
+                      {searching ? '智能检索中...' : '▶ 检索资源'}
+                    </Button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         </div>
+      </div>
 
+      {/* Independent Scrollable Body */}
+      <div
+        ref={scrollRef}
+        onScroll={handleBodyScroll}
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain pb-[calc(48px+env(safe-area-inset-bottom))]"
+      >
+        <div className="max-w-[1280px] mx-auto w-full px-3 sm:px-6 py-4 flex flex-col gap-4">
         {targetPreview && (
           <div className="px-3 py-1.5 bg-[var(--surface-2)] border border-[var(--border)] flex items-center gap-2 min-w-0">
             <span className="text-[11px] font-bold text-[var(--text-3)] shrink-0">
@@ -701,7 +824,7 @@ export function MediaDetailModal({
         )}
 
         {/* Results Area */}
-        <div className="border border-[var(--border)] bg-[var(--surface-2)] max-h-[400px] overflow-y-auto">
+        <div className="border border-[var(--border)] bg-[var(--surface-2)]">
           {searching ? (
             <div className="p-8 text-center ef-mono text-[12px] text-[var(--text-3)]">
               正在根据中/原名与季号智能检索并按字幕组归类...
@@ -898,6 +1021,8 @@ export function MediaDetailModal({
           )}
         </div>
       </div>
-    </Modal>
+      </div>
+    </div>,
+    document.body,
   );
 }

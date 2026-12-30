@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional release tag (e.g. v0.5.7)
+        description: Optional release tag (e.g. v0.5.8)
         required: false
-        default: v0.5.7
+        default: v0.5.8
 
 concurrency:
   group: cinema-core-docker-build
@@ -95,7 +95,7 @@ jobs:
           # 2. Health & auth guard
           st, raw = req('GET', '/api/health')
           h = json.loads(raw)
-          assert st == 200 and h['ok'] is True and h['version'] == '0.5.7'
+          assert st == 200 and h['ok'] is True and h['version'] == '0.5.8'
           st, raw = req('GET', '/api/settings')
           assert st == 401 and json.loads(raw)['setup_required'] is True
 
@@ -173,6 +173,6 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:${{ inputs.tag || 'v0.5.7' }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/cinema-core:${{ inputs.tag || 'v0.5.8' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
