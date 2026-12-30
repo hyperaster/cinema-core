@@ -16,7 +16,12 @@ class BackgroundScheduler:
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
-            return
+            if not self._stop_event.is_set():
+                return
+            # A previous stop() was requested while a tick was still finishing; wait briefly.
+            self._thread.join(timeout=5.0)
+            if self._thread.is_alive():
+                return
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._loop, name="cinema-scheduler", daemon=True)
         self._thread.start()

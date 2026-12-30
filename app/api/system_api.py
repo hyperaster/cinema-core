@@ -5,7 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from app import APP_NAME, APP_VERSION
-from app.config import DEFAULT_SETTINGS, sanitize_settings_for_client
+from app.config import (
+    DEFAULT_SETTINGS,
+    SECRET_SETTING_KEYS,
+    is_secret_placeholder,
+    sanitize_settings_for_client,
+)
 from app.core.notify import resolve_ntfy_endpoints, send_ntfy
 from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient
@@ -14,12 +19,31 @@ from app.services.discover_service import DiscoverService
 from app.services.task_service import TaskService
 
 
+def _filter_settings_patch(body: dict[str, Any]) -> dict[str, Any]:
+    """Translate client secret-echo semantics before persisting settings."""
+    patch = dict(body)
+    for key in SECRET_SETTING_KEYS:
+        if patch.get(f"clear_{key}"):
+            patch[key] = ""
+            continue
+        if key not in patch:
+            continue
+        val = patch[key]
+        # Blank or redacted echo values must never overwrite an existing saved secret.
+        if val is None or (isinstance(val, str) and (not val.strip() or is_secret_placeholder(val))):
+            patch.pop(key, None)
+    return patch
+
+
 def _build_media_server_override(store: DataStore, body: dict[str, Any]) -> dict[str, Any]:
     """Build unsaved draft override from request body; blank key falls back to saved key unless cleared."""
     override: dict[str, Any] = {}
     for k in ("media_server_type", "media_server_url", "media_server_api_key"):
         if k in body and body[k] is not None:
-            override[k] = str(body[k] or "").strip()
+            raw_val = str(body[k] or "").strip()
+            if k == "media_server_api_key" and is_secret_placeholder(raw_val):
+                raw_val = ""
+            override[k] = raw_val
     clear_key = bool(body.get("clear_media_server_api_key"))
     if "media_server_api_key" not in override and clear_key:
         override["media_server_api_key"] = ""
@@ -50,7 +74,7 @@ def handle_system(
         }
 
     if method == "PUT" and path == "/api/settings":
-        updated = store.update_settings(body)
+        updated = store.update_settings(_filter_settings_patch(body))
         return 200, {
             "settings": sanitize_settings_for_client(updated, include_secrets=is_admin),
             "previews": build_template_previews(updated),
@@ -130,6 +154,14 @@ def handle_system(
         if isinstance(body, dict):
             for k in ("ntfy_host", "ntfy_base", "ntfy_url", "ntfy_topic", "ntfy_token"):
                 if k in body and body[k] is not None:
+                    if k == "ntfy_token":
+                        raw_tok = str(body[k]).strip()
+                        # Blank or redacted secret echoes must keep using the saved token unless cleared.
+                        if body.get("clear_ntfy_token"):
+                            st["ntfy_token"] = ""
+                        elif raw_tok and not is_secret_placeholder(raw_tok):
+                            st["ntfy_token"] = raw_tok
+                        continue
                     st[k] = str(body[k])
         ok, msg = send_ntfy(st, "测试通知", "CINEMA HUB 通知通道工作正常。", force=True)
         return 200, {"ok": ok, "message": msg}

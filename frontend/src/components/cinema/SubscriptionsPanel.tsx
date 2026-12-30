@@ -65,6 +65,7 @@ export function SubscriptionsPanel({
   const [checkingAll, setCheckingAll] = useState(false);
   const [syncingLib, setSyncingLib] = useState(false);
   const [syncWarning, setSyncWarning] = useState('');
+  const [loadError, setLoadError] = useState('');
   const hasLibLoadedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef(0);
@@ -87,6 +88,7 @@ export function SubscriptionsPanel({
       setAllItems(res.items);
       setStalledDays(res.stalled_days);
       setSyncWarning('');
+      setLoadError('');
     } catch (e) {
       if (
         ctrl.signal.aborted ||
@@ -96,6 +98,7 @@ export function SubscriptionsPanel({
         return;
       }
       setSyncWarning(e instanceof Error ? e.message : String(e));
+      const primaryError = e instanceof Error ? e.message : String(e);
       try {
         const fast = await cinemaApi.listSubscriptions(
           { media_type: mediaType },
@@ -104,6 +107,7 @@ export function SubscriptionsPanel({
         if (seq === reqSeqRef.current) {
           setAllItems(fast.items);
           setStalledDays(fast.stalled_days);
+          setLoadError('');
         }
       } catch (fastErr) {
         if (
@@ -113,6 +117,8 @@ export function SubscriptionsPanel({
         ) {
           return;
         }
+        const fastMessage = fastErr instanceof Error ? fastErr.message : String(fastErr || '');
+        setLoadError(fastMessage || primaryError);
       }
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
@@ -124,6 +130,7 @@ export function SubscriptionsPanel({
     setAllItems(initialSubs);
     setLoading(initialSubs.length === 0);
     setSyncWarning('');
+    setLoadError('');
   }, [mediaType]);
 
   useEffect(() => {
@@ -212,7 +219,8 @@ export function SubscriptionsPanel({
     setCheckingAll(true);
     try {
       const res = await cinemaApi.checkAllSubscriptions(mediaType);
-      toast(`巡检 ${res.checked} 项活跃订阅，推送 ${res.dispatched} 个新资源`);
+      const errorNote = res.errors.length > 0 ? `，${res.errors.length} 项失败` : '';
+      toast(`巡检 ${res.checked} 项活跃订阅，推送 ${res.dispatched} 个新资源${errorNote}`);
       await load();
       onChanged();
     } catch (e) {
@@ -420,6 +428,14 @@ export function SubscriptionsPanel({
 
   const emptyOrLoadingNode = loading ? (
     <div className="py-12 text-center ef-mono text-[12px] text-[var(--text-3)] ef-anim-pulse">正在加载订阅列表与媒体库状态...</div>
+  ) : loadError && allItems.length === 0 ? (
+    <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--danger)]/50">
+      <div className="text-[14px] font-extrabold text-[var(--danger)]">订阅列表加载失败</div>
+      <p className="m-0 max-w-[500px] text-[12.5px] text-[var(--text-2)] break-all">{loadError}</p>
+      <Button size="sm" variant="outline" onClick={() => void load()}>
+        重新加载
+      </Button>
+    </div>
   ) : allItems.length === 0 ? (
     <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--border)]">
       <div className="text-[14px] font-extrabold text-[var(--text)]">尚无订阅记录</div>
@@ -454,7 +470,7 @@ export function SubscriptionsPanel({
       >
         <div className="flex flex-col gap-3.5">
           {filterBar}
-          {syncWarning && (
+          {syncWarning && !(loadError && allItems.length === 0) && (
             <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[var(--warn-bg)] border border-[var(--warn)]/50 text-[12px] text-[var(--warn)]">
               <span className="min-w-0 break-all">{syncWarning}</span>
               <Button size="sm" variant="outline" onClick={() => void load()}>

@@ -24,6 +24,21 @@ _TORRENT_FIELDS = frozenset(f.name for f in dataclass_fields(TorrentResult))
 logger = logging.getLogger(__name__)
 
 
+class _ScopedIndexerStore:
+    """View of DataStore exposing only selected indexer IDs to IndexerRegistry."""
+
+    def __init__(self, store: DataStore, indexer_ids: set[int]):
+        self._store = store
+        self._indexer_ids = indexer_ids
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
+
+    def list_indexers(self, include_secrets: bool = False) -> list[dict[str, Any]]:
+        rows = self._store.list_indexers(include_secrets=include_secrets)
+        return [row for row in rows if int(row.get("id") or 0) in self._indexer_ids]
+
+
 def _library_status_fallback(*, configured: bool, summary: str = "") -> dict[str, Any]:
     return {
         "configured": configured,
@@ -350,7 +365,11 @@ class SubscriptionService:
                 default_season=max(1, int(sub.get("season") or 1)),
             )
 
-        res = self.indexers.smart_search_media(
+        idx_ids = {int(i) for i in (sub.get("indexer_ids") or []) if str(i).strip().isdigit()}
+        registry = self.indexers
+        if idx_ids:
+            registry = IndexerRegistry(_ScopedIndexerStore(self.store, idx_ids))
+        res = registry.smart_search_media(
             media_type=sub["media_type"],
             title=sub["title"],
             original_title=sub.get("original_title") or "",
@@ -360,7 +379,6 @@ class SubscriptionService:
             season_episode_count=int(sub.get("total_episodes") or 0),
             season_episode_offset=abs(int(sub.get("episode_offset") or 0)),
         )
-        idx_ids = set(sub.get("indexer_ids") or [])
         out: list[TorrentResult] = []
         for r in res.get("results") or []:
             if idx_ids and int(r.get("indexer_id") or 0) not in idx_ids:

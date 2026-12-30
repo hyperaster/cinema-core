@@ -63,6 +63,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
 
   const [items, setItems] = useState<IndexerItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [testingId, setTestingId] = useState(0);
   const [testingAll, setTestingAll] = useState(false);
 
@@ -78,8 +79,11 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
     try {
       const res = await cinemaApi.listIndexers();
       setItems(res.items);
+      setLoadError('');
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setLoadError(message);
+      toast(message);
     } finally {
       setLoading(false);
     }
@@ -140,7 +144,16 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
     setTestingDraft(true);
     setDraftTestMsg(null);
     try {
-      const res = await cinemaApi.testIndexerDraft(draft);
+      const existing = editingId !== null ? items.find(it => it.id === editingId) : undefined;
+      const draftForTest =
+        editingId !== null &&
+        existing?.api_key &&
+        draft.adapter_type === 'torznab' &&
+        !draft.api_key?.trim() &&
+        !draft.clear_api_key
+          ? { ...draft, api_key: existing.api_key, clear_api_key: false }
+          : draft;
+      const res = await cinemaApi.testIndexerDraft(draftForTest);
       setDraftTestMsg({
         ok: res.ok,
         text: `${res.message} (${res.latency_ms} MS)`,
@@ -236,6 +249,8 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
   const movieCnt = enabledList.filter(i => i.categories.includes('movie')).length;
   const tvCnt = enabledList.filter(i => i.categories.includes('tv')).length;
   const animeCnt = enabledList.filter(i => i.categories.includes('anime')).length;
+  const editingHasSavedKey =
+    editingId !== null && Boolean(items.find(it => it.id === editingId)?.api_key_set);
 
   return (
     <section className="ef-anim-page w-full flex flex-col gap-4">
@@ -275,8 +290,24 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
         tag={`${enabledList.length} / ${items.length} ENABLED`}
         tagTone={okList.length === enabledList.length && enabledList.length > 0 ? 'ok' : ''}
       >
+        {!loading && loadError && sortedItems.length > 0 && (
+          <div className="mb-2.5 flex items-center justify-between gap-2 px-3 py-2 bg-[var(--warn-bg)] border border-[var(--warn)]/50 text-[12px] text-[var(--warn)]">
+            <span className="min-w-0 break-all">索引器列表刷新失败：{loadError}</span>
+            <Button size="sm" variant="outline" onClick={() => void load()}>
+              重试
+            </Button>
+          </div>
+        )}
         {loading ? (
           <div className="py-10 text-center ef-mono text-[12px] text-[var(--text-3)] ef-anim-pulse">正在加载索引器列表...</div>
+        ) : loadError && sortedItems.length === 0 ? (
+          <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--danger)]/50">
+            <div className="text-[14px] font-extrabold text-[var(--danger)]">索引器列表加载失败</div>
+            <p className="m-0 max-w-[520px] text-[12.5px] text-[var(--text-2)] break-all">{loadError}</p>
+            <Button size="sm" variant="outline" onClick={() => void load()}>
+              重新加载
+            </Button>
+          </div>
         ) : sortedItems.length === 0 ? (
           <div className="py-12 px-4 text-center flex flex-col items-center gap-3 bg-[var(--surface-2)] border border-[var(--border)]">
             <div className="text-[14px] font-extrabold text-[var(--text)]">尚未添加任何索引器</div>
@@ -460,11 +491,40 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
                 label="接口访问密钥"
                 optional
                 passwordToggle
+                disabled={Boolean(draft.clear_api_key)}
                 value={draft.api_key || ''}
-                onChange={e => setDraft(p => ({ ...p, api_key: e.target.value }))}
-                hint="留空则保持原有密钥不变，公开免密钥源可不填。"
+                onChange={e => setDraft(p => ({ ...p, api_key: e.target.value, clear_api_key: false }))}
+                hint={
+                  draft.clear_api_key
+                    ? '保存后将清除已有访问密钥。'
+                    : '留空则保持原有密钥不变，公开免密钥源可不填。'
+                }
               />
             </div>
+          )}
+
+          {draft.adapter_type === 'torznab' && editingHasSavedKey && (
+            <PrefRow
+              title="清除访问密钥"
+              desc={
+                <>
+                  <div>开启：保存后移除该索引器已存密钥。</div>
+                  <div>关闭：保留原密钥，或输入新密钥替换。</div>
+                </>
+              }
+              control={
+                <Switch
+                  checked={Boolean(draft.clear_api_key)}
+                  onCheckedChange={v =>
+                    setDraft(p => ({
+                      ...p,
+                      clear_api_key: v,
+                      api_key: v ? '' : p.api_key,
+                    }))
+                  }
+                />
+              }
+            />
           )}
 
           {draft.adapter_type === 'yaml' && (

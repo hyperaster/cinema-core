@@ -31,7 +31,13 @@ class DelugeClient(BaseDownloader):
         self._req_id = 0
         self._authed = False
 
-    def _call(self, method: str, params: list[Any] | None = None, auth_check: bool = True) -> Any:
+    def _call(
+        self,
+        method: str,
+        params: list[Any] | None = None,
+        auth_check: bool = True,
+        retry_auth: bool = True,
+    ) -> Any:
         if not self.rpc_url:
             raise DownloaderError("未配置 DELUGE WEBUI 地址，请前往系统设置填写")
         if auth_check and not self._authed:
@@ -53,7 +59,12 @@ class DelugeClient(BaseDownloader):
         except Exception as e:
             raise DownloaderError(f"连接 DELUGE 失败: {e}")
         if data.get("error"):
-            raise DownloaderError(f"DELUGE RPC 错误: {data['error']}")
+            err = data["error"]
+            if auth_check and retry_auth and "not authenticated" in str(err).lower():
+                self._authed = False
+                self.login()
+                return self._call(method, params, auth_check=auth_check, retry_auth=False)
+            raise DownloaderError(f"DELUGE RPC 错误: {err}")
         return data.get("result")
 
     def login(self) -> None:

@@ -16,6 +16,59 @@ interface SubscriptionModalProps {
   onSaved: () => void;
 }
 
+function splitRuleInput(raw: string): string[] {
+  const out: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    let buf = '';
+    let escaped = false;
+    let paren = 0;
+    let bracket = 0;
+    let brace = 0;
+    const flush = () => {
+      const value = buf.trim();
+      if (value && !out.includes(value)) out.push(value);
+      buf = '';
+    };
+    for (const ch of line) {
+      if (escaped) {
+        buf += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        buf += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '[') bracket += 1;
+      else if (ch === ']' && bracket > 0) bracket -= 1;
+      else if (ch === '(') paren += 1;
+      else if (ch === ')' && paren > 0) paren -= 1;
+      else if (ch === '{') brace += 1;
+      else if (ch === '}' && brace > 0) brace -= 1;
+      if ((ch === ',' || ch === '，') && paren === 0 && bracket === 0 && brace === 0) {
+        flush();
+        continue;
+      }
+      buf += ch;
+    }
+    flush();
+  }
+  return out;
+}
+
+function splitRulesForSave(raw: string, existing: string[] | undefined): string[] {
+  const baseline = (existing || []).join('\n');
+  return raw === baseline ? [...(existing || [])] : splitRuleInput(raw);
+}
+
+function parseNonNegativeInt(value: number): number | null {
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
+    return null;
+  }
+  return value;
+}
+
 export function SubscriptionModal({
   open,
   mediaType,
@@ -50,16 +103,16 @@ export function SubscriptionModal({
     setPosterUrl(editing.poster_url);
     setTmdbId(editing.tmdb_id);
     setBgmId(editing.bgm_id);
-    setSeason(editing.season || 1);
+    setSeason(editing.season ?? (mediaType === 'movie' ? 0 : 1));
     setTotalEpisodes(editing.total_episodes || 0);
     setCurrentEpisode(editing.current_episode || 0);
     setStatus(editing.status);
     setEnabled(editing.enabled);
     setSubgroup(editing.subgroup || '');
     setRssUrl(editing.rss_url || '');
-    setIncludeText((editing.include_rules || []).join(', '));
-    setExcludeText((editing.exclude_rules || []).join(', '));
-  }, [open, editing]);
+    setIncludeText((editing.include_rules || []).join('\n'));
+    setExcludeText((editing.exclude_rules || []).join('\n'));
+  }, [open, editing, mediaType]);
 
   const handleSave = async () => {
     if (!editing) return;
@@ -67,32 +120,50 @@ export function SubscriptionModal({
       toast('请填写作品标题');
       return;
     }
+    const nextSeason = mediaType === 'movie' ? 0 : parseNonNegativeInt(season);
+    const nextTotal = mediaType === 'movie' ? 1 : parseNonNegativeInt(totalEpisodes);
+    const nextCurrent = parseNonNegativeInt(currentEpisode);
+    if (nextSeason === null) {
+      toast('所属季号必须为非负整数');
+      return;
+    }
+    if (nextTotal === null) {
+      toast('作品总集数必须为非负整数');
+      return;
+    }
+    if (nextCurrent === null) {
+      toast('已收集数必须为非负整数');
+      return;
+    }
+    if (mediaType !== 'movie' && nextTotal > 0 && nextCurrent > nextTotal) {
+      toast('已收集数不能大于作品总集数');
+      return;
+    }
+    const nextRssUrl = rssUrl.trim();
+    if (mediaType !== 'movie' && nextRssUrl && !/^https?:\/\//i.test(nextRssUrl)) {
+      toast('专属订阅地址必须以 http:// 或 https:// 开头');
+      return;
+    }
     setSaving(true);
     try {
-      const splitRules = (txt: string) =>
-        txt
-          .split(/[,，\n]/)
-          .map(s => s.trim())
-          .filter(Boolean);
-
       const payload: SubscriptionPayload = {
         media_type: mediaType,
         anime_kind: editing.anime_kind || '',
         tmdb_id: tmdbId.trim(),
         bgm_id: bgmId.trim(),
         title: title.trim(),
-        original_title: (originalTitle || title).trim(),
+        original_title: originalTitle.trim() || title.trim(),
         year: year.trim(),
         poster_url: posterUrl.trim(),
-        season: mediaType === 'movie' ? 0 : Math.max(0, Number(season) || 1),
-        total_episodes: mediaType === 'movie' ? 1 : Math.max(0, Number(totalEpisodes) || 0),
-        current_episode: Math.max(0, Number(currentEpisode) || 0),
+        season: nextSeason,
+        total_episodes: nextTotal,
+        current_episode: nextCurrent,
         status,
         enabled,
         subgroup: subgroup.trim(),
-        rss_url: rssUrl.trim(),
-        include_rules: splitRules(includeText),
-        exclude_rules: splitRules(excludeText),
+        rss_url: nextRssUrl,
+        include_rules: splitRulesForSave(includeText, editing.include_rules),
+        exclude_rules: splitRulesForSave(excludeText, editing.exclude_rules),
       };
 
       await cinemaApi.updateSubscription(editing.id, payload);
@@ -115,7 +186,7 @@ export function SubscriptionModal({
       size="lg"
       dismissOnBackdrop={false}
       footer={
-        <div className="w-full flex items-center justify-end gap-2">
+        <div className="w-full flex items-center justify-end gap-2 flex-wrap">
           <Button size="md" variant="outline" onClick={onClose}>
             取消
           </Button>
@@ -216,22 +287,51 @@ export function SubscriptionModal({
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field
-            label="必须命中词"
-            optional
+          <RuleField
+            label="必须命中规则"
             value={includeText}
-            onChange={e => setIncludeText(e.target.value)}
-            hint="多个关键词以英文逗号分隔，需同时命中。"
+            onChange={setIncludeText}
+            hint="每行一条，支持正则与关键词；同行可用英文逗号分隔。需全部命中。"
           />
-          <Field
-            label="排除关键词"
-            optional
+          <RuleField
+            label="排除匹配规则"
             value={excludeText}
-            onChange={e => setExcludeText(e.target.value)}
-            hint="多个关键词以英文逗号分隔，命中任意一项即跳过。"
+            onChange={setExcludeText}
+            hint="每行一条，支持正则与关键词；同行可用英文逗号分隔。命中任意一项即跳过。"
           />
         </div>
       </div>
     </Modal>
+  );
+}
+
+function RuleField({
+  label,
+  value,
+  onChange,
+  hint,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  hint: string;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 min-w-0">
+      <label className="text-[12.5px] font-bold text-[var(--text)] flex items-center gap-2 flex-wrap">
+        <span>{label}</span>
+        <span className="px-1.5 py-[2px] ef-mono text-[9.5px] leading-none font-bold bg-[var(--surface-3)] text-[var(--text-3)] border border-[var(--border-strong)]">
+          可选
+        </span>
+      </label>
+      <textarea
+        rows={3}
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        spellCheck={false}
+        className="ef-mono w-full min-w-0 p-2.5 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[12px] leading-relaxed outline-none transition-colors focus:border-[var(--accent-ui)] focus:bg-[var(--surface)] resize-y"
+      />
+      <div className="text-[11.5px] text-[var(--text-2)] leading-snug">{hint}</div>
+    </div>
   );
 }

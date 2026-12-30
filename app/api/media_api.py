@@ -2,6 +2,7 @@
 """Media channel discovery, detail, calendar, KPI summary, and bound download/organize task APIs."""
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -9,6 +10,8 @@ from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient, MediaServerError
 from app.services.discover_service import DiscoverService
 from app.services.task_service import TaskService, resolve_channel_tags
+
+_ITEM_ID_RE = re.compile(r"^[0-9]{1,18}$")
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -118,6 +121,10 @@ def handle_media(
     if len(parts) == 5 and parts[:2] == ["api", "media"] and parts[3] == "detail" and method == "GET":
         mt = parts[2].lower()
         item_id = parts[4]
+        if mt not in ("movie", "tv", "anime"):
+            return 400, {"error": "不支持的媒体频道"}
+        if not _ITEM_ID_RE.match(item_id):
+            return 400, {"error": "无效的条目编号"}
         src = query.get("source") or ""
         ak = query.get("anime_kind") or ""
         detail = discover.get_detail(mt, item_id, source=src, anime_kind=ak)
@@ -164,6 +171,8 @@ def handle_media(
     if len(parts) >= 3 and parts[:2] == ["api", "tasks"] and parts[2].isdigit():
         tid = int(parts[2])
         if len(parts) == 4 and parts[3] == "organize" and method == "POST":
+            if not store.get_task(tid):
+                return 404, {"error": "任务不存在"}
             override_src = str(body.get("source_path") or "").strip()
             # Optional metadata override before re-organizing
             patch_fields: dict[str, Any] = {}

@@ -75,6 +75,7 @@ export function InventoryPanel({ mediaType, cardDensity, pageSize, onGoSettings 
       abortRef.current = ctrl;
       setLoading(true);
       setErr('');
+      if (force) setPosterErrors(new Set());
       try {
         const res = await cinemaApi.mediaInventory(
           mediaType,

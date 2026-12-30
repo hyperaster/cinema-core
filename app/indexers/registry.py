@@ -231,7 +231,9 @@ class IndexerRegistry:
         def _extract_years(s: str) -> list[int]:
             return [int(y) for y in re.findall(r"(?<![0-9])(19[2-9]\d|20[0-3]\d)(?![0-9])", s or "")]
 
-        _STOP = {"the", "and", "for", "of", "in", "on", "to", "at", "by", "an", "season", "movie", "ova", "1080p", "2160p", "720p"}
+        # Keep genre-like title words such as "movie"/"ova": treating them as stop words
+        # made titles like "Test Movie" reduce to ["test"] and leak unrelated releases.
+        _STOP = {"the", "and", "for", "of", "in", "on", "to", "at", "by", "an", "season", "1080p", "2160p", "720p"}
 
         def _variant_tokens(s: str) -> list[str]:
             low = (s or "").lower()

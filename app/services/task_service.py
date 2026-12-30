@@ -155,9 +155,17 @@ def _extract_torrent_info_hash(torrent_bytes: bytes) -> str:
 
 def _fetch_torrent_bytes_with_retry(url: str, proxy_url: str, attempts: int = 3) -> bytes | None:
     total = max(1, int(attempts))
+    proxy_enabled = bool(proxy_url)
+    validate_redirect = lambda target: _validate_download_source(target, proxy_enabled=proxy_enabled)
     for idx in range(total):
         try:
-            resp = http_request(url, proxy_url=proxy_url, timeout=20)
+            resp = http_request(
+                url,
+                proxy_url=proxy_url,
+                timeout=20,
+                validate_redirect=validate_redirect,
+                max_bytes=20 * 1024 * 1024,
+            )
             if resp.body and resp.body.startswith(b"d"):
                 return resp.body
         except Exception:
@@ -560,7 +568,7 @@ class TaskService:
                 "season": int(payload["season"]) if payload.get("season") not in (None, "") else 1,
                 "episode": int(payload.get("episode") or 0),
                 "episode_offset": int(payload.get("episode_offset") or 0),
-                "is_season_pack": bool(payload.get("is_season_pack", False)),
+                "is_season_pack": payload.get("is_season_pack", False),
                 "indexer_id": int(payload.get("indexer_id") or 0),
                 "indexer_name": str(payload.get("indexer_name") or ""),
                 "download_url": source_link,

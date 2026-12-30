@@ -100,6 +100,7 @@ class TorznabIndexer(BaseIndexer):
             magnet_url = ""
             seeders = 0
             leechers = 0
+            peers_total: int | None = None
             info_hash = ""
 
             enc = item.find("enclosure")
@@ -120,11 +121,14 @@ class TorznabIndexer(BaseIndexer):
                 elif k == "seeders":
                     seeders = parse_int(v)
                 elif k == "peers":
-                    leechers = max(0, parse_int(v) - seeders)
+                    peers_total = parse_int(v)
                 elif k == "infohash":
                     info_hash = v.lower()
                 elif k == "magneturl":
                     magnet_url = v
+
+            if peers_total is not None:
+                leechers = max(0, peers_total - seeders)
 
             if not download_url and link:
                 if link.startswith("magnet:"):

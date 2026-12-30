@@ -29,6 +29,10 @@ function normTitleKey(v: string): string {
   return String(v || '').trim().toLowerCase().replace(/[\s·‧・•]+/g, '·');
 }
 
+function torrentKey(tor: TorrentResult): string {
+  return tor.info_hash || tor.download_url || tor.magnet_url || tor.title;
+}
+
 type ResFilter = '' | '2160P' | '1080P';
 type FeatFilter = '' | 'zh' | 'remux' | 'chs' | 'cht' | 'pack';
 
@@ -81,15 +85,16 @@ export function MediaDetailModal({
   const [torrents, setTorrents] = useState<TorrentResult[]>([]);
   const [groups, setGroups] = useState<SubgroupTorrentGroup[]>([]);
   const [searchNote, setSearchNote] = useState('');
-  const [pushingKey, setPushingKey] = useState('');
+  const [pushingKeys, setPushingKeys] = useState<Set<string>>(new Set());
   const [pushedKeys, setPushedKeys] = useState<Set<string>>(new Set());
-  const [subbingGroup, setSubbingGroup] = useState('');
+  const [subbingGroups, setSubbingGroups] = useState<Set<string>>(new Set());
   const [subbingMovie, setSubbingMovie] = useState(false);
   const [localSubbedGroups, setLocalSubbedGroups] = useState<Set<string>>(new Set());
   const [localMovieSubbed, setLocalMovieSubbed] = useState(false);
   const [resFilter, setResFilter] = useState<ResFilter>('');
   const [featFilter, setFeatFilter] = useState<FeatFilter>('');
   const [targetPreview, setTargetPreview] = useState('');
+  const [posterErr, setPosterErr] = useState(false);
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchSeqRef = useRef(0);
 
@@ -104,17 +109,22 @@ export function MediaDetailModal({
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
     setSearching(false);
+    setLoadingDetail(false);
     setDetail(item);
     setTorrents([]);
     setGroups([]);
     setSearchNote('');
     setSeason(initialSeason && initialSeason > 0 ? initialSeason : (item.seasons?.[0]?.season_number || 1));
+    setPushingKeys(new Set());
     setPushedKeys(new Set());
+    setSubbingGroups(new Set());
+    setSubbingMovie(false);
     setLocalSubbedGroups(new Set());
     setLocalMovieSubbed(false);
     setResFilter('');
     setFeatFilter('');
     setTargetPreview('');
+    setPosterErr(false);
 
     if (!itemId) return;
     let cancelled = false;
@@ -167,6 +177,9 @@ export function MediaDetailModal({
   };
   const activeItem = detailMatchesItem(detail, item) ? detail : item;
   const autoAnimeKind = activeItem?.media_type === 'anime' ? (activeItem.anime_kind || 'tv') : '';
+  const isSingleFilm =
+    activeItem?.media_type === 'movie' ||
+    (activeItem?.media_type === 'anime' && autoAnimeKind === 'movie');
 
   // Live server-rendered target library path preview
   const previewTitle = activeItem?.title || '';
@@ -201,6 +214,10 @@ export function MediaDetailModal({
       cancelled = true;
     };
   }, [open, previewMediaType, autoAnimeKind, previewTitle, previewOrig, previewYear, season, previewTmdb, previewBgm]);
+
+  useEffect(() => {
+    setPosterErr(false);
+  }, [activeItem?.poster_url, open]);
 
   // Keep ALL hooks strictly before any early return (fixes React #310 crash when clicking a poster!)
   const filteredTorrents = useMemo(() => {
@@ -246,9 +263,20 @@ export function MediaDetailModal({
 
   const isMovieSubscribed = useMemo(() => {
     if (localMovieSubbed) return true;
-    if (!activeItem || activeItem.media_type !== 'movie') return false;
+    if (!activeItem || !isSingleFilm) return false;
     return existingSubs.some(s => {
-      if (s.media_type !== 'movie') return false;
+      if (s.media_type !== activeItem.media_type) return false;
+      if (
+        activeItem.media_type === 'anime' &&
+        activeItem.anime_kind &&
+        s.anime_kind &&
+        activeItem.anime_kind !== s.anime_kind
+      ) {
+        return false;
+      }
+      const itemBgm = String(activeItem.bgm_id || '').trim();
+      const subBgm = String(s.bgm_id || '').trim();
+      if (itemBgm && subBgm) return itemBgm === subBgm;
       const itemTmdb = String(activeItem.tmdb_id || '').trim();
       const subTmdb = String(s.tmdb_id || '').trim();
       if (itemTmdb && subTmdb) return itemTmdb === subTmdb;
@@ -260,7 +288,7 @@ export function MediaDetailModal({
       const subYear = String(s.year || '').trim();
       return !itemYear || !subYear || itemYear === subYear;
     });
-  }, [activeItem, existingSubs, localMovieSubbed]);
+  }, [activeItem, existingSubs, localMovieSubbed, isSingleFilm]);
 
   const subscribedSubgroups = useMemo(() => {
     const out = new Set<string>(localSubbedGroups);
@@ -338,8 +366,12 @@ export function MediaDetailModal({
 
   const handleDownload = async (tor: TorrentResult) => {
     if (!activeItem) return;
-    const key = tor.info_hash || tor.download_url || tor.magnet_url || tor.title;
-    setPushingKey(key);
+    const key = torrentKey(tor);
+    setPushingKeys(prev => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
     try {
       await cinemaApi.createTask({
         media_type: activeItem.media_type,
@@ -376,29 +408,37 @@ export function MediaDetailModal({
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
-      setPushingKey('');
+      setPushingKeys(prev => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
   const handleSubscribeMovie = async () => {
-    if (!activeItem || activeItem.media_type !== 'movie') return;
+    if (!activeItem || !isSingleFilm) return;
     setSubbingMovie(true);
     try {
       await cinemaApi.createSubscription({
-        media_type: 'movie',
+        media_type: activeItem.media_type,
+        anime_kind: activeItem.media_type === 'anime' ? autoAnimeKind : '',
         tmdb_id: activeItem.tmdb_id,
+        bgm_id: activeItem.bgm_id,
         title: activeItem.title,
         original_title: activeItem.original_title || activeItem.title,
         year: activeItem.year,
         poster_url: activeItem.poster_url,
-        season: 0,
+        season: activeItem.media_type === 'anime' ? 1 : 0,
         total_episodes: 1,
         current_episode: 0,
         status: 'ongoing',
         enabled: true,
       });
       setLocalMovieSubbed(true);
-      toast(`已添加电影订阅「${activeItem.title}」，出源后将自动下载并推送 NTFY`);
+      toast(
+        `已添加${activeItem.media_type === 'anime' ? '剧场版' : '电影'}订阅「${activeItem.title}」，出源后将自动下载并推送 NTFY`,
+      );
       onSubscribed?.();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
@@ -408,10 +448,14 @@ export function MediaDetailModal({
   };
 
   const handleSubscribeSubgroup = async (grp: SubgroupTorrentGroup) => {
-    if (!activeItem || activeItem.media_type === 'movie') return;
+    if (!activeItem || isSingleFilm) return;
     const sg = grp.subgroup.trim();
     const key = sg.toLowerCase() || '__other__';
-    setSubbingGroup(key);
+    setSubbingGroups(prev => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
     try {
       const seasonInfo = activeItem.seasons?.find(s => s.season_number === season);
       const totalEps =
@@ -452,14 +496,15 @@ export function MediaDetailModal({
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     } finally {
-      setSubbingGroup('');
+      setSubbingGroups(prev => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
   if (!activeItem) return null;
-
-  const isSingleFilm =
-    activeItem.media_type === 'movie' || (activeItem.media_type === 'anime' && autoAnimeKind === 'movie');
 
   const autoKindTag =
     activeItem.media_type === 'anime'
@@ -483,10 +528,11 @@ export function MediaDetailModal({
         {/* Top Meta Strip */}
         <div className="flex flex-col sm:flex-row gap-4 p-3.5 bg-[var(--surface-2)] border border-[var(--border)]">
           <div className="w-[116px] shrink-0 aspect-[2/3] bg-[var(--surface-3)] border border-[var(--border-strong)] overflow-hidden self-start">
-            {activeItem.poster_url ? (
+            {activeItem.poster_url && !posterErr ? (
               <img
                 src={posterProxyUrl(activeItem.poster_url, true)}
                 alt={activeItem.title}
+                onError={() => setPosterErr(true)}
                 className="w-full h-full object-cover"
               />
             ) : (
@@ -569,7 +615,7 @@ export function MediaDetailModal({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap ml-auto">
-                {activeItem.media_type === 'movie' && (
+                {isSingleFilm && (
                   <Button
                     variant="outline"
                     disabled={subbingMovie || isMovieSubscribed}
@@ -674,13 +720,13 @@ export function MediaDetailModal({
             ) : (
             <div className="divide-y divide-[var(--border)]">
               {filteredTorrents.map((tor, i) => {
-                const key = tor.info_hash || tor.download_url || tor.magnet_url || `${tor.title}-${i}`;
-                const busy = pushingKey === key;
+                const key = torrentKey(tor);
+                const busy = pushingKeys.has(key);
                 const done = pushedKeys.has(key);
                 const sz = fmtSize(tor.size_bytes);
                 return (
                   <div
-                    key={key}
+                    key={`${key}-${i}`}
                     className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[var(--surface)] transition-colors"
                   >
                     <div className="min-w-0 flex-1">
@@ -755,7 +801,7 @@ export function MediaDetailModal({
               {filteredGroups.map(grp => {
                 const grpKey = grp.subgroup.toLowerCase() || '__other__';
                 const alreadySub = subscribedSubgroups.has(grpKey);
-                const isSubbing = subbingGroup === grpKey;
+                const isSubbing = subbingGroups.has(grpKey);
                 return (
                   <div key={grpKey} className="p-3 bg-[var(--surface)] flex flex-col gap-2.5">
                     <div className="flex items-center justify-between gap-2.5 flex-wrap pb-2 border-b border-[var(--border)]">
@@ -808,8 +854,8 @@ export function MediaDetailModal({
                     {/* Uniform Episode Click-to-Download Chips (Zero 0KB noise) */}
                     <div className="flex flex-wrap gap-1.5">
                       {grp.items.map((tor, idx) => {
-                        const key = tor.info_hash || tor.download_url || tor.magnet_url || `${tor.title}-${idx}`;
-                        const busy = pushingKey === key;
+                        const key = torrentKey(tor);
+                        const busy = pushingKeys.has(key);
                         const done = pushedKeys.has(key);
                         const epLabel = tor.is_pack
                           ? (tor.pack_label || '合集')
@@ -822,7 +868,7 @@ export function MediaDetailModal({
                         const metaParts = [tor.resolution, sz].filter(Boolean).join(' · ');
                         return (
                           <button
-                            key={key}
+                            key={`${key}-${idx}`}
                             type="button"
                             disabled={busy || done}
                             title={`${tor.title}\n来源: ${tor.indexer_name}${sz ? ` | 体积: ${sz}` : ''}${tor.seeders > 0 ? ` | 做种: ${tor.seeders}` : ''}\n点击直接下载并整理入库`}

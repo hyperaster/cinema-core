@@ -32,6 +32,7 @@ interface SettingsPageProps {
 
 type SectionKey = 'downloader' | 'proxy' | 'metadata' | 'policy' | 'organizer' | 'media_server' | 'ntfy';
 type TemplateKey = 'tpl_unified' | 'tpl_movie' | 'tpl_tv' | 'tpl_anime_tv' | 'tpl_ova';
+type SecretSettingKey = 'qb_password' | 'tmdb_api_key' | 'bgm_token' | 'media_server_api_key' | 'ntfy_token';
 
 const DOWNLOADER_OPTIONS: Array<{ value: DownloaderType; label: string }> = [
   { value: 'qbittorrent', label: 'QBITTORRENT' },
@@ -83,6 +84,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
 
   const [form, setForm] = useState<SettingsData | null>(null);
   const [saved, setSaved] = useState<SettingsData | null>(null);
+  const [loadError, setLoadError] = useState('');
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const [excludeText, setExcludeText] = useState('');
   const [savedExcludeText, setSavedExcludeText] = useState('');
@@ -105,6 +107,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     return () => mq.removeEventListener('change', onChange);
   }, []);
   const load = useCallback(async () => {
+    setLoadError('');
     try {
       const res = await cinemaApi.getSettings();
       const kwStr = (res.settings.global_exclude_keywords || []).join(', ');
@@ -120,9 +123,12 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
       setPreviews(res.previews);
       setExcludeText(kwStr);
       setSavedExcludeText(kwStr);
+      setLoadError('');
       onDirtyChange(false);
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setLoadError(message);
+      toast(message);
     }
   }, [toast, onDirtyChange]);
 
@@ -238,15 +244,27 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     setForm(prev => (prev ? { ...prev, [key]: val } : prev));
   };
 
+  const secretSavePatch = useCallback(
+    (key: SecretSettingKey, trim = false): Record<string, unknown> => {
+      if (!form || !saved) return {};
+      const current = trim ? String(form[key] || '').trim() : String(form[key] || '');
+      const previous = trim ? String(saved[key] || '').trim() : String(saved[key] || '');
+      if (current === previous) return {};
+      if (!current && previous) return { [key]: '', [`clear_${key}`]: true };
+      if (!current) return {};
+      return { [key]: current };
+    },
+    [form, saved],
+  );
+
   const buildMediaServerDraft = useCallback(() => {
     if (!form) return {};
     return {
       media_server_type: form.media_server_type || 'emby',
       media_server_url: (form.media_server_url || '').trim(),
-      media_server_api_key: (form.media_server_api_key || '').trim(),
-      clear_media_server_api_key: form.media_server_api_key === '' && Boolean(saved?.media_server_api_key),
+      ...secretSavePatch('media_server_api_key', true),
     };
-  }, [form, saved]);
+  }, [form, secretSavePatch]);
 
   const fetchLibraries = useCallback(
     async (manual = false) => {
@@ -275,12 +293,16 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
   );
 
   useEffect(() => {
-    if (!form || autoFetchedLibsRef.current) return;
-    if (form.media_server_url.trim() && form.media_server_api_key_set) {
+    if (!form || !saved || autoFetchedLibsRef.current) return;
+    const matchesSaved =
+      form.media_server_type === saved.media_server_type &&
+      (form.media_server_url || '').trim() === (saved.media_server_url || '').trim() &&
+      form.media_server_api_key === saved.media_server_api_key;
+    if (matchesSaved && (saved.media_server_url || '').trim() && saved.media_server_api_key_set) {
       autoFetchedLibsRef.current = true;
       void fetchLibraries(false);
     }
-  }, [form, fetchLibraries]);
+  }, [form, saved, fetchLibraries]);
 
   const handleUpdateDisplay = async (
     next: Partial<Pick<SettingsData, 'browse_layout' | 'card_density' | 'page_size'>>,
@@ -417,7 +439,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                           ntfy_host: form.ntfy_host.trim(),
                           ntfy_base: form.ntfy_base.trim(),
                           ntfy_topic: form.ntfy_topic.trim(),
-                          ntfy_token: form.ntfy_token.trim(),
+                          ...secretSavePatch('ntfy_token', true),
                         }
                       : undefined,
                   );
@@ -430,6 +452,17 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
   };
 
   if (!form || !saved) {
+    if (loadError) {
+      return (
+        <section key="settings-error" className="ef-anim-page w-full py-12 px-4 text-center flex flex-col items-center gap-3">
+          <div className="text-[14px] font-extrabold text-[var(--danger)]">系统设置加载失败</div>
+          <p className="m-0 max-w-[520px] text-[12.5px] text-[var(--text-2)] break-all">{loadError}</p>
+          <Button size="sm" variant="outline" onClick={() => void load()}>
+            重新加载
+          </Button>
+        </section>
+      );
+    }
     return (
       <section key="settings-loading" className="ef-anim-page w-full py-16 text-center ef-mono text-[12px] text-[var(--text-3)] ef-anim-pulse">
         正在加载系统设置...
@@ -735,8 +768,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                         qb_tag_tv: form.qb_tag_tv ?? '',
                         qb_tag_anime: form.qb_tag_anime ?? '',
                         qb_username: form.qb_username,
-                        qb_password: form.qb_password,
-                        clear_qb_password: form.qb_password === '' && Boolean(saved.qb_password),
+                        ...secretSavePatch('qb_password'),
                         qb_save_root: form.qb_save_root,
                         qb_remote_root: form.qb_remote_root,
                         qb_auto_delete_completed: form.qb_auto_delete_completed ?? true,
@@ -838,8 +870,8 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           className="cm-panel"
           idx="03"
           title="METADATA // 元数据接口"
-          tag={dirtyMetadata ? 'UNSAVED' : form.tmdb_api_key ? 'READY' : 'UNSET'}
-          tagTone={dirtyMetadata ? 'warn' : form.tmdb_api_key ? 'ok' : ''}
+          tag={dirtyMetadata ? 'UNSAVED' : form.tmdb_api_key || form.tmdb_api_key_set ? 'READY' : 'UNSET'}
+          tagTone={dirtyMetadata ? 'warn' : form.tmdb_api_key || form.tmdb_api_key_set ? 'ok' : ''}
         >
           <div className="flex flex-col gap-3">
             <Field
@@ -879,10 +911,8 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                     void saveSection(
                       'metadata',
                       {
-                        tmdb_api_key: form.tmdb_api_key,
-                        clear_tmdb_api_key: form.tmdb_api_key === '' && Boolean(saved.tmdb_api_key),
-                        bgm_token: form.bgm_token,
-                        clear_bgm_token: form.bgm_token === '' && Boolean(saved.bgm_token),
+                        ...secretSavePatch('tmdb_api_key'),
+                        ...secretSavePatch('bgm_token'),
                       },
                       '元数据配置已保存',
                     )
@@ -1216,9 +1246,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                       {
                         media_server_type: form.media_server_type,
                         media_server_url: form.media_server_url,
-                        media_server_api_key: form.media_server_api_key,
-                        clear_media_server_api_key:
-                          form.media_server_api_key === '' && Boolean(saved.media_server_api_key),
+                        ...secretSavePatch('media_server_api_key'),
                         inventory_monitor_enabled: form.inventory_monitor_enabled ?? true,
                         emby_lib_movie: form.emby_lib_movie || '',
                         emby_lib_tv: form.emby_lib_tv || '',
@@ -1307,8 +1335,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                         ntfy_host: form.ntfy_host.trim(),
                         ntfy_base: form.ntfy_base.trim(),
                         ntfy_topic: form.ntfy_topic.trim(),
-                        ntfy_token: form.ntfy_token.trim(),
-                        clear_ntfy_token: form.ntfy_token.trim() === '' && Boolean(saved.ntfy_token),
+                        ...secretSavePatch('ntfy_token', true),
                       },
                       'NTFY 通知推送配置已保存',
                     )

@@ -78,6 +78,7 @@ class RssIndexer(BaseIndexer):
             size_bytes = 0
             seeders = 0
             leechers = 0
+            peers_total: int | None = None
             info_hash = ""
             pub_raw = _child_text(node, ("pubdate", "published", "updated"))
 
@@ -136,11 +137,14 @@ class RssIndexer(BaseIndexer):
                     elif aname == "seeders":
                         seeders = parse_int(aval)
                     elif aname == "peers":
-                        leechers = max(0, parse_int(aval) - seeders)
+                        peers_total = parse_int(aval)
                     elif aname == "infohash":
                         info_hash = aval.lower()
                     elif aname == "magneturl":
                         magnet_url = aval
+
+            if peers_total is not None:
+                leechers = max(0, peers_total - seeders)
 
             if not download_url and details_url.lower().endswith(".torrent"):
                 download_url = details_url

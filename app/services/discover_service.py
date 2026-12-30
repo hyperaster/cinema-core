@@ -442,6 +442,12 @@ class DiscoverService:
 
     def get_detail(self, media_type: str, item_id: str, source: str = "", anime_kind: str = "") -> dict[str, Any]:
         mt = media_type.lower()
+        if mt not in ("movie", "tv", "anime"):
+            raise ValueError("不支持的媒体频道")
+        clean_id = str(item_id or "").strip()
+        if not re.fullmatch(r"[0-9]{1,18}", clean_id):
+            raise ValueError("无效的条目编号")
+        item_id = clean_id
         if source == "bangumi" or (mt == "anime" and source != "tmdb"):
             item = self.bgm.get_detail(item_id)
             item["release_status"] = compute_release_status(item, "anime")

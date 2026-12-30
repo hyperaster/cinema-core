@@ -19,8 +19,8 @@ _RANGE_PATTERNS = [
     re.compile(r"S\d{1,2}\s*E(?P<start>\d{1,3})\s*[-~～—–]\s*E?(?P<end>\d{1,3})(?![0-9])", re.I),
     re.compile(r"第\s*(?P<start>\d{1,3})\s*[-~～—–]\s*(?P<end>\d{1,3})\s*[话話集回]"),
     re.compile(r"(?<![A-Za-z0-9])EP?\.?\s*(?P<start>\d{1,3})\s*[-~～—–]\s*E?P?\.?(?P<end>\d{1,3})(?![A-Za-z0-9])", re.I),
-    re.compile(r"[\[\(【]\s*(?:BD\s*|WEB\s*|TV\s*)?(?P<start>\d{1,3})\s*[-~～—–]\s*(?P<end>\d{1,3})(?:\s*(?:END|Fin|完|\+.*))?\s*[\]\)】]", re.I),
-    re.compile(r"(?:^|[\s_])(?P<start>0?\d{1,2})[-~～—–](?P<end>\d{1,3})(?:\s*(?:END|Fin|完))?(?=$|[\s_\[\(（【\.])", re.I),
+    re.compile(r"[\[\(【]\s*(?:BD\s*|WEB\s*|TV\s*)?(?P<start>\d{1,3})\s*[-~～—–]\s*(?P<end>\d{1,3})(?:\s*(?:END|Fin|完|合集|全集|\+.*))?\s*[\]\)】]", re.I),
+    re.compile(r"(?:^|[\s_\.])(?P<start>0?\d{1,2})[-~～—–](?P<end>\d{1,3})(?:\s*(?:END|Fin|完))?(?=$|[\s_\[\(（【\.])", re.I),
 ]
 
 _PACK_KEYWORD_RE = re.compile(
@@ -82,10 +82,13 @@ _EPISODE_PATTERNS = [
     re.compile(r"(?<![A-Za-z0-9])EP\.?\s*(?P<ep>\d{1,4})(?:v\d)?(?![A-Za-z0-9])", re.I),
     re.compile(r"[\[\(【]\s*(?P<ep>\d{1,3})(?:v\d)?(?:\s*END|\s*Fin|\s*完)?\s*[\]\)】]", re.I),
     re.compile(r"(?:^|[\s\-_])-\s*(?P<ep>\d{1,3})(?:v\d)?(?:\s*END|\s*Fin|\s*完)?(?=$|[\s\-_\[\(（【\.])", re.I),
-    re.compile(r"[\s_]+(?P<ep>\d{2,3})(?:v\d)?(?:\s*END|\s*Fin|\s*完)?(?=$|[\s\-_\[\(（【\.])", re.I),
+    re.compile(r"[\s._]+(?P<ep>\d{2,3})(?:v\d)?(?:\s*END|\s*Fin|\s*完)?(?=$|[\s\-_\[\(（【\.])", re.I),
 ]
 
-_OVA_RE = re.compile(r"(^|[\s._\-\[\(【])(OVA|OAD|SP|Special)\s*(?P<ep>\d{1,3})?([\s._\-\]\)】]|$)", re.I)
+_OVA_RE = re.compile(
+    r"(^|[\s._\-\[\(【])(OVA|OAD|SP|Special)(?:[\s._\-]*(?P<ep>\d{1,3}))?([\s._\-\]\)】]|$)",
+    re.I,
+)
 
 _SUB_LANG_PATTERNS = [
     (re.compile(r"\.(sc|chs|zh-?hans|gb|简|简体)\b", re.I), "sc"),
@@ -267,6 +270,11 @@ def extract_season_episode(
         ep = int(m_se.group("ep")) + int(episode_offset)
         if ep >= 0:
             return s, ep, is_ova
+
+    if ova_m and ova_m.group("ep"):
+        ep = int(ova_m.group("ep")) + int(episode_offset)
+        if 0 <= ep <= 2000:
+            return 0, ep, True
 
     cleaned = _strip_noise(stem)
     eff_season = word_season if word_season is not None else default_season

@@ -64,6 +64,10 @@ class QBittorrentClient(BaseDownloader):
                 raise DownloaderError(f"QBITTORRENT 登录失败: {txt or '凭证无效'}")
         except DownloaderError:
             raise
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise DownloaderError(f"QBITTORRENT 登录失败: 账号或密码错误 (HTTP {e.code})")
+            raise DownloaderError(f"连接 QBITTORRENT 失败: {e}")
         except Exception as e:
             raise DownloaderError(f"连接 QBITTORRENT 失败: {e}")
 

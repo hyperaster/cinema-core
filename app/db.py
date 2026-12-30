@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import secrets
 import sqlite3
@@ -11,7 +12,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
-from app.config import DEFAULT_SETTINGS, SECRET_SETTING_KEYS
+from app.config import DEFAULT_SETTINGS, SECRET_SETTING_KEYS, is_secret_placeholder
 
 SCHEMA_VERSION = 1
 
@@ -29,6 +30,63 @@ def _coerce_int(value: Any, default: int = 0, *, field: str = "数值", minimum:
     if minimum is not None:
         n = max(minimum, n)
     return n
+
+
+def _coerce_bool(value: Any, default: bool = False, *, field: str = "开关") -> bool:
+    """Parse API boolean fields without treating the string "false" as truthy."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("1", "true", "yes", "on", "enabled"):
+            return True
+        if s in ("0", "false", "no", "off", "disabled", ""):
+            return False
+    raise ValueError(f"{field}必须为布尔值")
+
+
+def _coerce_str_list(value: Any, *, field: str = "列表") -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, (str, dict)):
+        raise ValueError(f"{field}必须为数组")
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{field}必须为数组")
+    out: list[str] = []
+    for item in value:
+        if item is None:
+            continue
+        s = str(item).strip()
+        if s:
+            out.append(s)
+    return out
+
+
+def _coerce_id_list(value: Any, *, field: str = "索引器编号列表") -> list[int]:
+    if value is None:
+        return []
+    if isinstance(value, (str, dict, bytes)):
+        raise ValueError(f"{field}必须为数组")
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{field}必须为数组")
+    out: list[int] = []
+    for item in value:
+        if isinstance(item, bool):
+            raise ValueError(f"{field}仅支持整数编号")
+        if isinstance(item, int):
+            n = item
+        elif isinstance(item, str) and item.strip().isdigit():
+            n = int(item.strip())
+        else:
+            raise ValueError(f"{field}仅支持整数编号")
+        if n < 0:
+            raise ValueError(f"{field}不能包含负数")
+        out.append(n)
+    return out
 
 _MIGRATION_V1 = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -254,10 +312,13 @@ class DataStore:
             raise ValueError("账号长度需为 2 至 48 位且不含空格")
         now = _now()
         with self._conn() as con:
-            con.execute(
-                "UPDATE users SET username = ?, updated_at = ? WHERE id = ?",
-                (uname, now, int(uid)),
-            )
+            try:
+                con.execute(
+                    "UPDATE users SET username = ?, updated_at = ? WHERE id = ?",
+                    (uname, now, int(uid)),
+                )
+            except sqlite3.IntegrityError:
+                raise ValueError("该登录账号已被占用")
         return self.get_user_by_id(uid) or {}
 
     def update_password(self, uid: int, new_hash: str) -> dict[str, Any]:
@@ -294,6 +355,7 @@ class DataStore:
 
     @staticmethod
     def _sanitize_display_setting(key: str, val: Any) -> Any:
+        default = DEFAULT_SETTINGS.get(key)
         if key == "browse_layout":
             return "waterfall" if str(val or "").strip().lower() == "waterfall" else "pagination"
         if key == "card_density":
@@ -313,7 +375,7 @@ class DataStore:
             if n <= 90:
                 return 80
             return 100
-        if key in ("qb_auto_delete_completed", "inventory_monitor_enabled", "auto_delete_organized_task"):
+        if isinstance(default, bool):
             if isinstance(val, bool):
                 return val
             if isinstance(val, (int, float)):
@@ -324,7 +386,20 @@ class DataStore:
                     return True
                 if s in ("0", "false", "no", "off", "disabled", ""):
                     return False
-            return True
+            return default
+        if key == "global_exclude_keywords":
+            if isinstance(val, str):
+                raw_items: Any = val.replace("\n", ",").split(",")
+            elif isinstance(val, (list, tuple)):
+                raw_items = val
+            else:
+                raw_items = default if isinstance(default, list) else []
+            out: list[str] = []
+            for item in raw_items:
+                kw = str(item or "").strip()
+                if kw and kw not in out:
+                    out.append(kw)
+            return out
         if key in ("emby_lib_movie", "emby_lib_tv", "emby_lib_anime"):
             return str(val or "").strip()[:128]
         if key in ("qb_tag_movie", "qb_tag_tv", "qb_tag_anime"):
@@ -345,6 +420,8 @@ class DataStore:
             except (TypeError, ValueError):
                 return default
             return max(lo, min(hi, n))
+        if isinstance(default, str):
+            return "" if val is None else str(val)
         return val
 
     def get_settings(self) -> dict[str, Any]:
@@ -380,24 +457,21 @@ class DataStore:
         return out
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
-        current = self.get_settings()
         now = _now()
-        effective_patch = dict(patch)
-        # Keep legacy ntfy_url in sync when ntfy_host / ntfy_base are updated
-        if "ntfy_host" in effective_patch or "ntfy_base" in effective_patch:
-            nh = str(effective_patch.get("ntfy_host", current.get("ntfy_host") or "")).strip()
-            nb = str(effective_patch.get("ntfy_base", current.get("ntfy_base") or "")).strip()
-            effective_patch["ntfy_url"] = nh or nb
-        # Keep legacy tpl_series aligned if tpl_tv is updated without explicit tpl_series
-        if "tpl_tv" in effective_patch and "tpl_series" not in effective_patch:
-            effective_patch["tpl_series"] = effective_patch["tpl_tv"]
-
         with self._conn() as con:
+            current = self.get_settings()
+            effective_patch = dict(patch)
+            # Keep legacy ntfy_url in sync when ntfy_host / ntfy_base are updated
+            if "ntfy_host" in effective_patch or "ntfy_base" in effective_patch:
+                nh = str(effective_patch.get("ntfy_host", current.get("ntfy_host") or "")).strip()
+                nb = str(effective_patch.get("ntfy_base", current.get("ntfy_base") or "")).strip()
+                effective_patch["ntfy_url"] = nh or nb
+            # Keep legacy tpl_series aligned if tpl_tv is updated without explicit tpl_series
+            if "tpl_tv" in effective_patch and "tpl_series" not in effective_patch:
+                effective_patch["tpl_series"] = effective_patch["tpl_tv"]
+
             for key, val in effective_patch.items():
                 if key not in DEFAULT_SETTINGS:
-                    continue
-                # Preserve existing secret when client sends empty string unless explicitly cleared via clear_<key>
-                if key in SECRET_SETTING_KEYS and val == "" and not effective_patch.get(f"clear_{key}"):
                     continue
                 val = self._sanitize_display_setting(key, val)
                 current[key] = val
@@ -414,7 +488,7 @@ class DataStore:
                         "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
                         (key, json.dumps(""), now),
                     )
-        return current
+        return self.get_settings()
 
     # ---- Indexers ----
 
@@ -456,6 +530,10 @@ class DataStore:
         if adapter not in ("yaml", "rss", "torznab"):
             raise ValueError("索引器类型仅支持 yaml / rss / torznab")
         cats = self._normalize_categories(payload.get("categories"))
+        enabled = _coerce_bool(payload.get("enabled"), True, field="启用状态")
+        use_proxy = _coerce_bool(payload.get("use_proxy"), False, field="代理开关")
+        raw_api_key = str(payload.get("api_key") or "").strip()
+        api_key = "" if is_secret_placeholder(raw_api_key) else raw_api_key
         now = _now()
         with self._conn() as con:
             try:
@@ -466,13 +544,13 @@ class DataStore:
                     (
                         name,
                         adapter,
-                        1 if payload.get("enabled", True) else 0,
+                        1 if enabled else 0,
                         json.dumps(cats),
                         str(payload.get("base_url") or "").strip(),
-                        str(payload.get("api_key") or "").strip(),
+                        api_key,
                         str(payload.get("rss_url") or "").strip(),
                         str(payload.get("yaml_content") or ""),
-                        1 if payload.get("use_proxy", False) else 0,
+                        1 if use_proxy else 0,
                         _coerce_int(payload.get("priority"), 50, field="优先级"),
                         max(5, min(90, _coerce_int(payload.get("timeout_sec"), 20, field="超时时间"))),
                         now,
@@ -496,10 +574,14 @@ class DataStore:
             raise ValueError("索引器类型仅支持 yaml / rss / torznab")
         cats = self._normalize_categories(payload.get("categories", existing["categories"]))
         api_key = existing["api_key"]
-        if "api_key" in payload:
+        if payload.get("clear_api_key"):
+            api_key = ""
+        elif "api_key" in payload:
             raw_key = str(payload["api_key"] or "").strip()
-            if raw_key or payload.get("clear_api_key"):
-                api_key = "" if payload.get("clear_api_key") else raw_key
+            if raw_key and not is_secret_placeholder(raw_key):
+                api_key = raw_key
+        enabled = _coerce_bool(payload.get("enabled"), bool(existing["enabled"]), field="启用状态")
+        use_proxy = _coerce_bool(payload.get("use_proxy"), bool(existing["use_proxy"]), field="代理开关")
         now = _now()
         with self._conn() as con:
             try:
@@ -510,13 +592,13 @@ class DataStore:
                     (
                         name,
                         adapter,
-                        1 if payload.get("enabled", existing["enabled"]) else 0,
+                        1 if enabled else 0,
                         json.dumps(cats),
                         str(payload.get("base_url", existing["base_url"]) or "").strip(),
                         api_key,
                         str(payload.get("rss_url", existing["rss_url"]) or "").strip(),
                         str(payload.get("yaml_content", existing["yaml_content"]) or ""),
-                        1 if payload.get("use_proxy", existing["use_proxy"]) else 0,
+                        1 if use_proxy else 0,
                         _coerce_int(payload.get("priority", existing["priority"]), int(existing["priority"]), field="优先级"),
                         max(5, min(90, _coerce_int(payload.get("timeout_sec", existing["timeout_sec"]), int(existing["timeout_sec"]), field="超时时间"))),
                         now,
@@ -580,6 +662,20 @@ class DataStore:
 
     def create_task(self, payload: dict[str, Any]) -> dict[str, Any]:
         now = _now()
+        raw_progress = payload.get("progress")
+        if raw_progress in (None, ""):
+            progress = 0.0
+        else:
+            if isinstance(raw_progress, bool):
+                raise ValueError("progress必须为数值")
+            try:
+                progress = float(raw_progress)
+            except (TypeError, ValueError):
+                raise ValueError("progress必须为数值")
+            if not math.isfinite(progress):
+                raise ValueError("progress必须为有限数值")
+            progress = max(0.0, min(100.0, progress))
+        is_season_pack = _coerce_bool(payload.get("is_season_pack"), False, field="合集标记")
         with self._conn() as con:
             cur = con.execute(
                 "INSERT INTO download_tasks("
@@ -604,7 +700,7 @@ class DataStore:
                     _coerce_int(payload.get("season"), 1, field="季号", minimum=0),
                     _coerce_int(payload.get("episode"), 0, field="集号", minimum=0),
                     _coerce_int(payload.get("episode_offset"), 0, field="集偏移"),
-                    1 if payload.get("is_season_pack") else 0,
+                    1 if is_season_pack else 0,
                     _coerce_int(payload.get("indexer_id"), 0, field="indexer_id"),
                     str(payload.get("indexer_name") or ""),
                     str(payload.get("download_url") or ""),
@@ -612,7 +708,7 @@ class DataStore:
                     str(payload.get("target_path") or ""),
                     str(payload.get("organize_mode") or "move"),
                     str(payload.get("status") or "queued"),
-                    float(payload.get("progress") or 0.0),
+                    progress,
                     _coerce_int(payload.get("size_bytes"), 0, field="size_bytes", minimum=0),
                     str(payload.get("error_msg") or ""),
                     json.dumps(payload.get("files") or [], ensure_ascii=False),
@@ -840,9 +936,13 @@ class DataStore:
             anime_kind = ""
         status = str(payload.get("status") or "ongoing").strip().lower()
         if status not in ("ongoing", "completed", "paused"):
-            status = "ongoing"
+            raise ValueError("订阅状态仅支持 ongoing / completed / paused")
         total_eps = 1 if media_type == "movie" else _coerce_int(payload.get("total_episodes"), 0, field="总集数", minimum=0)
         season_num = 0 if media_type == "movie" else _coerce_int(payload.get("season"), 1, field="季号", minimum=0)
+        enabled = _coerce_bool(payload.get("enabled"), True, field="启用状态")
+        indexer_ids = _coerce_id_list(payload.get("indexer_ids"))
+        include_rules = _coerce_str_list(payload.get("include_rules"), field="包含规则")
+        exclude_rules = _coerce_str_list(payload.get("exclude_rules"), field="排除规则")
         now = _now()
         with self._conn() as con:
             cur = con.execute(
@@ -866,12 +966,12 @@ class DataStore:
                     _coerce_int(payload.get("current_episode"), 0, field="当前集数", minimum=0),
                     _coerce_int(payload.get("episode_offset"), 0, field="集偏移"),
                     status,
-                    1 if payload.get("enabled", True) else 0,
-                    json.dumps([int(x) for x in (payload.get("indexer_ids") or []) if str(x).isdigit()]),
+                    1 if enabled else 0,
+                    json.dumps(indexer_ids),
                     str(payload.get("rss_url") or "").strip(),
                     str(payload.get("subgroup") or "").strip(),
-                    json.dumps([str(x).strip() for x in (payload.get("include_rules") or []) if str(x).strip()], ensure_ascii=False),
-                    json.dumps([str(x).strip() for x in (payload.get("exclude_rules") or []) if str(x).strip()], ensure_ascii=False),
+                    json.dumps(include_rules, ensure_ascii=False),
+                    json.dumps(exclude_rules, ensure_ascii=False),
                     _coerce_int(payload.get("last_episode_at"), 0, field="last_episode_at", minimum=0),
                     0,
                     now,
@@ -898,11 +998,23 @@ class DataStore:
             old_k = str(existing.get("anime_kind") or "").strip().lower()
             return old_k if old_k in ("tv", "movie", "ova") else "tv"
 
+        def _title(v: Any) -> str:
+            value = str(v or "").strip()
+            if not value:
+                raise ValueError("订阅作品标题不能为空")
+            return value
+
+        def _status(v: Any) -> str:
+            value = str(v or "").strip().lower()
+            if value not in ("ongoing", "completed", "paused"):
+                raise ValueError("订阅状态仅支持 ongoing / completed / paused")
+            return value
+
         mapping = {
             "anime_kind": _normalize_anime_kind,
             "tmdb_id": lambda v: str(v or "").strip(),
             "bgm_id": lambda v: str(v or "").strip(),
-            "title": lambda v: str(v or "").strip(),
+            "title": _title,
             "original_title": lambda v: str(v or "").strip(),
             "year": lambda v: str(v or "").strip(),
             "poster_url": lambda v: str(v or "").strip(),
@@ -910,8 +1022,8 @@ class DataStore:
             "total_episodes": lambda v: _coerce_int(v, int(existing.get("total_episodes") or 0), field="总集数", minimum=0),
             "current_episode": lambda v: _coerce_int(v, int(existing.get("current_episode") or 0), field="当前集数", minimum=0),
             "episode_offset": lambda v: _coerce_int(v, int(existing.get("episode_offset") or 0), field="集偏移"),
-            "status": lambda v: str(v) if str(v) in ("ongoing", "completed", "paused") else existing["status"],
-            "enabled": lambda v: 1 if v else 0,
+            "status": _status,
+            "enabled": lambda v: 1 if _coerce_bool(v, bool(existing.get("enabled")), field="启用状态") else 0,
             "rss_url": lambda v: str(v or "").strip(),
             "subgroup": lambda v: str(v or "").strip(),
             "last_episode_at": lambda v: _coerce_int(v, int(existing.get("last_episode_at") or 0), field="last_episode_at", minimum=0),
@@ -923,13 +1035,13 @@ class DataStore:
                 vals.append(conv(payload[k]))
         if "indexer_ids" in payload:
             sets.append("indexer_ids_json = ?")
-            vals.append(json.dumps([int(x) for x in (payload["indexer_ids"] or []) if str(x).isdigit()]))
+            vals.append(json.dumps(_coerce_id_list(payload["indexer_ids"])))
         if "include_rules" in payload:
             sets.append("include_rules_json = ?")
-            vals.append(json.dumps([str(x).strip() for x in (payload["include_rules"] or []) if str(x).strip()], ensure_ascii=False))
+            vals.append(json.dumps(_coerce_str_list(payload["include_rules"], field="包含规则"), ensure_ascii=False))
         if "exclude_rules" in payload:
             sets.append("exclude_rules_json = ?")
-            vals.append(json.dumps([str(x).strip() for x in (payload["exclude_rules"] or []) if str(x).strip()], ensure_ascii=False))
+            vals.append(json.dumps(_coerce_str_list(payload["exclude_rules"], field="排除规则"), ensure_ascii=False))
         if not sets:
             return existing
         sets.append("updated_at = ?")
@@ -948,7 +1060,7 @@ class DataStore:
         cutoff = _now() - 600
         with self._conn() as con:
             rows = con.execute(
-                "SELECT season, episode FROM download_tasks WHERE subscription_id = ? AND status != 'failed' "
+                "SELECT season, episode FROM download_tasks WHERE subscription_id = ? "
                 "AND NOT (torrent_hash = '' AND status = 'downloading' AND created_at < ?)",
                 (int(sub_id), cutoff),
             ).fetchall()

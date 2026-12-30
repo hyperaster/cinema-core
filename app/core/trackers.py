@@ -45,7 +45,19 @@ _NEXT_FETCH_AT: float = 0.0
 
 
 def _dedup_key(tracker: str) -> str:
-    return tracker.strip().rstrip("/").lower()
+    """Normalize tracker URLs to host[:port] so UDP/HTTP variants of the same tracker dedupe."""
+    raw = tracker.strip().rstrip("/")
+    if not raw:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        host = (parts.hostname or "").lower()
+        if host:
+            port = parts.port
+            return f"{host}:{port}" if port else host
+    except ValueError:
+        pass
+    return raw.lower()
 
 
 def _merge_trackers(remote: Iterable[str]) -> list[str]:

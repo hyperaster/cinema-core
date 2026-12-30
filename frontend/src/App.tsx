@@ -1,4 +1,4 @@
-import { Component, type ReactNode, useCallback, useEffect, useState } from 'react';
+import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cinemaApi, setOnAuthRequired } from './api/client';
 import type { AuthMeResponse, BrowseLayout, CardDensity, PosterPageSize, SystemStatus, UserInfo } from './api/types';
 import { MediaChannelPage } from './components/cinema/MediaChannelPage';
@@ -89,6 +89,12 @@ function CinemaHubWorkspace({
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [displayPrefs, setDisplayPrefs] = useState(loadCachedDisplayPrefs);
   const [settingsDirty, setSettingsDirty] = useState(false);
+  const statusSeqRef = useRef(0);
+
+  const visibleNavItems = useMemo(
+    () => (user.is_admin ? NAV_ITEMS : NAV_ITEMS.filter(n => n.id !== 'indexers' && n.id !== 'settings')),
+    [user.is_admin],
+  );
 
   const applyDisplayPrefs = useCallback(
     (browseLayout: BrowseLayout, pageSize: PosterPageSize, cardDensity: CardDensity = 'standard') => {
@@ -106,8 +112,10 @@ function CinemaHubWorkspace({
   );
 
   const loadStatus = useCallback(async () => {
+    const seq = ++statusSeqRef.current;
     try {
       const st = await cinemaApi.systemStatus();
+      if (seq !== statusSeqRef.current) return;
       setStatus(st);
       if (st.browse_layout || st.page_size || st.card_density) {
         applyDisplayPrefs(
@@ -133,9 +141,15 @@ function CinemaHubWorkspace({
   }, [activeTab]);
 
   useEffect(() => {
+    if (!user.is_admin && (activeTab === 'indexers' || activeTab === 'settings')) {
+      setActiveTab('movies');
+    }
+  }, [user.is_admin, activeTab]);
+
+  useEffect(() => {
     const fav = document.getElementById('ef-favicon') as HTMLLinkElement | null;
     if (fav) {
-      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.5.6' : '/icons/icon-dark-256.png?v=0.5.6';
+      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.5.7' : '/icons/icon-dark-256.png?v=0.5.7';
     }
   }, [theme]);
 
@@ -154,6 +168,7 @@ function CinemaHubWorkspace({
   const handleSelectTab = useCallback(
     async (nextTab: TabId) => {
       if (nextTab === activeTab) return;
+      if (!user.is_admin && (nextTab === 'indexers' || nextTab === 'settings')) return;
       if (activeTab === 'settings' && settingsDirty) {
         const ok = await confirm({
           title: '存在未保存的系统设置',
@@ -167,7 +182,7 @@ function CinemaHubWorkspace({
       setActiveTab(nextTab);
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     },
-    [activeTab, settingsDirty, confirm],
+    [activeTab, settingsDirty, confirm, user.is_admin],
   );
 
   const sysMeta = [
@@ -181,11 +196,11 @@ function CinemaHubWorkspace({
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.5.6'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.5.7'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
-      brandIconLight="/icons/icon-light-256.png?v=0.5.6"
-      brandIconDark="/icons/icon-dark-256.png?v=0.5.6"
-      navItems={NAV_ITEMS}
+      brandIconLight="/icons/icon-light-256.png?v=0.5.7"
+      brandIconDark="/icons/icon-dark-256.png?v=0.5.7"
+      navItems={visibleNavItems}
       activeTab={activeTab}
       onSelectTab={id => {
         void handleSelectTab(id as TabId);
@@ -255,8 +270,8 @@ function CinemaHubWorkspace({
           onGoSettings={() => void handleSelectTab('settings')}
         />
       )}
-      {activeTab === 'indexers' && <IndexersPage onChanged={loadStatus} />}
-      {activeTab === 'settings' && (
+      {activeTab === 'indexers' && user.is_admin && <IndexersPage onChanged={loadStatus} />}
+      {activeTab === 'settings' && user.is_admin && (
         <SettingsPage
           onSaved={loadStatus}
           onDisplayChanged={applyDisplayPrefs}
@@ -278,7 +293,9 @@ function CinemaHubInner() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     setOnAuthRequired(setupReq => {
+      if (!active) return;
       setUser(null);
       setAuthMode(setupReq ? 'setup' : 'login');
     });
@@ -286,20 +303,26 @@ function CinemaHubInner() {
     (async () => {
       try {
         const st = await cinemaApi.authStatus();
+        if (!active) return;
         if (st.setup_required) {
           setAuthMode('setup');
           return;
         }
       } catch {}
+      if (!active) return;
       try {
         const me = await cinemaApi.authMe();
+        if (!active) return;
         onAuthed(me);
       } catch {
-        setAuthMode(prev => (prev === 'setup' ? 'setup' : 'login'));
+        if (active) setAuthMode(prev => (prev === 'setup' ? 'setup' : 'login'));
       }
     })();
 
-    return () => setOnAuthRequired(null);
+    return () => {
+      active = false;
+      setOnAuthRequired(null);
+    };
   }, [onAuthed]);
 
   const handleLogout = useCallback(async () => {

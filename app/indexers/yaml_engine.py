@@ -553,6 +553,8 @@ class YamlIndexer(BaseIndexer):
             if not magnet:
                 magnet = download
             download = ""
+        if not magnet and re.fullmatch(r"[0-9a-f]{40}", info_hash):
+            magnet = f"magnet:?xt=urn:btih:{info_hash}"
         if magnet.lower().startswith("magnet:"):
             magnet = enrich_magnet_with_trackers(magnet, display_name=title)
         return TorrentResult(

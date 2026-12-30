@@ -172,6 +172,7 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      inFlightRef.current = false;
     };
   }, []);
 

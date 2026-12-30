@@ -326,14 +326,27 @@ export function MediaChannelPage({
     setSelectedItem(item);
   }, []);
 
+  const handleSelectItem = useCallback((picked: MediaItem) => {
+    setSelectedSeason(undefined);
+    setSelectedItem(picked);
+  }, []);
+
   const discoverAbortRef = useRef<AbortController | null>(null);
   const calendarAbortRef = useRef<AbortController | null>(null);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  const summarySeqRef = useRef(0);
 
   const loadSummary = useCallback(async () => {
+    const seq = ++summarySeqRef.current;
+    summaryAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    summaryAbortRef.current = ctrl;
+
     const [summaryRes, subsRes] = await Promise.allSettled([
-      cinemaApi.mediaSummary(mediaType),
-      cinemaApi.listSubscriptions({ media_type: mediaType }),
+      cinemaApi.mediaSummary(mediaType, ctrl.signal),
+      cinemaApi.listSubscriptions({ media_type: mediaType }, { signal: ctrl.signal }),
     ]);
+    if (ctrl.signal.aborted || seq !== summarySeqRef.current) return;
     if (summaryRes.status === 'fulfilled') {
       setSummary(summaryRes.value.summary);
     }
@@ -341,14 +354,17 @@ export function MediaChannelPage({
       setSubsList(subsRes.value.items);
     }
     try {
-      const dres = await cinemaApi.mediaDownloads(mediaType);
+      const dres = await cinemaApi.mediaDownloads(mediaType, ctrl.signal);
+      if (ctrl.signal.aborted || seq !== summarySeqRef.current) return;
       const items = dres.items || [];
       setDlSummary({
         open: items.filter(it => it.status !== 'organized').length,
         warning: dres.counts?.warning ?? 0,
       });
     } catch {
-      setDlSummary(null);
+      if (!ctrl.signal.aborted && seq === summarySeqRef.current) {
+        setDlSummary(null);
+      }
     }
   }, [mediaType]);
 
@@ -459,7 +475,7 @@ export function MediaChannelPage({
   );
 
   const loadCalendar = useCallback(
-    async (wd: number) => {
+    async () => {
       if (mediaType !== 'anime') return;
       calendarAbortRef.current?.abort();
       const ctrl = new AbortController();
@@ -467,7 +483,7 @@ export function MediaChannelPage({
 
       setCalLoading(true);
       try {
-        const res = await cinemaApi.animeCalendar(wd, ctrl.signal);
+        const res = await cinemaApi.animeCalendar(undefined, ctrl.signal);
         if (ctrl.signal.aborted) return;
         setCalendar(res.groups);
       } catch (e) {
@@ -492,7 +508,7 @@ export function MediaChannelPage({
     }
     if (mediaType === 'anime' && chart === 'seasonal' && !committedQuery) {
       discoverAbortRef.current?.abort();
-      void loadCalendar(selectedWeekday);
+      void loadCalendar();
       return;
     }
     const cacheKey = `${mediaType}:${JSON.stringify(discoverParams)}`;
@@ -505,12 +521,13 @@ export function MediaChannelPage({
       void loadDiscover(false);
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [subTab, mediaType, chart, committedQuery, selectedWeekday, discoverParams, loadDiscover, loadCalendar, refreshTick]);
+  }, [subTab, mediaType, chart, committedQuery, discoverParams, loadDiscover, loadCalendar, refreshTick]);
 
   useEffect(() => {
     return () => {
       discoverAbortRef.current?.abort();
       calendarAbortRef.current?.abort();
+      summaryAbortRef.current?.abort();
     };
   }, []);
 
@@ -827,7 +844,7 @@ export function MediaChannelPage({
             }
             headRight={
               isSeasonalView ? (
-                <Button size="sm" variant="topbar" disabled={calLoading} onClick={() => void loadCalendar(selectedWeekday)}>
+                <Button size="sm" variant="topbar" disabled={calLoading} onClick={() => void loadCalendar()}>
                   ↻ 刷新放送表
                 </Button>
               ) : undefined
@@ -1097,7 +1114,7 @@ export function MediaChannelPage({
                         key={`cal-${activeCalendarGroup.weekday_id}-${it.bgm_id}`}
                         item={it}
                         subscribed={isItemSubscribed(it)}
-                        onSelect={picked => setSelectedItem(picked)}
+                        onSelect={handleSelectItem}
                       />
                     ))}
                   </div>
@@ -1139,7 +1156,7 @@ export function MediaChannelPage({
                           key={`${it.source}-${it.tmdb_id || it.bgm_id}`}
                           item={it}
                           subscribed={isItemSubscribed(it)}
-                          onSelect={picked => setSelectedItem(picked)}
+                          onSelect={handleSelectItem}
                         />
                       ))}
                     </div>

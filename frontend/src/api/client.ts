@@ -11,7 +11,6 @@ import type {
   MediaKpiSummary,
   MediaServerLibrary,
   MediaType,
-  OrganizeLog,
   SettingsData,
   SmartSearchResponse,
   SubscriptionItem,
@@ -28,11 +27,11 @@ export function setOnAuthRequired(cb: ((setupRequired: boolean) => void) | null)
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
+    ...init,
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers || {}),
     },
-    ...init,
   });
 
   const text = await res.text();
@@ -60,8 +59,13 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export function posterProxyUrl(rawUrl: string, thumb = true): string {
-  if (!rawUrl) return '';
-  return `/api/poster?url=${encodeURIComponent(rawUrl)}&thumb=${thumb ? '1' : '0'}`;
+  const url = (rawUrl || '').trim();
+  if (!url) return '';
+  if (url.startsWith('data:') || url.startsWith('blob:')) return url;
+  // Same-origin backend assets (e.g. Emby /api/media-server/image/<id>) must not be re-proxied.
+  if (url.startsWith('/') && !url.startsWith('//')) return url;
+  const target = url.startsWith('//') ? `https:${url}` : url;
+  return `/api/poster?url=${encodeURIComponent(target)}&thumb=${thumb ? '1' : '0'}`;
 }
 
 export const cinemaApi = {
@@ -187,8 +191,8 @@ export const cinemaApi = {
     }),
 
   // Media Channels
-  mediaSummary: (mediaType: MediaType) =>
-    request<{ summary: MediaKpiSummary }>(`/api/media/${mediaType}/summary`),
+  mediaSummary: (mediaType: MediaType, signal?: AbortSignal) =>
+    request<{ summary: MediaKpiSummary }>(`/api/media/${mediaType}/summary`, { signal }),
   mediaInventory: (mediaType: MediaType, params: Record<string, string>, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
@@ -222,10 +226,6 @@ export const cinemaApi = {
     ),
 
   // Tasks & Organize
-  listTasks: (mediaType?: MediaType) =>
-    request<{ tasks: DownloadTask[]; logs: OrganizeLog[] }>(
-      `/api/tasks${mediaType ? `?media_type=${mediaType}` : ''}`,
-    ),
   createTask: (payload: Record<string, unknown>) =>
     request<{ task: DownloadTask }>('/api/tasks', {
       method: 'POST',

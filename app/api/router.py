@@ -16,6 +16,7 @@ from app.api.media_api import handle_media
 from app.api.sub_api import handle_subscriptions
 from app.api.system_api import handle_system
 from app.auth import AuthService
+from app.core.http_client import HttpError
 from app.core.thumb_cache import PosterThumbCache, resolve_poster_proxy_url
 from app.db import DataStore
 from app.indexers.base import IndexerError
@@ -31,6 +32,10 @@ mimetypes.add_type("image/webp", ".webp")
 mimetypes.add_type("image/svg+xml", ".svg")
 
 
+def _reject_nonfinite_json(value: str) -> Any:
+    raise ValueError(f"不支持的 JSON 常量: {value}")
+
+
 class CinemaHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -39,7 +44,7 @@ class CinemaHTTPServer(ThreadingHTTPServer):
 
 class AppContext:
     def __init__(self, data_dir: str, web_dir: str):
-        self.web_dir = os.path.abspath(web_dir)
+        self.web_dir = os.path.realpath(web_dir)
         self.store = DataStore(data_dir)
         self.auth = AuthService(self.store)
         self.thumbs = PosterThumbCache(data_dir)
@@ -106,7 +111,7 @@ def make_handler(ctx: AppContext):
             self._body_consumed = True
             if not raw:
                 return {}
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"), parse_constant=_reject_nonfinite_json)
             if not isinstance(data, dict):
                 raise ValueError("请求体必须为 JSON 对象")
             return data
@@ -206,6 +211,11 @@ def make_handler(ctx: AppContext):
                     self._send_json(404, {"error": "接口不存在"})
                 except (ValueError, IndexerError) as e:
                     self._send_json(400, {"error": str(e)})
+                except HttpError as e:
+                    if e.status == 0 or 400 <= e.status < 500:
+                        self._send_json(400 if e.status == 0 else e.status, {"error": str(e)})
+                    else:
+                        self._send_json(502, {"error": str(e)})
                 except FileNotFoundError as e:
                     self._send_json(404, {"error": str(e)})
                 except (TypeError, OverflowError) as e:
@@ -222,7 +232,7 @@ def make_handler(ctx: AppContext):
 
         def _serve_static(self, req_path: str) -> None:
             rel = req_path.lstrip("/") or "index.html"
-            candidate = os.path.abspath(os.path.join(ctx.web_dir, rel))
+            candidate = os.path.realpath(os.path.join(ctx.web_dir, rel))
             try:
                 if os.path.commonpath([ctx.web_dir, candidate]) != ctx.web_dir:
                     self._send_json(403, {"error": "禁止访问"})

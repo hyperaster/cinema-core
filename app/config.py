@@ -84,6 +84,13 @@ SECRET_SETTING_KEYS = frozenset({
     "ntfy_token",
 })
 
+SECRET_KEEP_SENTINEL = "__KEEP__"
+
+
+def is_secret_placeholder(value: Any) -> bool:
+    """Return True for explicit keep/redaction markers that must never overwrite a stored secret."""
+    return isinstance(value, str) and value.strip() == SECRET_KEEP_SENTINEL
+
 
 def sanitize_settings_for_client(settings: dict[str, Any], *, include_secrets: bool = False) -> dict[str, Any]:
     """Return settings for client; admin callers receive saved secret values for revealable Field inputs."""

@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 try:
     import urllib3
@@ -84,31 +84,70 @@ def _get_urllib3_pool(proxy_url: str = "") -> Any:
         return pool
 
 
-def build_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
+class _ValidatingRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, validate: Callable[[str], None]):
+        super().__init__()
+        self._validate = validate
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        try:
+            self._validate(target)
+        except Exception as ve:
+            raise urllib.error.URLError(f"禁止重定向到不安全的地址: {ve}")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def build_opener(
+    proxy_url: str = "",
+    validate_redirect: Optional[Callable[[str], None]] = None,
+) -> urllib.request.OpenerDirector:
     if proxy_url:
         handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
     else:
         handler = urllib.request.ProxyHandler({})
+    if validate_redirect is not None:
+        return urllib.request.build_opener(handler, _ValidatingRedirectHandler(validate_redirect))
     return urllib.request.build_opener(handler)
 
 
-def _decode_body(raw: bytes, headers: dict[str, str]) -> bytes:
+def _inflate_limited(raw: bytes, wbits: int, max_bytes: Optional[int]) -> bytes:
+    if max_bytes is None:
+        return zlib.decompress(raw, wbits)
+    d = zlib.decompressobj(wbits)
+    out = d.decompress(raw, max_bytes + 1)
+    if len(out) > max_bytes or d.unconsumed_tail:
+        raise HttpError("响应体过大")
+    out += d.flush()
+    if len(out) > max_bytes:
+        raise HttpError("响应体过大")
+    return out
+
+
+def _decode_body(raw: bytes, headers: dict[str, str], max_bytes: Optional[int] = None) -> bytes:
     if not raw:
         return raw
+    if max_bytes is not None and len(raw) > max_bytes:
+        raise HttpError("响应体过大")
     enc = headers.get("content-encoding", "").lower()
     if enc == "gzip" or (not enc and raw[:2] == b"\x1f\x8b"):
         try:
-            return gzip.decompress(raw)
+            if max_bytes is None:
+                return gzip.decompress(raw)
+            return _inflate_limited(raw, 16 + zlib.MAX_WBITS, max_bytes)
+        except HttpError:
+            raise
         except Exception:
             return raw
     if enc == "deflate":
-        try:
-            return zlib.decompress(raw)
-        except zlib.error:
+        for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
             try:
-                return zlib.decompress(raw, -zlib.MAX_WBITS)
+                return _inflate_limited(raw, wbits, max_bytes)
+            except HttpError:
+                raise
             except Exception:
-                return raw
+                continue
+        return raw
     return raw
 
 
@@ -122,6 +161,8 @@ def http_request(
     json_body: Any = None,
     proxy_url: str = "",
     timeout: int = 20,
+    validate_redirect: Optional[Callable[[str], None]] = None,
+    max_bytes: Optional[int] = None,
 ) -> HttpResponse:
     if params:
         q = urllib.parse.urlencode(
@@ -160,18 +201,53 @@ def http_request(
                 use_headers = dict(req_headers)
                 if attempt > 0:
                     use_headers["Connection"] = "close"
-                resp = pool.request(
-                    m,
-                    url,
-                    body=body_bytes,
-                    headers=use_headers,
-                    timeout=urllib3.Timeout(connect=connect_timeout, read=read_timeout),
-                    redirect=True,
-                    decode_content=False,
-                )
-                status = int(resp.status)
-                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-                raw = _decode_body(resp.data, resp_headers)
+                current_url = url
+                current_method = m
+                current_body = body_bytes
+                redirects_left = 5
+                while True:
+                    resp = pool.request(
+                        current_method,
+                        current_url,
+                        body=current_body,
+                        headers=use_headers,
+                        timeout=urllib3.Timeout(connect=connect_timeout, read=read_timeout),
+                        redirect=validate_redirect is None,
+                        decode_content=False,
+                        preload_content=max_bytes is None,
+                    )
+                    status = int(resp.status)
+                    resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                    if validate_redirect is not None and 300 <= status < 400:
+                        loc = resp_headers.get("location", "")
+                        if max_bytes is not None:
+                            resp.release_conn()
+                        if not loc:
+                            raise HttpError(f"HTTP {status} 重定向缺少 Location", status=status)
+                        if redirects_left <= 0:
+                            raise HttpError("重定向次数过多", status=status)
+                        next_url = urllib.parse.urljoin(current_url, loc)
+                        try:
+                            validate_redirect(next_url)
+                        except Exception as ve:
+                            raise HttpError(f"禁止重定向到不安全的地址: {ve}", status=0)
+                        redirects_left -= 1
+                        if status in (301, 302, 303) and current_method not in ("GET", "HEAD"):
+                            current_method = "GET"
+                            current_body = None
+                            use_headers.pop("Content-Type", None)
+                            use_headers.pop("Content-Length", None)
+                        current_url = next_url
+                        continue
+                    if max_bytes is None:
+                        raw = resp.data
+                    else:
+                        try:
+                            raw = resp.read(max_bytes + 1)
+                        finally:
+                            resp.release_conn()
+                    break
+                raw = _decode_body(raw, resp_headers, max_bytes=max_bytes)
                 if status == 429:
                     raise HttpError("HTTP 429 触发站点频率限制，请稍后重试", status=429)
                 if 300 <= status < 400:
@@ -186,9 +262,11 @@ def http_request(
                         f"HTTP {status}" + (f" ({snippet[:120]})" if snippet else ""),
                         status=status,
                     )
-                final_url = resp.geturl() if hasattr(resp, "geturl") and resp.geturl() else url
+                final_url = resp.geturl() if hasattr(resp, "geturl") and resp.geturl() else current_url
                 return HttpResponse(status=status, headers=resp_headers, body=raw, url=final_url)
             except HttpError:
+                raise
+            except ValueError:
                 raise
             except urllib3.exceptions.ReadTimeoutError:
                 raise HttpError(f"请求超时 ({int(read_timeout)}s)")
@@ -206,17 +284,20 @@ def http_request(
 
     # Fallback to stdlib urllib when urllib3 is unavailable
     req = urllib.request.Request(url, data=body_bytes, headers=req_headers, method=m)
-    opener = build_opener(proxy_url)
+    opener = build_opener(proxy_url, validate_redirect=validate_redirect)
     try:
         with opener.open(req, timeout=read_timeout) as resp:
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            raw = _decode_body(resp.read(), resp_headers)
+            raw = resp.read(max_bytes + 1) if max_bytes is not None else resp.read()
+            raw = _decode_body(raw, resp_headers, max_bytes=max_bytes)
             return HttpResponse(
                 status=int(getattr(resp, "status", 200)),
                 headers=resp_headers,
                 body=raw,
                 url=resp.geturl(),
             )
+    except HttpError:
+        raise
     except urllib.error.HTTPError as e:
         err_headers = {k.lower(): v for k, v in e.headers.items()} if e.headers else {}
         err_body = b""

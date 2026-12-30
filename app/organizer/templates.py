@@ -190,6 +190,10 @@ def render_target_path(
     target_path = os.path.normpath(os.path.join(root_abs, rendered.lstrip("/")))
     if os.path.commonpath([root_abs, os.path.abspath(target_path)]) != root_abs:
         raise ValueError(f"命名模板生成的路径超出媒体库根目录 ({tpl_key})")
+    root_real = os.path.realpath(root_abs)
+    target_real = os.path.realpath(target_path)
+    if os.path.commonpath([root_real, target_real]) != root_real:
+        raise ValueError(f"命名模板生成的路径通过符号链接超出媒体库根目录 ({tpl_key})")
     return target_path
 
 

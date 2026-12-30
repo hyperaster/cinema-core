@@ -110,12 +110,11 @@ def _cleanup_empty_dirs(source_path: str, stop_root: str) -> None:
             return
         if not os.path.isdir(src_abs):
             return
-        for cur, dirs, files in os.walk(src_abs, topdown=False):
-            if not dirs and not files:
-                try:
-                    os.rmdir(cur)
-                except OSError:
-                    pass
+        for cur, _dirs, _files in os.walk(src_abs, topdown=False):
+            try:
+                os.rmdir(cur)
+            except OSError:
+                pass
     except Exception:
         pass
 

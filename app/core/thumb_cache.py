@@ -16,8 +16,10 @@ from PIL import Image, ImageOps
 
 from app.core.http_client import http_request
 
-# Some official anime posters exceed Pillow's default 89MP decompression limit
-Image.MAX_IMAGE_PIXELS = None
+# Bound decompression/body sizes even though only allowlisted poster hosts are fetched.
+MAX_POSTER_PIXELS = 60_000_000
+MAX_POSTER_BYTES = 15 * 1024 * 1024
+Image.MAX_IMAGE_PIXELS = MAX_POSTER_PIXELS
 
 ALLOWED_POSTER_HOSTS = frozenset({
     "image.tmdb.org",
@@ -80,6 +82,11 @@ class PosterThumbCache:
             return u.scheme in ("http", "https") and (u.hostname or "").lower() in ALLOWED_POSTER_HOSTS
         except Exception:
             return False
+
+    @classmethod
+    def _validate_redirect(cls, url: str) -> None:
+        if not cls.validate_url(url):
+            raise ValueError("重定向目标不在允许的海报域名列表中")
 
     @staticmethod
     def _candidate_fetch_urls(url: str, thumb: bool) -> list[str]:
@@ -164,7 +171,13 @@ class PosterThumbCache:
             with self._fetch_sem:
                 for cand in self._candidate_fetch_urls(url, thumb):
                     try:
-                        resp = http_request(cand, proxy_url=proxy_url, timeout=12)
+                        resp = http_request(
+                            cand,
+                            proxy_url=proxy_url,
+                            timeout=12,
+                            validate_redirect=self._validate_redirect,
+                            max_bytes=MAX_POSTER_BYTES,
+                        )
                         if resp.body:
                             raw_body = resp.body
                             break
@@ -173,7 +186,14 @@ class PosterThumbCache:
             if not raw_body:
                 raise last_err or RuntimeError("海报拉取失败")
 
-            img = Image.open(io.BytesIO(raw_body))
+            try:
+                img = Image.open(io.BytesIO(raw_body))
+                if img.width * img.height > MAX_POSTER_PIXELS:
+                    raise ValueError("海报图片分辨率过大")
+            except ValueError:
+                raise
+            except Exception:
+                raise ValueError("无法解析海报图片")
             img = ImageOps.exif_transpose(img)
             if img.mode not in ("RGB", "RGBA"):
                 img = img.convert("RGB")
