@@ -103,7 +103,9 @@ class QBittorrentClient(BaseDownloader):
                 self._authed = False
                 self.login()
                 return self._call(path, method=method, params=params, data=data, headers=headers, retry_auth=False)
-            raise DownloaderError(f"QBITTORRENT HTTP {e.code}: {e.reason}")
+            err = DownloaderError(f"QBITTORRENT HTTP {e.code}: {e.reason}")
+            err.status_code = e.code  # type: ignore[attr-defined]
+            raise err
         except Exception as e:
             raise DownloaderError(f"QBITTORRENT 请求失败: {e}")
 
@@ -250,3 +252,22 @@ class QBittorrentClient(BaseDownloader):
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
 
+    def pause_torrents(self, hashes: str) -> None:
+        body = urllib.parse.urlencode({"hashes": hashes}).encode("utf-8")
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        try:
+            self._call(
+                "/api/v2/torrents/stop",
+                method="POST",
+                data=body,
+                headers=headers,
+            )
+        except DownloaderError as e:
+            if getattr(e, "status_code", None) != 404 and "HTTP 404" not in str(e):
+                raise
+            self._call(
+                "/api/v2/torrents/pause",
+                method="POST",
+                data=body,
+                headers=headers,
+            )

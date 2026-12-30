@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import ssl
 import threading
 import urllib.error
 import urllib.parse
@@ -22,6 +23,18 @@ DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+
+_SOCKS_PROXY_SCHEMES = frozenset({"socks5", "socks5h", "socks4", "socks4a"})
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    if hasattr(ssl, "OP_IGNORE_UNEXPECTED_EOF"):
+        ctx.options |= ssl.OP_IGNORE_UNEXPECTED_EOF
+    return ctx
+
+
+_SSL_CONTEXT = _build_ssl_context()
 
 
 class HttpError(RuntimeError):
@@ -64,19 +77,24 @@ def _get_urllib3_pool(proxy_url: str = "") -> Any:
         if pool is None:
             # Allow up to 5 HTTP redirects (301/302/307/308) while keeping connect/read/status retries at 0
             redirect_retry = urllib3.Retry(total=5, connect=0, read=0, status=0, other=0, redirect=5)
+            pool_kwargs: dict[str, Any] = {
+                "num_pools": 12,
+                "maxsize": 16,
+                "retries": redirect_retry,
+                "ssl_context": _SSL_CONTEXT,
+            }
             if key:
-                pool = urllib3.ProxyManager(
-                    key,
-                    num_pools=12,
-                    maxsize=16,
-                    retries=redirect_retry,
-                )
+                scheme = urllib.parse.urlsplit(key).scheme.lower()
+                if scheme in _SOCKS_PROXY_SCHEMES:
+                    try:
+                        from urllib3.contrib.socks import SOCKSProxyManager
+                    except ImportError as exc:
+                        raise HttpError("使用 SOCKS 代理需要安装 pysocks 依赖", status=0) from exc
+                    pool = SOCKSProxyManager(key, **pool_kwargs)
+                else:
+                    pool = urllib3.ProxyManager(key, **pool_kwargs)
             else:
-                pool = urllib3.PoolManager(
-                    num_pools=12,
-                    maxsize=16,
-                    retries=redirect_retry,
-                )
+                pool = urllib3.PoolManager(**pool_kwargs)
             # Keep pool cache bounded if user rotates proxies frequently
             if len(_POOLS) >= 8:
                 _POOLS.clear()
@@ -106,9 +124,10 @@ def build_opener(
         handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
     else:
         handler = urllib.request.ProxyHandler({})
+    ssl_handler = urllib.request.HTTPSHandler(context=_SSL_CONTEXT)
     if validate_redirect is not None:
-        return urllib.request.build_opener(handler, _ValidatingRedirectHandler(validate_redirect))
-    return urllib.request.build_opener(handler)
+        return urllib.request.build_opener(handler, ssl_handler, _ValidatingRedirectHandler(validate_redirect))
+    return urllib.request.build_opener(handler, ssl_handler)
 
 
 def _inflate_limited(raw: bytes, wbits: int, max_bytes: Optional[int]) -> bytes:

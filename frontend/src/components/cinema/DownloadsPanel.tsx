@@ -4,6 +4,7 @@ import type {
   ChannelDownloadItem,
   ChannelDownloadsResponse,
   MediaType,
+  OrganizeLog,
 } from '../../api/types';
 import { Button, OptionGroup, Panel, SearchBar, useDialog, useToast } from '../endfield';
 
@@ -13,13 +14,14 @@ interface DownloadsPanelProps {
   onChanged?: () => void;
 }
 
-type FilterKey = '' | 'active' | 'warning' | 'organized';
+type FilterKey = '' | 'active' | 'warning' | 'organized' | 'logs';
 
 const FILTER_OPTIONS: Array<{ value: FilterKey; label: string }> = [
   { value: '', label: '全部' },
   { value: 'active', label: '进行中' },
   { value: 'warning', label: '异常' },
   { value: 'organized', label: '已入库' },
+  { value: 'logs', label: '入库日志' },
 ];
 
 const EMPTY_ITEMS: ChannelDownloadItem[] = [];
@@ -48,6 +50,16 @@ function fmtEta(sec: number): string {
   if (h > 0) return `${h}H ${m}M`;
   if (m > 0) return `${m}M ${s}S`;
   return `${s}S`;
+}
+
+function fmtDateTime(ts: number): string {
+  if (!ts || ts <= 0) return '—';
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
+    d.getMinutes(),
+  )}:${pad(d.getSeconds())}`;
 }
 
 function isDownloadWarning(item: ChannelDownloadItem): boolean {
@@ -310,7 +322,10 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
   };
 
   const allItems = data?.items || EMPTY_ITEMS;
+  const organizeLogs: OrganizeLog[] =
+    (data as (ChannelDownloadsResponse & { organize_logs?: OrganizeLog[] }) | null)?.organize_logs ?? [];
   const visibleItems = useMemo(() => {
+    if (filter === 'logs') return [];
     const qLower = searchQuery.trim().toLowerCase();
     return allItems.filter(item => {
       if (filter && itemCategory(item) !== filter) return false;
@@ -334,6 +349,17 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
       return true;
     });
   }, [allItems, filter, searchQuery]);
+
+  const visibleLogs = useMemo(() => {
+    const qLower = searchQuery.trim().toLowerCase();
+    return organizeLogs.filter(log => {
+      if (!qLower) return true;
+      return [log.src_path, log.dst_path, log.message, log.status, log.mode]
+        .join(' ')
+        .toLowerCase()
+        .includes(qLower);
+    });
+  }, [organizeLogs, searchQuery]);
 
   const channelTag = (data?.channel_tag || `cmhub-ch-${mediaType}`).toUpperCase();
   const downloaderBadge = !data
@@ -529,6 +555,55 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
     );
   };
 
+  const renderLog = (log: OrganizeLog) => {
+    const isOk = log.status.trim().toLowerCase() === 'ok';
+    const statusLabel = isOk ? 'OK' : 'ERROR';
+    const modeLabel = (log.mode || '').trim().toUpperCase() || '—';
+    return (
+      <div
+        key={log.id}
+        className={`ef-anim-fade p-3 bg-[var(--surface-2)] border flex flex-col gap-2 min-w-0 ${
+          isOk ? 'border-[var(--border)]' : 'border-[var(--danger)]'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <span
+              className={`ef-mono text-[10.5px] font-extrabold px-1.5 py-0.5 border ${
+                isOk
+                  ? 'text-[var(--ok)] border-[var(--ok)]'
+                  : 'text-[var(--danger)] border-[var(--danger)]'
+              }`}
+            >
+              {statusLabel}
+            </span>
+            <span className="ef-mono text-[10.5px] font-extrabold px-1.5 py-0.5 border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-2)]">
+              {modeLabel}
+            </span>
+            <span
+              className={`text-[13px] font-bold break-words ${
+                isOk ? 'text-[var(--text)]' : 'text-[var(--danger)]'
+              }`}
+            >
+              {log.message || '—'}
+            </span>
+          </div>
+          <span className="ef-mono text-[10.5px] text-[var(--text-3)] tabular-nums shrink-0">
+            {fmtDateTime(log.created_at)}
+          </span>
+        </div>
+        <div className="ef-mono text-[11px] break-all flex flex-col gap-1 min-w-0">
+          <div className="text-[var(--text-2)]">
+            <span className="font-bold text-[var(--text-3)]">SRC</span> // {log.src_path || '—'}
+          </div>
+          <div className="text-[var(--text-2)]">
+            <span className="font-bold text-[var(--ok)]">DST</span> // {log.dst_path || '—'}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <Panel
       className="cm-panel"
@@ -575,7 +650,7 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
           <SearchBar
             value={searchQuery}
             onChange={setSearchQuery}
-            placeholder="搜索任务标题、种子名或标签"
+            placeholder={filter === 'logs' ? '搜索入库路径、状态或模式' : '搜索任务标题、种子名或标签'}
             clearLabel="清空下载搜索"
           />
         </div>
@@ -609,6 +684,14 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
               ↻ 重试
             </Button>
           </div>
+        ) : filter === 'logs' ? (
+          visibleLogs.length === 0 ? (
+            <div className="min-h-[220px] py-10 px-4 text-center flex items-center justify-center border border-[var(--border)] bg-[var(--surface-2)]">
+              <div className="text-[13px] text-[var(--text-3)]">暂无整理入库记录</div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5">{visibleLogs.map(renderLog)}</div>
+          )
         ) : visibleItems.length === 0 ? (
           <div className="min-h-[220px] py-10 px-4 text-center flex items-center justify-center border border-[var(--border)] bg-[var(--surface-2)]">
             <div className="text-[13px] text-[var(--text-3)]">

@@ -5,13 +5,30 @@ from __future__ import annotations
 import os
 import errno
 import shutil
+import time
 from typing import Any
 
 from app.db import DataStore
 from app.indexers.matcher import enrich_result
 from app.indexers.base import TorrentResult
-from app.organizer.parser import extract_season_episode, scan_media_source
-from app.organizer.templates import render_target_path
+from app.organizer.parser import (
+    extract_season_episode,
+    has_incomplete_files,
+    scan_media_source,
+    verify_media_container_integrity,
+)
+from app.organizer.templates import (
+    render_target_path,
+    resolve_existing_series_dir,
+    select_root_and_template,
+)
+
+
+STABILITY_WAIT_SEC = 1.5
+
+
+class IncompleteSourceError(RuntimeError):
+    pass
 
 
 def _transfer_file(src: str, dst: str, *, mode: str = "move", overwrite: bool = False) -> str:
@@ -119,19 +136,96 @@ def _cleanup_empty_dirs(source_path: str, stop_root: str) -> None:
         pass
 
 
+def _record_organize_log(
+    store: Any,
+    task_id: int,
+    media_type: str,
+    anime_kind: str,
+    src_path: str,
+    dst_path: str,
+    mode: str,
+    status: str,
+    message: str = "",
+    *,
+    subscription_id: int = 0,
+    season: int = 0,
+    episode: int = 0,
+) -> None:
+    """Write an organize log with season metadata, falling back for legacy mock stores."""
+    try:
+        store.add_organize_log(
+            task_id,
+            media_type,
+            anime_kind,
+            src_path,
+            dst_path,
+            mode,
+            status,
+            message,
+            subscription_id=subscription_id,
+            season=season,
+            episode=episode,
+        )
+    except TypeError:
+        store.add_organize_log(
+            task_id,
+            media_type,
+            anime_kind,
+            src_path,
+            dst_path,
+            mode,
+            status,
+            message,
+        )
+
+
+def _wait_for_stable_videos(source_path: str, videos: list[Any]) -> None:
+    before: dict[str, tuple[int, int]] = {}
+    try:
+        for vid in videos:
+            st = os.stat(vid.abs_path)
+            before[vid.abs_path] = (st.st_size, st.st_mtime_ns)
+    except OSError as exc:
+        raise IncompleteSourceError("视频文件仍在写入中，等待下轮轮询后再整理") from exc
+
+    time.sleep(STABILITY_WAIT_SEC)
+
+    for path, signature in before.items():
+        try:
+            st = os.stat(path)
+        except OSError as exc:
+            raise IncompleteSourceError("视频文件仍在写入中，等待下轮轮询后再整理") from exc
+        if (st.st_size, st.st_mtime_ns) != signature:
+            raise IncompleteSourceError("视频文件仍在写入中，等待下轮轮询后再整理")
+    if has_incomplete_files(source_path):
+        raise IncompleteSourceError("视频文件仍在写入中，等待下轮轮询后再整理")
+
+
 class OrganizerEngine:
     """Single shared organizer for Movie/Anime Film, TV/Anime TV, and Anime OVA."""
 
-    def __init__(self, store: DataStore):
+    def __init__(self, store: DataStore, media_server: Any | None = None):
         self.store = store
+        self.media_server = media_server
 
-    def organize_task(self, task: dict[str, Any], source_path: str, *, mode: str = "move") -> dict[str, Any]:
+    def organize_task(
+        self,
+        task: dict[str, Any],
+        source_path: str,
+        *,
+        mode: str = "move",
+        check_stability: bool = True,
+    ) -> dict[str, Any]:
         mode = str(mode or "move").strip().lower()
         if mode not in ("move", "hardlink", "copy"):
             raise ValueError(f"不支持的传输模式: {mode}")
-        settings = self.store.get_settings()
         if not source_path or not os.path.exists(source_path):
             raise FileNotFoundError(f"待整理源路径不存在: {source_path}")
+        incomplete = has_incomplete_files(source_path)
+        if incomplete:
+            raise IncompleteSourceError(f"源目录仍存在未完成下载文件: {', '.join(incomplete[:3])}")
+
+        settings = self.store.get_settings()
 
         media_type = str(task.get("media_type") or "movie").lower()
         anime_kind = str(task.get("anime_kind") or ("tv" if media_type == "anime" else "")).lower()
@@ -153,12 +247,38 @@ class OrganizerEngine:
         )
         if not videos:
             raise ValueError(f"源目录内未找到大于 {min_mb} MB 的有效视频文件")
+        if check_stability and STABILITY_WAIT_SEC > 0:
+            _wait_for_stable_videos(source_path, videos)
+
+        existing_series_dir = ""
+        if not is_single_film:
+            split_mode = bool(settings.get("split_naming_templates", False))
+            root_key, _tpl_key = select_root_and_template(
+                media_type,
+                anime_kind,
+                split_naming_templates=split_mode,
+            )
+            root_dir = str(settings.get(root_key) or "").strip()
+            existing_series_dir = resolve_existing_series_dir(
+                root_dir,
+                original_title=str(task.get("original_title") or ""),
+                title=str(task.get("title") or ""),
+                year=str(task.get("year") or ""),
+                tmdb_id=str(task.get("tmdb_id") or ""),
+                bgm_id=str(task.get("bgm_id") or ""),
+                media_server=self.media_server,
+            )
 
         organized_files: list[dict[str, Any]] = []
         unmatched: list[str] = []
 
         if is_single_film:
             main_video = max(videos, key=lambda v: v.size_bytes)
+            ok, reason = verify_media_container_integrity(main_video.abs_path)
+            if not ok:
+                raise ValueError(
+                    f"视频文件完整性校验失败 ({os.path.basename(main_video.abs_path)}): {reason}"
+                )
             dst = render_target_path(
                 settings,
                 media_type=media_type,
@@ -174,7 +294,20 @@ class OrganizerEngine:
                 bgm_id=task.get("bgm_id") or "",
             )
             eff = _transfer_file(main_video.abs_path, dst, mode=mode, overwrite=overwrite)
-            self.store.add_organize_log(task["id"], media_type, anime_kind, main_video.abs_path, dst, eff, "ok", "单部影片迁移入库")
+            _record_organize_log(
+                self.store,
+                task["id"],
+                media_type,
+                anime_kind,
+                main_video.abs_path,
+                dst,
+                eff,
+                "ok",
+                "单部影片迁移入库",
+                subscription_id=int(task.get("subscription_id") or 0),
+                season=0,
+                episode=1,
+            )
             organized_files.append({"src": main_video.abs_path, "dst": dst, "mode": eff, "type": "video"})
 
             used_sub_dsts: set[str] = set()
@@ -222,6 +355,11 @@ class OrganizerEngine:
                 eff_kind = "ova" if (media_type == "anime" and (anime_kind == "ova" or is_ova_file)) else anime_kind
                 if eff_kind == "ova":
                     s_num = 0
+                ok, reason = verify_media_container_integrity(vid.abs_path)
+                if not ok:
+                    raise ValueError(
+                        f"视频文件完整性校验失败 ({os.path.basename(vid.abs_path)}): {reason}"
+                    )
                 dst = render_target_path(
                     settings,
                     media_type=media_type,
@@ -237,10 +375,22 @@ class OrganizerEngine:
                     subgroup=t_sg,
                     tmdb_id=task.get("tmdb_id") or "",
                     bgm_id=task.get("bgm_id") or "",
+                    existing_series_dir=existing_series_dir,
                 )
                 eff = _transfer_file(vid.abs_path, dst, mode=mode, overwrite=overwrite)
-                self.store.add_organize_log(
-                    task["id"], media_type, eff_kind, vid.abs_path, dst, eff, "ok", f"S{s_num:02d}E{ep_num:02d}"
+                _record_organize_log(
+                    self.store,
+                    task["id"],
+                    media_type,
+                    eff_kind,
+                    vid.abs_path,
+                    dst,
+                    eff,
+                    "ok",
+                    f"S{s_num:02d}E{ep_num:02d}",
+                    subscription_id=int(task.get("subscription_id") or 0),
+                    season=int(s_num),
+                    episode=int(ep_num),
                 )
                 organized_files.append({"src": vid.abs_path, "dst": dst, "mode": eff, "type": "video", "season": s_num, "episode": ep_num})
                 vstem = os.path.splitext(os.path.basename(vid.abs_path))[0].lower()
@@ -281,6 +431,7 @@ class OrganizerEngine:
                     subgroup=t_sg,
                     tmdb_id=task.get("tmdb_id") or "",
                     bgm_id=task.get("bgm_id") or "",
+                    existing_series_dir=existing_series_dir,
                 )
                 seff = _transfer_file(sub.abs_path, sub_dst, mode=mode, overwrite=overwrite)
                 organized_files.append({"src": sub.abs_path, "dst": sub_dst, "mode": seff, "type": "subtitle"})

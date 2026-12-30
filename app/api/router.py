@@ -51,7 +51,7 @@ class AppContext:
         self.indexers = IndexerRegistry(self.store)
         self.media_server = MediaServerClient(self.store)
         self.discover = DiscoverService(self.store, self.media_server, self.thumbs)
-        self.tasks = TaskService(self.store)
+        self.tasks = TaskService(self.store, self.media_server)
         self.subs = SubscriptionService(self.store, self.indexers, self.tasks, self.discover, self.media_server)
 
 

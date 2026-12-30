@@ -2,6 +2,7 @@
 """Unified subscription polling, Movie release monitoring, Emby/Jellyfin library sync, and episode count resolver."""
 from __future__ import annotations
 
+import inspect
 import re
 import threading
 import time
@@ -64,6 +65,70 @@ def _matches_rules(text: str, patterns: list[str], *, require_all: bool = False)
             hit = pat.lower() in text.lower()
         results.append(hit)
     return all(results) if require_all else any(results)
+
+
+def _filter_call_kwargs(func: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Keep only kwargs accepted by the target callable so mock registries stay compatible."""
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return kwargs
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+        return kwargs
+    return {k: v for k, v in kwargs.items() if k in sig.parameters}
+
+
+def _extract_air_year(value: Any) -> str:
+    m = re.match(r"^\s*(\d{4})(?:\D|$)", str(value or "").strip())
+    return m.group(1) if m else ""
+
+
+def _season_info_from_detail(
+    detail: dict[str, Any],
+    target_season: int,
+    *,
+    allow_single_fallback: bool = False,
+) -> dict[str, Any]:
+    if not isinstance(detail, dict):
+        return {}
+    seasons = detail.get("seasons")
+    if not isinstance(seasons, list):
+        return {}
+    for item in seasons:
+        if not isinstance(item, dict):
+            continue
+        try:
+            snum = int(item.get("season_number") or 0)
+        except (TypeError, ValueError):
+            continue
+        if snum == int(target_season):
+            return item
+    if allow_single_fallback and len(seasons) == 1 and isinstance(seasons[0], dict):
+        return seasons[0]
+    return {}
+
+
+def _resolve_dispatch_year(
+    sub: dict[str, Any],
+    target_season: int,
+    detail: dict[str, Any],
+    detail_source: str,
+) -> str:
+    """Prefer target-season air year for multi-season dispatch when available."""
+    sub_year = str(sub.get("year") or "").strip()
+    if target_season <= 1 or not isinstance(detail, dict) or not detail:
+        return sub_year
+    season_info = _season_info_from_detail(
+        detail,
+        target_season,
+        allow_single_fallback=(detail_source == "bgm"),
+    )
+    season_year = _extract_air_year(season_info.get("air_date")) if season_info else ""
+    if not season_year:
+        return sub_year
+    # Blank/mismatched S1 years and TV S2+ defaults would otherwise archive under S1's year.
+    # When the user already customized sub["year"] to this season, the value is unchanged.
+    return season_year
 
 
 class SubscriptionService:
@@ -341,6 +406,51 @@ class SubscriptionService:
             "media_server_configured": index is not None,
         }
 
+    def _safe_tmdb_detail(self, media_type: str, tmdb_id: str) -> dict[str, Any]:
+        tid = str(tmdb_id or "").strip()
+        if not tid:
+            return {}
+        try:
+            client = getattr(self.discover, "tmdb", None)
+            if client is None:
+                return {}
+            configured = getattr(client, "is_configured", None)
+            if callable(configured) and not configured():
+                return {}
+            detail = client.get_detail(media_type, tid)
+            return detail if isinstance(detail, dict) else {}
+        except Exception:
+            return {}
+
+    def _safe_bgm_detail(self, bgm_id: str) -> dict[str, Any]:
+        bid = str(bgm_id or "").strip()
+        if not bid:
+            return {}
+        try:
+            client = getattr(self.discover, "bgm", None)
+            if client is None:
+                return {}
+            detail = client.get_detail(bid)
+            return detail if isinstance(detail, dict) else {}
+        except Exception:
+            return {}
+
+    def _resolve_metadata_detail(self, sub: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        media_type = str(sub.get("media_type") or "").strip().lower()
+        tmdb_id = str(sub.get("tmdb_id") or "").strip()
+        bgm_id = str(sub.get("bgm_id") or "").strip()
+        if media_type == "anime" and bgm_id:
+            return self._safe_bgm_detail(bgm_id), "bgm"
+        if tmdb_id:
+            tmdb_kind = (
+                "movie"
+                if media_type == "movie"
+                or str(sub.get("anime_kind") or "").strip().lower() == "movie"
+                else "tv"
+            )
+            return self._safe_tmdb_detail(tmdb_kind, tmdb_id), "tmdb"
+        return {}, ""
+
     def _fetch_candidates(self, sub: dict[str, Any]) -> list[TorrentResult]:
         st = self.store.get_settings()
         proxy_url = str(st.get("proxy_url") or "").strip() if st.get("proxy_enabled") else ""
@@ -369,15 +479,52 @@ class SubscriptionService:
         registry = self.indexers
         if idx_ids:
             registry = IndexerRegistry(_ScopedIndexerStore(self.store, idx_ids))
+
+        detail, detail_source = self._resolve_metadata_detail(sub)
+        english_title = str(detail.get("english_title") or "").strip()
+        imdb_id = str(detail.get("imdb_id") or "").strip() if detail_source == "tmdb" else ""
+        aliases: list[str] = []
+        raw_aliases = detail.get("aliases")
+        if isinstance(raw_aliases, str):
+            raw_aliases = [raw_aliases]
+        if isinstance(raw_aliases, (list, tuple)):
+            for alias in raw_aliases:
+                text = str(alias or "").strip()
+                if text and text not in aliases:
+                    aliases.append(text)
+
+        ep_offset_raw = int(sub.get("episode_offset") or 0)
+        season_episode_offset = abs(ep_offset_raw)
+        if detail_source == "bgm" and ep_offset_raw == 0:
+            seasons = detail.get("seasons")
+            if isinstance(seasons, list) and seasons and isinstance(seasons[0], dict):
+                try:
+                    bgm_offset = int(seasons[0].get("episode_offset") or 0)
+                except (TypeError, ValueError):
+                    bgm_offset = 0
+                if bgm_offset > 0:
+                    season_episode_offset = bgm_offset
+
+        search_kwargs: dict[str, Any] = {
+            "media_type": sub["media_type"],
+            "title": sub["title"],
+            "original_title": sub.get("original_title") or "",
+            "year": sub.get("year") or "",
+            "season": max(1, int(sub.get("season") or 1)),
+            "anime_kind": sub.get("anime_kind") or "",
+            "season_episode_count": int(sub.get("total_episodes") or 0),
+            "season_episode_offset": season_episode_offset,
+        }
+        if english_title:
+            search_kwargs["english_title"] = english_title
+        if imdb_id:
+            search_kwargs["imdb_id"] = imdb_id
+        if aliases:
+            search_kwargs["aliases"] = aliases
+        if detail_source == "bgm" and str(sub.get("bgm_id") or "").strip():
+            search_kwargs["bgm_id"] = str(sub.get("bgm_id") or "").strip()
         res = registry.smart_search_media(
-            media_type=sub["media_type"],
-            title=sub["title"],
-            original_title=sub.get("original_title") or "",
-            year=sub.get("year") or "",
-            season=max(1, int(sub.get("season") or 1)),
-            anime_kind=sub.get("anime_kind") or "",
-            season_episode_count=int(sub.get("total_episodes") or 0),
-            season_episode_offset=abs(int(sub.get("episode_offset") or 0)),
+            **_filter_call_kwargs(registry.smart_search_media, search_kwargs)
         )
         out: list[TorrentResult] = []
         for r in res.get("results") or []:
@@ -509,6 +656,16 @@ class SubscriptionService:
         cur_ep = max(int(sub.get("current_episode") or 0), len(lib_eps_set))
         is_film_kind = sub["media_type"] == "anime" and sub["anime_kind"] == "movie"
 
+        season_detail: dict[str, Any] = {}
+        season_detail_source = ""
+        if target_season > 1 and not is_film_kind:
+            season_detail, season_detail_source = self._resolve_metadata_detail(sub)
+        dispatch_year = str(sub.get("year") or "").strip()
+        if target_season > 1 and not is_film_kind:
+            dispatch_year = _resolve_dispatch_year(
+                sub, target_season, season_detail, season_detail_source
+            )
+
         sg_norm = subgroup.lower()
         filtered_items: list[tuple[TorrentResult, int, int | None, bool]] = []
         raw_positive_eps: list[int] = []
@@ -549,18 +706,41 @@ class SubscriptionService:
             min_raw = min(raw_positive_eps)
             if min_raw > total_ep:
                 prior_sum = 0
+                # 1. Prefer Bangumi's accurate prequel episode offset for anime S2+ before heuristics.
+                if (
+                    str(sub.get("media_type") or "").strip().lower() == "anime"
+                    and str(sub.get("bgm_id") or "").strip()
+                    and season_detail_source == "bgm"
+                ):
+                    seasons = season_detail.get("seasons")
+                    if isinstance(seasons, list) and seasons and isinstance(seasons[0], dict):
+                        try:
+                            bgm_offset = int(seasons[0].get("episode_offset") or 0)
+                        except (TypeError, ValueError):
+                            bgm_offset = 0
+                        if bgm_offset > 0 and 1 <= (min_raw - bgm_offset) <= total_ep:
+                            prior_sum = bgm_offset
+
+                # 2. Fall back to TMDB cumulative prior-season episode count.
                 tmdb_id = str(sub.get("tmdb_id") or "").strip()
-                if target_season > 1 and tmdb_id and self.discover.tmdb.is_configured():
+                tmdb_client = getattr(self.discover, "tmdb", None)
+                if prior_sum <= 0 and target_season > 1 and tmdb_id and tmdb_client is not None:
                     try:
-                        td = self.discover.tmdb.get_detail("tv", tmdb_id)
-                        prior_sum = sum(
-                            int(s.get("episode_count") or 0)
-                            for s in (td.get("seasons") or [])
-                            if 0 < int(s.get("season_number") or 0) < target_season
-                        )
+                        configured = getattr(tmdb_client, "is_configured", None)
+                        if not callable(configured) or configured():
+                            td = tmdb_client.get_detail("tv", tmdb_id)
+                            if isinstance(td, dict):
+                                tmdb_prior = sum(
+                                    int(s.get("episode_count") or 0)
+                                    for s in (td.get("seasons") or [])
+                                    if isinstance(s, dict)
+                                    and 0 < int(s.get("season_number") or 0) < target_season
+                                )
+                                if tmdb_prior > 0 and 1 <= (min_raw - tmdb_prior) <= total_ep:
+                                    prior_sum = tmdb_prior
                     except Exception:
                         prior_sum = 0
-                if prior_sum > 0 and 1 <= (min_raw - prior_sum) <= total_ep:
+                if prior_sum > 0:
                     eff_offset = -prior_sum
                 elif (max(raw_positive_eps) - min_raw) < total_ep:
                     eff_offset = -(min_raw - 1)
@@ -601,7 +781,7 @@ class SubscriptionService:
                         "subscription_id": sub["id"],
                         "title": sub["title"],
                         "original_title": sub["original_title"],
-                        "year": sub["year"],
+                        "year": dispatch_year,
                         "poster_url": sub["poster_url"],
                         "season": 0 if sub["anime_kind"] == "ova" else target_season,
                         "episode": ep,

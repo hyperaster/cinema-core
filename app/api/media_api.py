@@ -138,12 +138,6 @@ def handle_media(
         return 200, {"groups": groups, "total": total}
 
     # Tasks & Organize Logs
-    if path == "/api/tasks" and method == "GET":
-        mt = (query.get("media_type") or "").strip().lower()
-        items = store.list_tasks(media_type=mt, limit=100)
-        logs = store.list_organize_logs(media_type=mt, limit=50)
-        return 200, {"tasks": items, "logs": logs}
-
     if path == "/api/tasks" and method == "POST":
         task = tasks.create_download_task(body)
         return 200, {"task": task}

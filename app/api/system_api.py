@@ -14,6 +14,7 @@ from app.config import (
 from app.core.notify import resolve_ntfy_endpoints, send_ntfy
 from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient
+from app.organizer import templates as organizer_templates
 from app.organizer.templates import build_template_previews, render_target_path
 from app.services.discover_service import DiscoverService
 from app.services.task_service import TaskService
@@ -87,22 +88,58 @@ def handle_system(
 
     if method == "POST" and path == "/api/settings/preview-item-path":
         st = store.get_settings()
-        path_preview = render_target_path(
-            st,
-            media_type=str(body.get("media_type") or "movie"),
-            anime_kind=str(body.get("anime_kind") or ""),
-            title=str(body.get("title") or ""),
-            original_title=str(body.get("original_title") or ""),
-            year=str(body.get("year") or ""),
-            season=int(body.get("season") or 1),
-            episode=int(body.get("episode") or 1),
-            ext=str(body.get("ext") or "mkv"),
-            resolution=str(body.get("resolution") or "1080P"),
-            codec=str(body.get("codec") or "HEVC"),
-            subgroup=str(body.get("subgroup") or ""),
-            tmdb_id=str(body.get("tmdb_id") or ""),
-            bgm_id=str(body.get("bgm_id") or ""),
-        )
+        media_type = str(body.get("media_type") or "movie")
+        anime_kind = str(body.get("anime_kind") or "")
+        mt = media_type.strip().lower()
+        ak = anime_kind.strip().lower()
+        render_kwargs: dict[str, Any] = {
+            "media_type": media_type,
+            "anime_kind": anime_kind,
+            "title": str(body.get("title") or ""),
+            "original_title": str(body.get("original_title") or ""),
+            "year": str(body.get("year") or ""),
+            "season": int(body.get("season") or 1),
+            "episode": int(body.get("episode") or 1),
+            "ext": str(body.get("ext") or "mkv"),
+            "resolution": str(body.get("resolution") or "1080P"),
+            "codec": str(body.get("codec") or "HEVC"),
+            "subgroup": str(body.get("subgroup") or ""),
+            "tmdb_id": str(body.get("tmdb_id") or ""),
+            "bgm_id": str(body.get("bgm_id") or ""),
+        }
+        if mt != "movie" and not (mt == "anime" and ak == "movie"):
+            existing_dir = ""
+            try:
+                resolver = getattr(organizer_templates, "resolve_existing_series_dir", None)
+                if callable(resolver):
+                    root_key, _ = organizer_templates.select_root_and_template(
+                        mt,
+                        ak,
+                        split_naming_templates=bool(st.get("split_naming_templates", False)),
+                    )
+                    root_dir = str(st.get(root_key) or "").strip().rstrip("/")
+                    existing_dir = str(
+                        resolver(
+                            root_dir,
+                            original_title=str(body.get("original_title") or ""),
+                            title=str(body.get("title") or ""),
+                            year=str(body.get("year") or ""),
+                            tmdb_id=str(body.get("tmdb_id") or ""),
+                            bgm_id=str(body.get("bgm_id") or ""),
+                            media_server=media_server or getattr(discover, "media_server", None),
+                        )
+                        or ""
+                    )
+            except Exception:
+                existing_dir = ""
+            render_kwargs["existing_series_dir"] = existing_dir
+        try:
+            path_preview = render_target_path(st, **render_kwargs)
+        except Exception:
+            if "existing_series_dir" not in render_kwargs:
+                raise
+            render_kwargs.pop("existing_series_dir", None)
+            path_preview = render_target_path(st, **render_kwargs)
         return 200, {"path": path_preview}
 
     if method == "POST" and path == "/api/settings/test-qb":

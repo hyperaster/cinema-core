@@ -807,7 +807,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               label="代理服务地址"
               value={form.proxy_url}
               onChange={e => patch('proxy_url', e.target.value)}
-              hint="填写 HTTP 代理完整地址与端口。"
+              hint="支持 HTTP / HTTPS / SOCKS5 / SOCKS5H 代理协议，请填写完整服务地址与端口。"
             />
 
             <PrefRow

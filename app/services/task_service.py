@@ -20,6 +20,11 @@ from app.db import DataStore
 from app.downloader.base import BaseDownloader, DownloaderError, map_remote_path_to_local
 from app.downloader.factory import create_downloader
 from app.organizer.engine import OrganizerEngine
+try:
+    from app.organizer.engine import IncompleteSourceError
+except ImportError:
+    class IncompleteSourceError(RuntimeError):
+        pass
 from app.organizer.templates import sanitize_segment
 
 _MAGNET_HASH_RE = re.compile(r"btih:([A-Fa-f0-9]{40}|[A-Z2-7]{32})", re.I)
@@ -323,6 +328,36 @@ _DL_STATE_MAP: dict[str, tuple[str, str, bool]] = {
     "seeding": ("已完成/做种", "", False),
 }
 
+_UNSAFE_TRANSIT_STATES = frozenset({
+    "checkingup",
+    "checkingdl",
+    "checkingresumedata",
+    "moving",
+    "allocating",
+    "metadl",
+    "forcedmetadl",
+    "downloading",
+    "stalleddl",
+    "queueddl",
+    "pauseddl",
+    "stoppeddl",
+    "forceddl",
+    "error",
+    "missingfiles",
+})
+
+_STABLE_DONE_STATES = frozenset({
+    "uploading",
+    "stalledup",
+    "pausedup",
+    "stoppedup",
+    "queuedup",
+    "forcedup",
+    "seeding",
+    "complete",
+    "completed",
+})
+
 
 def _describe_dl_state(
     state: str,
@@ -338,10 +373,16 @@ def _describe_dl_state(
 
 
 class TaskService:
-    def __init__(self, store: DataStore):
+    def __init__(self, store: DataStore, media_server: Any | None = None):
         self.store = store
-        self.organizer = OrganizerEngine(store)
+        self.media_server = media_server
+        try:
+            self.organizer = OrganizerEngine(store, media_server=media_server)
+        except TypeError:
+            self.organizer = OrganizerEngine(store)
         self._organize_lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
+        self._refresh_timer: threading.Timer | None = None
         self._dl_lock = threading.Lock()
         self._dl_healthy: bool | None = None
         self._dl_error: str = ""
@@ -351,6 +392,33 @@ class TaskService:
 
     def _qb(self) -> BaseDownloader:
         return create_downloader(self.store.get_settings())
+
+    def _schedule_media_server_refresh(self, delay_sec: float = 6.0) -> None:
+        media_server = self.media_server
+        if media_server is None:
+            return
+        try:
+            if not media_server.is_configured():
+                return
+        except Exception:
+            return
+
+        def _run() -> None:
+            try:
+                media_server.trigger_library_refresh()
+            except Exception:
+                pass
+
+        with self._refresh_lock:
+            if self._refresh_timer is not None:
+                try:
+                    self._refresh_timer.cancel()
+                except Exception:
+                    pass
+            timer = threading.Timer(float(delay_sec), _run)
+            timer.daemon = True
+            self._refresh_timer = timer
+            timer.start()
 
     def _record_downloader_health(self, ok: bool, error: str = "") -> None:
         now = int(time.time())
@@ -612,7 +680,6 @@ class TaskService:
                 size_b = int(tor.get("size") or task["size_bytes"] or 0)
                 content_path = str(tor.get("content_path") or tor.get("save_path") or "")
                 local_path = map_remote_path_to_local(content_path, qb_remote_root, qb_save_root) or task["save_path"]
-                state = str(tor.get("state") or "")
 
                 self.store.update_task(
                     task["id"],
@@ -622,10 +689,7 @@ class TaskService:
                     save_path=local_path,
                 )
 
-                is_done = bool(tor.get("done")) or float(tor.get("progress") or 0.0) >= 0.9999 or state in (
-                    "uploading", "stalledUP", "pausedUP", "stoppedUP", "queuedUP", "forcedUP", "checkingUP"
-                )
-                if is_done:
+                if self._is_torrent_truly_complete(qb, tor):
                     org = self.run_organize_for_task(task["id"], override_source=local_path, _from_sync=True)
                     if not bool((org.get("result") or {}).get("skipped")):
                         organized_count += 1
@@ -637,6 +701,43 @@ class TaskService:
                 self.store.update_task(task["id"], error_msg=str(e)[:400])
 
         return {"checked": len(active), "organized": organized_count}
+
+    def _is_torrent_truly_complete(self, qb: BaseDownloader, tor: dict[str, Any]) -> bool:
+        state_l = str(tor.get("state") or "").strip().lower()
+        if state_l in _UNSAFE_TRANSIT_STATES:
+            return False
+
+        prog = _float_or(tor.get("progress"), 0.0)
+        if prog < 1.0 - 1e-9:
+            return False
+
+        if "amount_left" in tor and tor.get("amount_left") is not None:
+            if _int_or(tor.get("amount_left"), 1) != 0:
+                return False
+
+        if not (bool(tor.get("done")) or state_l in _STABLE_DONE_STATES):
+            return False
+
+        thash = str(tor.get("hash") or "").strip().lower()
+        get_files = getattr(qb, "get_files", None)
+        if thash and callable(get_files):
+            try:
+                files = get_files(thash)
+            except Exception:
+                files = []
+            if isinstance(files, list) and files:
+                for item in files:
+                    if not isinstance(item, dict):
+                        return False
+                    if _int_or(item.get("priority"), 1) <= 0:
+                        continue
+                    name = str(item.get("name") or "").strip().lower()
+                    if name.endswith((".!qb", ".part", ".aria2")):
+                        return False
+                    if _float_or(item.get("progress"), 0.0) < 1.0 - 1e-9:
+                        return False
+
+        return True
 
     @staticmethod
     def _live_torrent_fields(tor: dict[str, Any]) -> dict[str, Any]:
@@ -755,7 +856,7 @@ class TaskService:
                     state_l = str(tor.get("state") or "").strip().lower()
                     done_states = {
                         "uploading", "stalledup", "pausedup", "stoppedup",
-                        "queuedup", "forcedup", "checkingup", "seeding",
+                        "queuedup", "forcedup", "seeding",
                     }
                     if state_l in ("error", "missingfiles"):
                         ostatus = "failed"
@@ -876,6 +977,7 @@ class TaskService:
             "downloader_error": downloader_error,
             "counts": counts,
             "items": entries,
+            "organize_logs": self.store.list_organize_logs(media_type=mt, limit=40),
         }
 
     def repush_task(self, task_id: int) -> dict[str, Any]:
@@ -989,6 +1091,16 @@ class TaskService:
                 auto_delete_torrent = bool(st.get("qb_auto_delete_completed", True))
                 auto_delete_task_row = bool(st.get("auto_delete_organized_task", False))
                 transfer_mode = "move" if auto_delete_torrent else "hardlink"
+                if (
+                    transfer_mode == "move"
+                    and task.get("torrent_hash")
+                    and str(st.get("qb_url") or "").strip()
+                ):
+                    try:
+                        self._qb().pause_torrents(str(task["torrent_hash"]))
+                    except Exception:
+                        pass
+                    time.sleep(0.5)
                 res = self.organizer.organize_task(task, src, mode=transfer_mode)
                 new_status = "organized" if res["ok"] else ("manual" if res["partial"] else "failed")
                 err = f"有 {len(res['unmatched'])} 个文件未识别集号，需手动核对" if res["unmatched"] else ""
@@ -1003,6 +1115,7 @@ class TaskService:
                 )
                 task_deleted = False
                 if new_status == "organized":
+                    self._schedule_media_server_refresh()
                     try:
                         sub_id = int(task.get("subscription_id") or 0)
                         ep = int(task.get("episode") or 0)
@@ -1040,6 +1153,28 @@ class TaskService:
                     self.store.delete_task(task_id)
                     task_deleted = True
                 return {"task": updated, "result": res, "task_deleted": task_deleted}
+            except IncompleteSourceError as inc_err:
+                if _from_sync:
+                    updated = self.store.update_task(
+                        task_id,
+                        status="downloading",
+                        error_msg=str(inc_err)[:400],
+                    )
+                    return {
+                        "task": updated,
+                        "result": {
+                            "ok": False,
+                            "partial": False,
+                            "skipped": True,
+                            "deferred": True,
+                            "files": [],
+                            "unmatched": [],
+                            "target_path": "",
+                        },
+                        "task_deleted": False,
+                    }
+                self.store.update_task(task_id, status="downloading")
+                raise ValueError(str(inc_err))
             except Exception as e:
                 self.store.add_organize_log(
                     task_id, task["media_type"], task["anime_kind"], src, "", task["organize_mode"], "error", str(e)

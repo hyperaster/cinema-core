@@ -103,6 +103,83 @@ def map_bgm_platform_to_kind(platform: str, tags: list[str] | None = None) -> st
     return "tv"
 
 
+def _extract_infobox_aliases(raw: dict[str, Any]) -> tuple[list[str], str]:
+    """Extract deduplicated aliases and the best English title from a Bangumi infobox."""
+    if not isinstance(raw, dict):
+        return [], ""
+    allowed_keys = {"别名", "英文名", "中文名", "日文名"}
+    aliases: list[str] = []
+    records: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def _is_url(text: str) -> bool:
+        low = text.lower()
+        return low.startswith(("http://", "https://", "www.")) or "://" in low
+
+    def _add(text: Any, label: str) -> None:
+        if len(aliases) >= 12:
+            return
+        cand = str(text or "").strip()
+        if not cand or cand in seen or _is_url(cand):
+            return
+        seen.add(cand)
+        aliases.append(cand)
+        records.append((cand, label))
+
+    infobox = raw.get("infobox") or []
+    if not isinstance(infobox, list):
+        return [], ""
+    for entry in infobox:
+        if not isinstance(entry, dict):
+            continue
+        outer_key = str(entry.get("key") or entry.get("k") or "").strip()
+        if outer_key not in allowed_keys:
+            continue
+        value = entry.get("value")
+        if value is None:
+            value = entry.get("v")
+        if isinstance(value, str):
+            _add(value, outer_key)
+        elif isinstance(value, list):
+            for val in value:
+                if isinstance(val, str):
+                    _add(val, outer_key)
+                elif isinstance(val, dict):
+                    label = str(val.get("k") or val.get("key") or outer_key).strip()
+                    text = val.get("v")
+                    if text is None:
+                        text = val.get("value")
+                    if isinstance(text, str):
+                        _add(text, label)
+        elif isinstance(value, dict):
+            label = str(value.get("k") or value.get("key") or outer_key).strip()
+            text = value.get("v")
+            if text is None:
+                text = value.get("value")
+            if isinstance(text, str):
+                _add(text, label)
+
+    def _is_clean_ascii(text: str) -> bool:
+        return bool(
+            re.search(r"[A-Za-z]", text)
+            and text.isascii()
+            and all(ch.isprintable() for ch in text)
+        )
+
+    english_title = ""
+    for cand, label in records:
+        label_low = label.lower()
+        if ("英文" in label or "english" in label_low) and _is_clean_ascii(cand):
+            english_title = cand
+            break
+    if not english_title:
+        for cand, _ in records:
+            if _is_clean_ascii(cand):
+                english_title = cand
+                break
+    return aliases, english_title
+
+
 class BangumiClient:
     def __init__(self, store: DataStore):
         self.store = store
@@ -303,6 +380,10 @@ class BangumiClient:
             "regions": regions,
         }
 
+    @staticmethod
+    def _extract_infobox_aliases(raw: dict[str, Any]) -> tuple[list[str], str]:
+        return _extract_infobox_aliases(raw)
+
     def discover_or_chart(
         self,
         *,
@@ -325,7 +406,7 @@ class BangumiClient:
         today_str = today.isoformat()
 
         flt: dict[str, Any] = {"type": [2]}
-        api_sort = sort_by or "heat"
+        api_sort = str(sort_by or "").strip() or "heat"
         post_date_order = ""
 
         # Apply kind, tag, region, and rating filters in both discover and ranking modes
@@ -342,8 +423,16 @@ class BangumiClient:
             flt["rating"] = [f">={min_rating.strip()}"]
 
         if query.strip():
-            if api_sort in ("heat", "date_desc", "date_asc", "popularity.desc"):
+            if api_sort in ("heat", "popularity.desc"):
                 api_sort = "match"
+            elif api_sort == "date_desc":
+                api_sort = "heat"
+                post_date_order = "desc"
+            elif api_sort == "date_asc":
+                api_sort = "rank"
+                post_date_order = "asc"
+            elif api_sort == "vote_average.desc":
+                api_sort = "score"
         elif chart == "ranking":
             p = (period or "all").lower()
             if p == "week":
@@ -503,10 +592,11 @@ class BangumiClient:
 
         items = [self._normalize_subject(r) for r in rows if isinstance(r, dict)]
 
-        # Filter Bangumi tail single-char noise when user enters a multi-character keyword
+        # Trim clearly unrelated tail noise while preserving the top Bangumi relevance hits
+        # (including alias-matched results whose title/original_title differs from the query).
         q_clean = query.strip()
-        if q_clean and len(items) > 1:
-            q_compact = re.sub(r"[\s·:：!！?？\-_.,，。]+", "", q_clean.lower())
+        if q_clean and len(items) > 10:
+            q_compact = re.sub(r"[\s·‧・•:：!！?？\-_.,，。]+", "", q_clean.lower())
             q_tokens = re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]{2,}|[a-z0-9]{2,}", q_clean.lower())
             # Also add sliding 2-char CJK bigrams for long titles so variants like '药屋少女' match cleanly
             cjk_bigrams: list[str] = []
@@ -514,17 +604,25 @@ class BangumiClient:
                 if len(tok) >= 4 and all("\u4e00" <= ch <= "\u9fff" for ch in tok):
                     cjk_bigrams.extend([tok[:2], tok[2:4]])
             if len(q_compact) >= 3:
-                relevant: list[dict[str, Any]] = []
-                for it in items:
+                def _is_related(it: dict[str, Any]) -> bool:
+                    aliases = it.get("aliases") or []
+                    if isinstance(aliases, str):
+                        aliases = [aliases]
+                    alias_text = " ".join(str(a or "") for a in aliases) if isinstance(aliases, list) else ""
                     hay = re.sub(
-                        r"[\s·:：!！?？\-_.,，。]+",
+                        r"[\s·‧・•:：!！?？\-_.,，。]+",
                         "",
-                        f"{it.get('title', '')} {it.get('original_title', '')}".lower(),
+                        f"{it.get('title', '')} {it.get('original_title', '')} {alias_text}".lower(),
                     )
-                    if q_compact in hay or any(t in hay for t in q_tokens) or (cjk_bigrams and sum(1 for bg in cjk_bigrams if bg in hay) >= 2):
-                        relevant.append(it)
-                if relevant:
-                    items = relevant
+                    return bool(
+                        q_compact in hay
+                        or any(t in hay for t in q_tokens)
+                        or (cjk_bigrams and sum(1 for bg in cjk_bigrams if bg in hay) >= 2)
+                    )
+
+                trimmed = items[:8] + [it for it in items[8:] if _is_related(it)]
+                if len(trimmed) < len(items):
+                    items = trimmed
                     total = len(items) if page == 1 and len(rows) < limit else total
 
         if post_date_order == "desc":
@@ -653,9 +751,200 @@ class BangumiClient:
     def get_total_episodes(self, bgm_id: str) -> int:
         return int(self.get_subject_episode_info(bgm_id).get("total") or 0)
 
+    def get_prequel_episode_offset(self, bgm_id: str, season_number: int) -> tuple[int, list[str]]:
+        """Walk Bangumi's prequel chain to accumulate prior TV episodes and inherited aliases."""
+        bid = str(bgm_id or "").strip()
+        try:
+            snum = int(season_number or 0)
+        except (TypeError, ValueError):
+            snum = 0
+        if not bid or snum <= 1:
+            return 0, []
+
+        ck = f"bgm_prequel_off_v1_{bid}"
+        try:
+            cached = self.store.cache_get(ck)
+        except Exception:
+            cached = None
+        if isinstance(cached, dict):
+            cached_aliases = cached.get("aliases") or []
+            alias_list = [
+                str(a or "").strip()
+                for a in cached_aliases
+                if isinstance(cached_aliases, list) and str(a or "").strip()
+            ] if isinstance(cached_aliases, list) else []
+            return max(0, int(cached.get("offset") or 0)), alias_list[:16]
+
+        offset = 0
+        inherited_aliases: list[str] = []
+        seen_aliases: set[str] = set()
+        visited: set[str] = {bid}
+        cur_id = bid
+        failed = False
+
+        def _add_alias(value: Any) -> None:
+            text = str(value or "").strip()
+            if not text or text in seen_aliases or len(inherited_aliases) >= 16:
+                return
+            low = text.lower()
+            if low.startswith(("http://", "https://", "www.")) or "://" in low:
+                return
+            seen_aliases.add(text)
+            inherited_aliases.append(text)
+
+        def _subject_kind(*sources: dict[str, Any]) -> str:
+            platform = ""
+            tag_names: list[str] = []
+            explicit_kind = ""
+            for src in sources:
+                if not isinstance(src, dict):
+                    continue
+                if not platform:
+                    platform = str(src.get("platform") or "").strip()
+                ak = str(src.get("anime_kind") or "").strip().lower()
+                if not explicit_kind and ak in ("tv", "ova", "movie"):
+                    explicit_kind = ak
+                for field in ("meta_tags", "tags"):
+                    raw_tags = src.get(field)
+                    if isinstance(raw_tags, list):
+                        for tag in raw_tags:
+                            if isinstance(tag, dict):
+                                name = str(tag.get("name") or "").strip()
+                            else:
+                                name = str(tag or "").strip()
+                            if name:
+                                tag_names.append(name)
+            if explicit_kind:
+                return explicit_kind
+            return map_bgm_platform_to_kind(platform, tag_names)
+
+        def _subject_eps(*sources: dict[str, Any]) -> int:
+            for src in sources:
+                if not isinstance(src, dict):
+                    continue
+                raw_eps = src.get("eps")
+                if raw_eps in (None, ""):
+                    raw_eps = src.get("total_episodes")
+                try:
+                    eps_val = int(raw_eps or 0)
+                except (TypeError, ValueError):
+                    eps_val = 0
+                if eps_val > 0:
+                    return eps_val
+            return 0
+
+        try:
+            for _hop in range(5):
+                try:
+                    rel_data = self._req(
+                        "GET",
+                        f"/v0/subjects/{cur_id}/subjects",
+                        ttl_sec=24 * 3600,
+                        timeout=6,
+                    )
+                except Exception:
+                    failed = True
+                    break
+                if isinstance(rel_data, dict):
+                    rel_data = rel_data.get("data")
+                if not isinstance(rel_data, list):
+                    break
+
+                candidates: list[tuple[dict[str, Any], dict[str, Any], str]] = []
+                for rel in rel_data:
+                    if not isinstance(rel, dict):
+                        continue
+                    rel_subject = rel.get("subject") if isinstance(rel.get("subject"), dict) else rel
+                    relation = str(rel.get("relation") or rel_subject.get("relation") or "").strip()
+                    raw_type = rel.get("type")
+                    if raw_type is None:
+                        raw_type = rel_subject.get("type")
+                    try:
+                        rel_type = int(raw_type or 0)
+                    except (TypeError, ValueError):
+                        rel_type = 0
+                    prev_id = str(rel.get("id") or rel_subject.get("id") or "").strip()
+                    if relation != "前传" or rel_type != 2 or not prev_id or prev_id in visited:
+                        continue
+                    candidates.append((rel, rel_subject, prev_id))
+                if not candidates:
+                    break
+
+                loaded: list[dict[str, Any]] = []
+                for rel, rel_subject, prev_id in candidates:
+                    prev_raw: dict[str, Any] = {}
+                    try:
+                        fetched = self._req(
+                            "GET",
+                            f"/v0/subjects/{prev_id}",
+                            ttl_sec=7 * 24 * 3600,
+                            timeout=6,
+                        )
+                        if isinstance(fetched, dict):
+                            prev_raw = fetched
+                    except Exception:
+                        failed = True
+                    kind = _subject_kind(prev_raw, rel_subject, rel)
+                    loaded.append({
+                        "id": prev_id,
+                        "rel": rel,
+                        "rel_subject": rel_subject,
+                        "raw": prev_raw,
+                        "kind": kind,
+                    })
+
+                # Prefer a TV prequel over OVA/movie entries on the same relation list.
+                tv_candidates = [c for c in loaded if c["kind"] == "tv"]
+                chosen = tv_candidates[0] if tv_candidates else loaded[0]
+                prev_id = chosen["id"]
+                visited.add(prev_id)
+                cur_id = prev_id
+
+                if chosen["kind"] != "tv":
+                    continue
+
+                prev_raw = chosen["raw"]
+                rel_subject = chosen["rel_subject"]
+                rel = chosen["rel"]
+                prev_eps = _subject_eps(prev_raw, rel_subject, rel)
+                if prev_eps <= 0:
+                    try:
+                        prev_eps = max(0, int(self.get_total_episodes(prev_id) or 0))
+                    except Exception:
+                        failed = True
+                        prev_eps = 0
+                offset += prev_eps
+
+                for src in (prev_raw, rel_subject, rel):
+                    if not isinstance(src, dict):
+                        continue
+                    _add_alias(src.get("name_cn"))
+                    _add_alias(src.get("name"))
+                    info_aliases, _ = self._extract_infobox_aliases(src)
+                    for alias in info_aliases:
+                        _add_alias(alias)
+        except Exception:
+            failed = True
+
+        result_aliases = inherited_aliases[:16]
+        if not failed:
+            try:
+                self.store.cache_set(
+                    ck,
+                    {"offset": offset, "aliases": result_aliases},
+                    ttl_sec=7 * 24 * 3600,
+                )
+            except Exception:
+                pass
+        return offset, result_aliases
+
     def get_detail(self, bgm_id: str) -> dict[str, Any]:
         raw = self._req("GET", f"/v0/subjects/{bgm_id}", ttl_sec=3600, timeout=15)
-        item = self._normalize_subject(raw if isinstance(raw, dict) else {})
+        raw_subject = raw if isinstance(raw, dict) else {}
+        item = self._normalize_subject(raw_subject)
+        aliases, english_title = self._extract_infobox_aliases(raw_subject)
+        item["aliases"] = aliases
+        item["english_title"] = english_title
         eps = int(item.get("eps") or 0)
         if eps <= 0 and item.get("anime_kind") != "movie":
             eps = self.get_total_episodes(bgm_id)
@@ -666,15 +955,31 @@ class BangumiClient:
             or extract_explicit_season(str(item.get("original_title") or ""))
             or 1
         )
+        try:
+            episode_offset, inherited_aliases = self.get_prequel_episode_offset(str(bgm_id), detected_season)
+        except Exception:
+            episode_offset, inherited_aliases = 0, []
+        merged_aliases: list[str] = []
+        seen_aliases: set[str] = set()
+        for alias in [*aliases, *inherited_aliases]:
+            text = str(alias or "").strip()
+            if not text or text in seen_aliases:
+                continue
+            seen_aliases.add(text)
+            merged_aliases.append(text)
+            if len(merged_aliases) >= 16:
+                break
+        item["aliases"] = merged_aliases
         item["seasons"] = [
             {
                 "season_number": detected_season,
                 "name": f"第 {detected_season} 季",
                 "episode_count": eps,
                 "air_date": item.get("release_date") or "",
-                "episode_offset": 0,
+                "episode_offset": episode_offset,
             }
         ]
+        item["season_episode_offset"] = episode_offset
         item["status"] = "已完结" if (eps > 0 and item.get("year") and int(item["year"]) < datetime.date.today().year) else "连载/待定"
         item["is_completed"] = bool(item["anime_kind"] in ("movie", "ova"))
         return item

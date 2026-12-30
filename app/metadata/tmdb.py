@@ -14,9 +14,10 @@ from app.db import DataStore
 TMDB_API_BASE = "https://api.themoviedb.org/3"
 TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w500"
 
-# Exclude Animation (16), News (10763), Reality/Variety (10764), Talk (10767) from TV drama channel
-TV_EXCLUDED_GENRE_IDS = frozenset({16, 10763, 10764, 10767})
-TV_EXCLUDED_GENRES_PARAM = "16,10763,10764,10767"
+# Exclude Animation (16), Documentary (99), News (10763), Reality/Variety (10764), Talk (10767)
+# from the TV drama channel.
+TV_EXCLUDED_GENRE_IDS = frozenset({16, 99, 10763, 10764, 10767})
+TV_EXCLUDED_GENRES_PARAM = "16,99,10763,10764,10767"
 
 MOVIE_GENRES = [
     {"id": "", "name": "全部类型"},
@@ -380,6 +381,11 @@ class TmdbClient:
     ) -> dict[str, Any]:
         page = max(1, min(50, int(page or 1)))
         is_movie = media_type == "movie"
+        selected_genre_ids: set[int] = set()
+        for part in str(genre or "").replace("|", ",").split(","):
+            part = part.strip()
+            if part.isdigit():
+                selected_genre_ids.add(int(part))
         today = datetime.date.today()
         today_str = today.isoformat()
         date_field = "primary_release_date" if is_movie else "first_air_date"
@@ -387,7 +393,9 @@ class TmdbClient:
 
         def _apply_common_filters(p: dict[str, Any]) -> None:
             if not is_movie:
-                p["without_genres"] = TV_EXCLUDED_GENRES_PARAM
+                blocked = TV_EXCLUDED_GENRE_IDS - selected_genre_ids
+                if blocked:
+                    p["without_genres"] = ",".join(str(g) for g in sorted(blocked))
             if genre:
                 p["with_genres"] = genre
             if region:
@@ -486,18 +494,76 @@ class TmdbClient:
             data = _fetch_with_vote_fallback(params)
 
         raw_rows = [r for r in (data.get("results") or []) if isinstance(r, dict)]
-        if not is_movie and not query.strip():
-            raw_rows = [
-                r for r in raw_rows
-                if not (TV_EXCLUDED_GENRE_IDS & set(int(g) for g in (r.get("genre_ids") or []) if str(g).isdigit()))
-            ]
+        raw_row_count = len(raw_rows)
+        query_active = bool(query.strip())
+
+        # Keep TV drama channels free of variety/news/reality/animation search leaks while
+        # allowing an explicitly selected genre and avoiding an empty result set.
+        if not is_movie and raw_rows:
+            blocked_genres = TV_EXCLUDED_GENRE_IDS - selected_genre_ids
+            if blocked_genres:
+                filtered_rows = []
+                for r in raw_rows:
+                    row_genres = {int(g) for g in (r.get("genre_ids") or []) if str(g).isdigit()}
+                    if not (blocked_genres & row_genres):
+                        filtered_rows.append(r)
+                if filtered_rows:
+                    raw_rows = filtered_rows
+
+        # TMDB keyword search ignores discover filters/sort params, so apply them locally.
+        if query_active:
+            if selected_genre_ids:
+                raw_rows = [
+                    r for r in raw_rows
+                    if selected_genre_ids & {int(g) for g in (r.get("genre_ids") or []) if str(g).isdigit()}
+                ]
+
+            region_raw = region.strip()
+            if region_raw:
+                region_code = region_raw.upper()
+                region_label = COUNTRY_NAME_MAP.get(region_code, region_raw)
+
+                def _matches_region(row: dict[str, Any]) -> bool:
+                    countries = row.get("origin_country") or []
+                    if isinstance(countries, str):
+                        countries = [countries]
+                    if any(str(c or "").strip().upper() == region_code for c in countries):
+                        return True
+                    lang = str(row.get("original_language") or "").strip().lower()
+                    lang_region = LANG_REGION_MAP.get(lang, "")
+                    return bool(lang_region and (lang_region == region_label or lang_region.upper() == region_code))
+
+                raw_rows = [r for r in raw_rows if _matches_region(r)]
+
+            min_rating_val: float | None = None
+            if min_rating.strip():
+                try:
+                    min_rating_val = float(min_rating.strip())
+                except (TypeError, ValueError):
+                    min_rating_val = None
+            if min_rating_val is not None:
+                raw_rows = [
+                    r for r in raw_rows
+                    if float(r.get("vote_average") or 0.0) >= min_rating_val
+                ]
+
+            if sort_by == "vote_average.desc":
+                raw_rows.sort(key=lambda r: float(r.get("vote_average") or 0.0), reverse=True)
+            elif sort_by == "recent":
+                raw_rows.sort(
+                    key=lambda r: str(r.get("release_date") or r.get(date_field) or ""),
+                    reverse=True,
+                )
 
         items = [self._normalize_item(r, media_type, region_hint=region) for r in raw_rows]
+        total_results = int(data.get("total_results") or len(raw_rows))
+        if page == 1 and len(raw_rows) < raw_row_count:
+            total_results = len(raw_rows)
         return {
             "items": items,
             "page": int(data.get("page") or page),
             "total_pages": min(50, int(data.get("total_pages") or 1)),
-            "total_results": int(data.get("total_results") or len(items)),
+            "total_results": total_results,
         }
 
     def _resolve_episode_group_seasons(self, tmdb_id: str) -> list[dict[str, Any]]:
@@ -581,15 +647,57 @@ class TmdbClient:
         is_movie = media_type == "movie"
         raw = self._get(
             f"/{'movie' if is_movie else 'tv'}/{tmdb_id}",
-            params={"append_to_response": "translations,alternative_titles"},
+            params={"append_to_response": "translations,alternative_titles,external_ids"},
             ttl_sec=3600,
         )
         item = self._normalize_item(raw, media_type)
+        external_ids = raw.get("external_ids") if isinstance(raw.get("external_ids"), dict) else {}
+        imdb_id = str(external_ids.get("imdb_id") or raw.get("imdb_id") or "").strip()
+        item["imdb_id"] = imdb_id
+
+        alt_block = raw.get("alternative_titles") or {}
+        alt_list = (
+            alt_block.get("titles" if is_movie else "results")
+            if isinstance(alt_block, dict)
+            else []
+        ) or []
+        title_exclusions = {
+            str(item.get("title") or "").strip(),
+            str(item.get("original_title") or "").strip(),
+        }
+        region_priority = {"CN": 0, "TW": 1, "HK": 2, "US": 3, "GB": 4, "JP": 5, "KR": 6}
+        aliases: list[str] = []
+        if isinstance(alt_list, list):
+            ranked_aliases: list[tuple[int, int, str]] = []
+            for idx, alt in enumerate(alt_list):
+                if not isinstance(alt, dict):
+                    continue
+                region = str(alt.get("iso_3166_1") or "").strip().upper()
+                cand = str(alt.get("title") or alt.get("name") or "").strip()
+                if not cand or cand in title_exclusions:
+                    continue
+                ranked_aliases.append((region_priority.get(region, 99), idx, cand))
+            ranked_aliases.sort(key=lambda x: (x[0], x[1]))
+            seen_aliases: set[str] = set()
+            for _, _, cand in ranked_aliases:
+                if cand in seen_aliases:
+                    continue
+                seen_aliases.add(cand)
+                aliases.append(cand)
+                if len(aliases) >= 12:
+                    break
+        item["aliases"] = aliases
 
         # Resolve an English release title for international indexers (e.g. 独行月球 -> Moon Man).
+        # For native English works (e.g. Game of Thrones, Dune: Part Two), always prefer original_title
+        # over translations/alternative_titles, which often contain working or abbreviated titles.
         english_title = ""
+        orig_lang = str(raw.get("original_language") or "").strip().lower()
+        orig_text = str(item.get("original_title") or "").strip()
+        if orig_lang == "en" and orig_text and all(ord(c) < 128 for c in orig_text):
+            english_title = orig_text
         translations = (raw.get("translations") or {}).get("translations") or []
-        if isinstance(translations, list):
+        if not english_title and isinstance(translations, list):
             us_title = ""
             gb_title = ""
             any_title = ""
@@ -611,12 +719,6 @@ class TmdbClient:
                     any_title = cand
             english_title = us_title or gb_title or any_title
         if not english_title:
-            alt_block = raw.get("alternative_titles") or {}
-            alt_list = (
-                alt_block.get("titles" if is_movie else "results")
-                if isinstance(alt_block, dict)
-                else []
-            ) or []
             if isinstance(alt_list, list):
                 alt_us = ""
                 alt_gb = ""
@@ -684,3 +786,15 @@ class TmdbClient:
         except Exception:
             return ""
         return str(detail.get("english_title") or "").strip()
+
+    def resolve_imdb_id(self, media_type: str, tmdb_id: str) -> str:
+        """Best-effort IMDb ID lookup via cached TMDB detail (never raises)."""
+        tid = str(tmdb_id or "").strip()
+        mt = str(media_type or "").strip().lower()
+        if not tid or mt not in ("movie", "tv"):
+            return ""
+        try:
+            detail = self.get_detail(mt, tid)
+        except Exception:
+            return ""
+        return str(detail.get("imdb_id") or "").strip()

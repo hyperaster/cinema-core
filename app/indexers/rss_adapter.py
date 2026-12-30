@@ -2,6 +2,7 @@
 """Universal RSS / Atom adapter (compatible with Mikan, DMHY, Nyaa RSS and custom feeds)."""
 from __future__ import annotations
 
+import html as _html
 import urllib.parse
 from lxml import etree
 
@@ -27,6 +28,27 @@ def _child_text(elem: etree._Element, names: tuple[str, ...]) -> str:
         if _local(child.tag) in names and child.text:
             return child.text.strip()
     return ""
+
+
+def _unescape_html_entities(text: str, rounds: int = 3) -> str:
+    s = text or ""
+    for _ in range(max(1, rounds)):
+        decoded = _html.unescape(s)
+        if decoded == s:
+            break
+        s = decoded
+    return s
+
+
+def _trim_xml_prefix(raw: bytes) -> bytes:
+    """Drop leading junk before the first XML/RSS/Atom root marker."""
+    low = raw.lower()
+    starts = [idx for idx in (low.find(b"<?xml"), low.find(b"<rss"), low.find(b"<feed")) if idx >= 0]
+    if starts:
+        start = min(starts)
+        if start > 0:
+            return raw[start:]
+    return raw
 
 
 class RssIndexer(BaseIndexer):
@@ -55,7 +77,7 @@ class RssIndexer(BaseIndexer):
             raise IndexerError("RSS 站点触发 Cloudflare 防护或限流，请稍后重试")
         try:
             parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
-            root = etree.fromstring(resp.body, parser=parser)
+            root = etree.fromstring(_trim_xml_prefix(resp.body), parser=parser)
         except Exception as e:
             raise IndexerError(f"RSS XML 解析失败: {e}")
         if root is None:
@@ -66,7 +88,7 @@ class RssIndexer(BaseIndexer):
         tokens = [tok.lower() for tok in q.split() if tok] if (q and not has_placeholder) else []
 
         for node in items:
-            title = _child_text(node, ("title",))
+            title = _unescape_html_entities(_child_text(node, ("title",)))
             if not title:
                 continue
             if tokens and not all(tok in title.lower() for tok in tokens):

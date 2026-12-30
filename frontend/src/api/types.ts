@@ -112,6 +112,7 @@ export interface IndexerSearchStat {
   count: number;
   latency_ms: number;
   error: string;
+  queries?: string[];
 }
 
 export interface MediaItem {
@@ -119,10 +120,12 @@ export interface MediaItem {
   media_type: MediaType;
   anime_kind: '' | AnimeKind;
   tmdb_id: string;
+  imdb_id?: string;
   bgm_id: string;
   title: string;
   original_title: string;
   english_title?: string;
+  aliases?: string[];
   year: string;
   release_date: string;
   rating: number;
@@ -272,6 +275,7 @@ export interface ChannelDownloadsResponse {
     total: number;
   };
   items: ChannelDownloadItem[];
+  organize_logs?: OrganizeLog[];
 }
 
 export interface MediaKpiSummary {

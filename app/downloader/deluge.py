@@ -147,3 +147,9 @@ class DelugeClient(BaseDownloader):
             h = h.strip().lower()
             if h:
                 self._call("core.remove_torrent", [h, bool(delete_files)])
+
+    def pause_torrents(self, hashes: str) -> None:
+        for h in hashes.split("|"):
+            h = h.strip().lower()
+            if h:
+                self._call("core.pause_torrent", [h])

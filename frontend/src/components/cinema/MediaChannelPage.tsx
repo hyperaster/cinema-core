@@ -746,59 +746,102 @@ export function MediaChannelPage({
       ) : mediaType === 'tv' ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
-            <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary ? summary.sub_active : '—'} sub="持续追踪更新的连载剧集" tone="default" />
-          </div>
-          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
-            <KpiCard label="COMPLETED // 已完结" value={summary ? summary.sub_completed : '—'} sub="已完结归档订阅数" tone="default" />
-          </div>
-          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
             <KpiCard
-              label="STALLED // 疑似停更"
-              value={summary ? summary.sub_stalled : '—'}
-              sub="超过阈值未检出新集"
+              label="ACTIVE SUBS // 活跃订阅"
+              value={summary ? summary.sub_active : '—'}
+              sub={summary ? `已完结 ${summary.sub_completed} · 停更 ${summary.sub_stalled}` : '正在同步订阅状态'}
               tone={(summary?.sub_stalled ?? 0) > 0 ? 'danger' : 'default'}
             />
           </div>
+          {inventoryMonitorEnabled ? (
+            <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('inventory')}>
+              <KpiCard
+                label="INVENTORY // 我的库存"
+                value={summary ? (summary.inventory_total ?? '—') : '—'}
+                sub="媒体库已收录剧集"
+                tone="default"
+              />
+            </div>
+          ) : (
+            <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('downloads')}>
+              <KpiCard
+                label="ORGANIZED // 累计入库"
+                value={summary ? summary.organized : '—'}
+                sub="已按剧集模板迁移入库"
+                tone="default"
+              />
+            </div>
+          )}
           <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('downloads')}>
-            <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} tone="default" />
+            <KpiCard
+              label="DOWNLOADING // 正在下载"
+              value={dlSummary ? dlSummary.open : summary ? activeTaskCnt : '—'}
+              sub="点击查看下载与入库日志"
+              tone={failedOrManualCnt > 0 || (dlSummary?.warning ?? 0) > 0 ? 'danger' : 'default'}
+            />
           </div>
+          <KpiCard
+            label="INDEXERS // 可用索引"
+            value={summary ? summary.indexers : '—'}
+            sub="已启用且覆盖剧集分类"
+            tone="default"
+          />
         </div>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
-            <KpiCard label="ACTIVE SUBS // 活跃订阅" value={summary ? summary.sub_active : '—'} sub="持续追踪更新的动画订阅数" tone="default" />
-          </div>
-          <div
-            className="cursor-pointer ef-pressable"
-            onClick={() => {
-              setSubTab('discover');
-              setChart('seasonal');
-              setCommittedQuery('');
-              setQuery('');
-            }}
-          >
             <KpiCard
-              label="SEASONAL // 当季新番"
-              value={seasonalCountDisplay}
-              sub={
-                summary
-                  ? `TV ${summary.anime_kinds.tv} · 剧场 ${summary.anime_kinds.movie} · OVA ${summary.anime_kinds.ova}`
-                  : '正在读取放送统计'
-              }
-              tone="default"
-            />
-          </div>
-          <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('subs')}>
-            <KpiCard
-              label="STALLED // 疑似停更"
-              value={summary ? summary.sub_stalled : '—'}
-              sub="超过阈值未检出新话"
+              label="ACTIVE SUBS // 活跃订阅"
+              value={summary ? summary.sub_active : '—'}
+              sub={summary ? `当季新番 ${seasonalCountDisplay} · 停更 ${summary.sub_stalled}` : '正在同步订阅状态'}
               tone={(summary?.sub_stalled ?? 0) > 0 ? 'danger' : 'default'}
             />
           </div>
+          {inventoryMonitorEnabled ? (
+            <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('inventory')}>
+              <KpiCard
+                label="INVENTORY // 我的库存"
+                value={summary ? (summary.inventory_total ?? '—') : '—'}
+                sub="媒体库已收录动画"
+                tone="default"
+              />
+            </div>
+          ) : (
+            <div
+              className="cursor-pointer ef-pressable"
+              onClick={() => {
+                setSubTab('discover');
+                setChart('seasonal');
+                setCommittedQuery('');
+                setQuery('');
+              }}
+            >
+              <KpiCard
+                label="SEASONAL // 当季新番"
+                value={seasonalCountDisplay}
+                sub="点击查看当季放送表"
+                tone="default"
+              />
+            </div>
+          )}
           <div className="cursor-pointer ef-pressable" onClick={() => setSubTab('downloads')}>
-            <KpiCard label="INDEXERS // 可用索引" value={summary ? summary.indexers : '—'} sub={summary ? `已自动入库 ${summary.organized} 集 · 点此查任务` : '正在同步状态'} tone="default" />
+            <KpiCard
+              label="DOWNLOADING // 正在下载"
+              value={dlSummary ? dlSummary.open : summary ? activeTaskCnt : '—'}
+              sub="点击查看下载与入库日志"
+              tone={failedOrManualCnt > 0 || (dlSummary?.warning ?? 0) > 0 ? 'danger' : 'default'}
+            />
           </div>
+          <KpiCard
+            label="INDEXERS // 可用索引"
+            value={summary ? summary.indexers : '—'}
+            sub={
+              summary
+                ? `TV ${summary.anime_kinds.tv} · 剧场 ${summary.anime_kinds.movie} · OVA ${summary.anime_kinds.ova}`
+                : '正在同步状态'
+            }
+            tone="default"
+          />
         </div>
       )}
 
@@ -1284,6 +1327,7 @@ export function MediaChannelPage({
             cardDensity={cardDensity}
             pageSize={pageSize}
             onGoSettings={onGoSettings}
+            onSelectItem={handleSelectItem}
           />
         </div>
       )}

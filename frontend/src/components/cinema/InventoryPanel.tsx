@@ -4,6 +4,7 @@ import type {
   CardDensity,
   InventoryItem,
   InventoryResponse,
+  MediaItem,
   MediaType,
   PosterPageSize,
 } from '../../api/types';
@@ -14,6 +15,7 @@ interface InventoryPanelProps {
   cardDensity: CardDensity;
   pageSize: PosterPageSize;
   onGoSettings: () => void;
+  onSelectItem?: (item: MediaItem) => void;
 }
 
 const SORT_OPTIONS = [
@@ -38,7 +40,13 @@ function formatDate(raw: string): string {
   return s.slice(0, 10);
 }
 
-export function InventoryPanel({ mediaType, cardDensity, pageSize, onGoSettings }: InventoryPanelProps) {
+export function InventoryPanel({
+  mediaType,
+  cardDensity,
+  pageSize,
+  onGoSettings,
+  onSelectItem,
+}: InventoryPanelProps) {
   const { toast } = useToast();
 
   const [query, setQuery] = useState('');
@@ -167,10 +175,43 @@ export function InventoryPanel({ mediaType, cardDensity, pageSize, onGoSettings 
     const posterSrc = item.poster_url && item.has_poster && !posterErrors.has(item.id) ? item.poster_url : '';
     const isSeries = item.item_type === 'Series';
     const dateStr = formatDate(item.date_created);
+    const mapped: MediaItem = {
+      source: mediaType === 'anime' && item.bgm_id ? 'bangumi' : 'tmdb',
+      media_type: mediaType,
+      anime_kind: mediaType === 'anime' ? (item.item_type === 'Movie' ? 'movie' : 'tv') : '',
+      tmdb_id: item.tmdb_id,
+      bgm_id: item.bgm_id,
+      title: item.name,
+      original_title: item.original_title || item.name,
+      year: item.year,
+      release_date: '',
+      rating: item.rating,
+      overview: item.overview,
+      poster_url: item.poster_url,
+      in_library: true,
+      eps: item.episode_count || undefined,
+    };
     return (
       <article
         key={item.id || item.name}
-        className="ef-chamfer-card bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col overflow-hidden min-w-0 w-full"
+        role={onSelectItem ? 'button' : undefined}
+        tabIndex={onSelectItem ? 0 : undefined}
+        onClick={onSelectItem ? () => onSelectItem(mapped) : undefined}
+        onKeyDown={
+          onSelectItem
+            ? e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectItem(mapped);
+                }
+              }
+            : undefined
+        }
+        className={`ef-chamfer-card bg-[var(--surface)] border border-[var(--border)] shadow-[var(--card-shadow)] flex flex-col overflow-hidden min-w-0 w-full ${
+          onSelectItem
+            ? 'cursor-pointer ef-pressable transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-[var(--accent-ui)]'
+            : ''
+        }`}
       >
         <div className="relative w-full aspect-[2/3] bg-[var(--surface-3)] overflow-hidden border-b border-[var(--border)]">
           {posterSrc ? (

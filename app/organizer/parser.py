@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 
 VIDEO_EXTS = frozenset({".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".mov", ".webm", ".wmv", ".flv"})
 SUBTITLE_EXTS = frozenset({".ass", ".ssa", ".srt", ".vtt", ".sup", ".sub"})
+INCOMPLETE_DOWNLOAD_EXTS = frozenset({".!qb", ".part", ".aria2", ".crdownload", ".ut", ".bc!", ".tmp"})
+_INCOMPLETE_DOWNLOAD_SUFFIXES = tuple(sorted(INCOMPLETE_DOWNLOAD_EXTS)) + (".cinemahub.part",)
 
 _JUNK_RE = re.compile(
     r"(^|[\s._\-\[\(])(sample|trailer|preview|ncop\d*|nced\d*|cm\d*|pv\d*|menu\d*|creditless|teaser|extra|bonus)([\s._\-\]\)]|$)",
@@ -58,6 +62,7 @@ _CN_SEASON_MAP = {
     "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
     "十一": 11, "十二": 12,
 }
+_ROMAN_SEASON_MAP = {"II": 2, "III": 3, "IV": 4}
 
 _EXPLICIT_WORD_SEASON_PATTERNS = [
     re.compile(r"第\s*(?P<s>\d{1,2}|十[一二]?|[一二三四五六七八九十])\s*[季期部]"),
@@ -65,10 +70,20 @@ _EXPLICIT_WORD_SEASON_PATTERNS = [
     re.compile(r"(?<![A-Za-z0-9])(?P<s>\d{1,2})(?:st|nd|rd|th)\s*Season(?![A-Za-z0-9])", re.I),
     # Standalone S2/S02/S3 token (not followed by E\d, e.g. '[... S3][01(49)]' or 'Show.S02.1080p')
     re.compile(r"(?<![A-Za-z0-9])S(?P<s>0?[1-9]|1[0-9])(?![A-Za-z0-9])", re.I),
+    # Roman season markers only when start/whitespace-delimited and followed by a separator or end.
+    re.compile(r"(?:\s|^)(?P<roman>II|III|IV)(?=$|[\s/\[\(（【\-–—:])"),
 ]
 
 _MULTI_SEASON_RANGE_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:S(?P<s1>\d{1,2})\s*[-~～—–]\s*S?(?P<s2>\d{1,2})|Season\s*(?P<s3>\d{1,2})\s*[-~～—–]\s*(?:Season\s*)?(?P<s4>\d{1,2}))(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])(?:"
+    r"S(?P<s1>\d{1,2})\s*[-~～—–]\s*S(?P<s2>\d{1,2})"
+    r"|"
+    r"Season\s*(?P<s3>\d{1,2})\s*(?:"
+    r"[-~～—–]\s*Season\s*(?P<s4>\d{1,2})"
+    r"|"
+    r"[-~～—–](?P<s5>[1-9]|1\d)(?!\d)"
+    r")"
+    r")(?![A-Za-z0-9])",
     re.I,
 )
 
@@ -151,7 +166,11 @@ def extract_explicit_season(title: str) -> int | None:
     for pat in _EXPLICIT_WORD_SEASON_PATTERNS:
         m = pat.search(raw)
         if m:
-            val = _parse_season_token(m.group("s"))
+            gd = m.groupdict()
+            roman = gd.get("roman")
+            if roman:
+                return _ROMAN_SEASON_MAP.get(roman.upper())
+            val = _parse_season_token(gd.get("s") or "")
             if val is not None:
                 return val
     m_se = re.search(r"S(?P<season>\d{1,2})\s*E(?P<ep>\d{1,4})(?!\d)", raw, re.I)
@@ -171,7 +190,7 @@ def extract_season_range(title: str) -> tuple[int, int] | None:
     if not m:
         return None
     a = int(m.group("s1") or m.group("s3") or 0)
-    b = int(m.group("s2") or m.group("s4") or 0)
+    b = int(m.group("s2") or m.group("s4") or m.group("s5") or 0)
     if 1 <= a < b <= 30:
         return a, b
     return None
@@ -354,3 +373,200 @@ def scan_media_source(
     videos.sort(key=lambda x: x.rel_path)
     subtitles.sort(key=lambda x: x.rel_path)
     return videos, subtitles
+
+
+def _has_incomplete_suffix(filename: str) -> bool:
+    return os.path.basename(filename).lower().endswith(_INCOMPLETE_DOWNLOAD_SUFFIXES)
+
+
+def has_incomplete_files(source_path: str) -> list[str]:
+    """Return incomplete-download markers for a file (with sidecars) or directory tree."""
+    if os.path.isfile(source_path):
+        matches: list[str] = []
+        if _has_incomplete_suffix(source_path):
+            matches.append(source_path)
+        for sidecar_suffix in (".!qB", ".aria2"):
+            sidecar_path = source_path + sidecar_suffix
+            if os.path.exists(sidecar_path):
+                matches.append(sidecar_path)
+        return matches
+
+    if not os.path.isdir(source_path):
+        return []
+
+    matches = []
+    for root, dirs, files in os.walk(source_path):
+        dirs.sort()
+        files.sort()
+        for filename in files:
+            if _has_incomplete_suffix(filename):
+                abs_path = os.path.join(root, filename)
+                matches.append(os.path.relpath(abs_path, source_path))
+    return sorted(matches)
+
+
+def _verify_iso_bmff(file_path: str, file_size: int) -> tuple[bool, str]:
+    offset = 0
+    seen_ftyp = False
+    seen_moov = False
+    seen_mdat = False
+    moov_size = 0
+    mdat_payloads: list[tuple[int, int]] = []
+
+    with open(file_path, "rb") as fh:
+        for _ in range(256):
+            if offset >= file_size:
+                break
+            fh.seek(offset)
+            header = fh.read(8)
+            if len(header) != 8:
+                return False, "MP4 容器头部不完整"
+
+            raw_size = int.from_bytes(header[:4], "big")
+            box_type = header[4:8]
+            if not all(0x20 <= byte <= 0x7E for byte in box_type):
+                return False, "MP4 容器 box 类型非法"
+
+            header_size = 8
+            if raw_size == 1:
+                extended_size = fh.read(8)
+                if len(extended_size) != 8:
+                    return False, "MP4 扩展 box 头部不完整"
+                box_size = int.from_bytes(extended_size, "big")
+                header_size = 16
+                if box_size < header_size:
+                    return False, "MP4 容器 box 大小非法"
+            elif raw_size == 0:
+                box_size = file_size - offset
+            else:
+                box_size = raw_size
+                if box_size < header_size:
+                    return False, "MP4 容器 box 大小非法"
+
+            if box_size <= 0 or offset + box_size > file_size:
+                if box_type == b"moov":
+                    return False, "moov box 越过文件末尾（文件可能已截断）"
+                return False, "MP4 容器 box 越过文件末尾（文件可能已截断）"
+
+            if box_type == b"ftyp":
+                seen_ftyp = True
+            elif box_type == b"moov":
+                seen_moov = True
+                moov_size = box_size
+            elif box_type == b"mdat":
+                seen_mdat = True
+                payload_size = box_size - header_size
+                mdat_payloads.append((offset + header_size, payload_size))
+            offset += box_size
+
+        if offset < file_size:
+            return False, "MP4 顶层 box 数量超过校验上限"
+
+        if not seen_ftyp or not seen_moov or not seen_mdat:
+            return False, "MP4 缺少 ftyp/moov/mdat 容器 box"
+        if moov_size < 32:
+            return False, "MP4 moov box 大小不足"
+        if file_size >= 1024 * 1024:
+            for payload_offset, payload_size in mdat_payloads:
+                if payload_size < 4096:
+                    continue
+                fh.seek(payload_offset)
+                sample = fh.read(4096)
+                if len(sample) == 4096 and not any(sample):
+                    return False, "MP4 mdat 初始数据全为零（下载可能未完成）"
+                break
+
+    return True, "OK"
+
+
+def _verify_ebml(file_path: str, file_size: int) -> tuple[bool, str]:
+    with open(file_path, "rb") as fh:
+        if fh.read(4) != b"\x1a\x45\xdf\xa3":
+            return False, "MKV/WebM 容器文件头非法"
+        if file_size >= 1024 * 1024:
+            samples = []
+            for offset in (file_size // 4, (file_size * 3) // 4):
+                fh.seek(offset)
+                samples.append(fh.read(4096))
+            if all(not any(sample) for sample in samples):
+                return False, "MKV/WebM 容器采样区全为零（下载可能未完成）"
+    return True, "OK"
+
+
+def _verify_transport_stream(file_path: str) -> tuple[bool, str]:
+    with open(file_path, "rb") as fh:
+        for first_offset, stride in ((0, 188), (0, 192), (4, 192)):
+            synced = True
+            for packet_index in range(3):
+                fh.seek(first_offset + packet_index * stride)
+                if fh.read(1) != b"\x47":
+                    synced = False
+                    break
+            if synced:
+                return True, "OK"
+    return False, "TS/M2TS 视频包同步字节校验失败"
+
+
+def verify_media_container_integrity(file_path: str) -> tuple[bool, str]:
+    """Verify media container structure natively, then optionally probe a video stream with ffprobe."""
+    if not os.path.exists(file_path):
+        return False, "媒体文件不存在"
+    if not os.path.isfile(file_path):
+        return False, "路径不是媒体文件"
+    try:
+        file_size = os.path.getsize(file_path)
+    except OSError:
+        return False, "无法读取媒体文件大小"
+    if file_size <= 0:
+        return False, "媒体文件为空"
+
+    ext = os.path.splitext(file_path)[1].lower()
+    try:
+        if ext in {".mp4", ".m4v", ".mov"}:
+            ok, reason = _verify_iso_bmff(file_path, file_size)
+        elif ext in {".mkv", ".webm"}:
+            ok, reason = _verify_ebml(file_path, file_size)
+        elif ext == ".avi":
+            with open(file_path, "rb") as fh:
+                header = fh.read(12)
+            ok = len(header) == 12 and header[:4] == b"RIFF" and header[8:12] == b"AVI "
+            reason = "OK" if ok else "AVI 容器文件头非法"
+        elif ext in {".ts", ".m2ts"}:
+            ok, reason = _verify_transport_stream(file_path)
+        elif ext in VIDEO_EXTS:
+            with open(file_path, "rb") as fh:
+                head = fh.read(4096)
+            ok = bool(head) and any(head)
+            reason = "OK" if ok else "视频文件头部全为零"
+        else:
+            return False, "不支持的媒体容器格式"
+    except OSError:
+        return False, "无法读取媒体文件"
+
+    if not ok:
+        return False, reason
+
+    if shutil.which("ffprobe"):
+        command = [
+            "ffprobe",
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name",
+            "-of", "default=nw=1:nk=1",
+            file_path,
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False, "ffprobe 视频流校验失败"
+        if completed.returncode != 0 or not (completed.stdout or "").strip():
+            return False, "ffprobe 视频流校验失败"
+
+    return True, "OK"

@@ -11,7 +11,7 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates tzdata curl \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir pyyaml lxml pillow urllib3
+    && pip install --no-cache-dir pyyaml lxml pillow urllib3 pysocks
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

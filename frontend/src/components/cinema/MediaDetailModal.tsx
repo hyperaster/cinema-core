@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cinemaApi, posterProxyUrl } from '../../api/client';
 import type {
+  IndexerSearchStat,
   MediaItem,
   SubgroupTorrentGroup,
   SubscriptionItem,
   TorrentResult,
 } from '../../api/types';
 import { useScrollLock } from '../../hooks/useScrollLock';
-import { Button, Dropdown, useToast } from '../endfield';
+import { Button, Dropdown, SearchBar, useToast } from '../endfield';
 
 interface MediaDetailModalProps {
   open: boolean;
@@ -90,6 +91,10 @@ export function MediaDetailModal({
   const [torrents, setTorrents] = useState<TorrentResult[]>([]);
   const [groups, setGroups] = useState<SubgroupTorrentGroup[]>([]);
   const [searchNote, setSearchNote] = useState('');
+  const [searchStats, setSearchStats] = useState<IndexerSearchStat[]>([]);
+  const [searchQueries, setSearchQueries] = useState<string[]>([]);
+  const [showDiag, setShowDiag] = useState(false);
+  const [customQuery, setCustomQuery] = useState('');
   const [pushingKeys, setPushingKeys] = useState<Set<string>>(new Set());
   const [pushedKeys, setPushedKeys] = useState<Set<string>>(new Set());
   const [subbingGroups, setSubbingGroups] = useState<Set<string>>(new Set());
@@ -132,6 +137,10 @@ export function MediaDetailModal({
     setTorrents([]);
     setGroups([]);
     setSearchNote('');
+    setSearchStats([]);
+    setSearchQueries([]);
+    setShowDiag(false);
+    setCustomQuery('');
     setSeason(initialSeason && initialSeason > 0 ? initialSeason : (item.seasons?.[0]?.season_number || 1));
     setPushingKeys(new Set());
     setPushedKeys(new Set());
@@ -246,10 +255,18 @@ export function MediaDetailModal({
     activeItem?.media_type === 'movie' ||
     (activeItem?.media_type === 'anime' && autoAnimeKind === 'movie');
 
+  const activeSeasonInfo = useMemo(
+    () => activeItem?.seasons?.find(s => s.season_number === season),
+    [activeItem?.seasons, season],
+  );
+  const effectiveYear =
+    !isSingleFilm && activeSeasonInfo?.air_date && /^\d{4}/.test(activeSeasonInfo.air_date)
+      ? activeSeasonInfo.air_date.slice(0, 4)
+      : activeItem?.year || '';
+
   // Live server-rendered target library path preview
   const previewTitle = activeItem?.title || '';
   const previewOrig = activeItem?.original_title || previewTitle;
-  const previewYear = activeItem?.year || '';
   const previewTmdb = activeItem?.tmdb_id || '';
   const previewBgm = activeItem?.bgm_id || '';
   const previewMediaType = activeItem?.media_type || 'movie';
@@ -263,7 +280,7 @@ export function MediaDetailModal({
         anime_kind: autoAnimeKind,
         title: previewTitle,
         original_title: previewOrig,
-        year: previewYear,
+        year: effectiveYear,
         season,
         episode: 1,
         tmdb_id: previewTmdb,
@@ -278,7 +295,7 @@ export function MediaDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [open, previewMediaType, autoAnimeKind, previewTitle, previewOrig, previewYear, season, previewTmdb, previewBgm]);
+  }, [open, previewMediaType, autoAnimeKind, previewTitle, previewOrig, effectiveYear, season, previewTmdb, previewBgm]);
 
   useEffect(() => {
     setPosterErr(false);
@@ -384,35 +401,43 @@ export function MediaDetailModal({
   }, [activeItem, existingSubs, season, localSubbedGroups]);
 
   const runSmartSearch = useCallback(async () => {
-    if (!activeItem) return;
+    if (!activeItem || loadingDetail) return;
     searchAbortRef.current?.abort();
     const ctrl = new AbortController();
     searchAbortRef.current = ctrl;
     const seq = ++searchSeqRef.current;
+    const trimmedCustomQuery = customQuery.trim();
     setSearching(true);
     setSearchNote('');
+    setSearchStats([]);
+    setSearchQueries([]);
     try {
-      const seasonInfo = activeItem.seasons?.find(s => s.season_number === season);
       const res = await cinemaApi.smartSearchMedia(
         {
           media_type: activeItem.media_type,
           title: activeItem.title,
           original_title: activeItem.original_title || activeItem.title,
-          year: activeItem.year,
+          year: effectiveYear,
           season,
           anime_kind: autoAnimeKind,
           season_episode_count:
-            seasonInfo?.episode_count || activeItem.season_episode_count || activeItem.eps || 0,
+            activeSeasonInfo?.episode_count || activeItem.season_episode_count || activeItem.eps || 0,
           season_episode_offset:
-            seasonInfo?.episode_offset || activeItem.season_episode_offset || 0,
+            activeSeasonInfo?.episode_offset || activeItem.season_episode_offset || 0,
           english_title: activeItem.english_title || '',
           tmdb_id: activeItem.tmdb_id || '',
+          imdb_id: activeItem.imdb_id || '',
+          aliases: activeItem.aliases || [],
+          bgm_id: activeItem.bgm_id || '',
+          ...(trimmedCustomQuery ? { custom_query: trimmedCustomQuery } : {}),
         },
         ctrl.signal,
       );
       if (ctrl.signal.aborted || seq !== searchSeqRef.current) return;
       setTorrents(res.results);
       setGroups(res.groups);
+      setSearchStats(res.stats || []);
+      setSearchQueries(res.queries || []);
       if (res.message) {
         setSearchNote(res.message);
       } else {
@@ -427,7 +452,7 @@ export function MediaDetailModal({
     } finally {
       if (!ctrl.signal.aborted && seq === searchSeqRef.current) setSearching(false);
     }
-  }, [activeItem, season, autoAnimeKind, toast]);
+  }, [activeItem, activeSeasonInfo, effectiveYear, season, autoAnimeKind, customQuery, loadingDetail, toast]);
 
   const handleDownload = async (tor: TorrentResult) => {
     if (!activeItem) return;
@@ -445,7 +470,7 @@ export function MediaDetailModal({
         bgm_id: activeItem.bgm_id,
         title: activeItem.title,
         original_title: activeItem.original_title || activeItem.title,
-        year: activeItem.year,
+        year: effectiveYear,
         poster_url: activeItem.poster_url,
         season: tor.season || season,
         episode: tor.episode || 0,
@@ -492,7 +517,7 @@ export function MediaDetailModal({
         bgm_id: activeItem.bgm_id,
         title: activeItem.title,
         original_title: activeItem.original_title || activeItem.title,
-        year: activeItem.year,
+        year: effectiveYear,
         poster_url: activeItem.poster_url,
         season: activeItem.media_type === 'anime' ? 1 : 0,
         total_episodes: 1,
@@ -522,9 +547,8 @@ export function MediaDetailModal({
       return next;
     });
     try {
-      const seasonInfo = activeItem.seasons?.find(s => s.season_number === season);
       const totalEps =
-        seasonInfo?.episode_count || activeItem.season_episode_count || activeItem.eps || activeItem.number_of_episodes || 0;
+        activeSeasonInfo?.episode_count || activeItem.season_episode_count || activeItem.eps || activeItem.number_of_episodes || 0;
       const indexerIds = Array.from(
         new Set(grp.items.map(x => x.indexer_id).filter(id => id > 0)),
       );
@@ -535,7 +559,7 @@ export function MediaDetailModal({
         bgm_id: activeItem.bgm_id,
         title: activeItem.title,
         original_title: activeItem.original_title || activeItem.title,
-        year: activeItem.year,
+        year: effectiveYear,
         poster_url: activeItem.poster_url,
         season,
         total_episodes: totalEps,
@@ -580,6 +604,7 @@ export function MediaDetailModal({
           : 'TV'
       : '';
   const mediaTypeLabel = activeItem.media_type.toUpperCase();
+  const okSearchCount = searchStats.filter(s => s.ok).length;
 
   return createPortal(
     <div
@@ -718,6 +743,10 @@ export function MediaDetailModal({
                             setTorrents([]);
                             setGroups([]);
                             setSearchNote('');
+                            setSearchStats([]);
+                            setSearchQueries([]);
+                            setShowDiag(false);
+                            setCustomQuery('');
                             setResFilter('');
                             setFeatFilter('');
                           }}
@@ -727,6 +756,18 @@ export function MediaDetailModal({
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap ml-auto">
+                    <div className="w-full sm:w-[300px] min-w-[220px]">
+                      <SearchBar
+                        value={customQuery}
+                        onChange={setCustomQuery}
+                        onClear={() => setCustomQuery('')}
+                        onEnter={() => {
+                          if (!loadingDetail && !searching) void runSmartSearch();
+                        }}
+                        placeholder="自定义关键词覆写（留空自动智能检索）"
+                        clearLabel="清空自定义关键词"
+                      />
+                    </div>
                     {isSingleFilm && (
                       <Button
                         size="sm"
@@ -737,8 +778,13 @@ export function MediaDetailModal({
                         {isMovieSubscribed ? '已订阅出源' : subbingMovie ? '订阅中...' : '+ 订阅出源'}
                       </Button>
                     )}
-                    <Button size="sm" variant="accent" disabled={searching} onClick={() => void runSmartSearch()}>
-                      {searching ? '智能检索中...' : '▶ 检索资源'}
+                    <Button
+                      size="sm"
+                      variant="accent"
+                      disabled={searching || loadingDetail}
+                      onClick={() => void runSmartSearch()}
+                    >
+                      {loadingDetail ? '读取元数据...' : searching ? '智能检索中...' : '▶ 检索资源'}
                     </Button>
                   </div>
                 </div>
@@ -766,8 +812,75 @@ export function MediaDetailModal({
           </div>
         )}
 
-        {searchNote && (
-          <div className="ef-mono text-[11.5px] text-[var(--text-2)] px-1">{searchNote}</div>
+        {(searchNote || searchStats.length > 0) && (
+          <div className="flex items-center flex-wrap gap-x-3 gap-y-1.5 px-1 min-w-0">
+            {searchNote && (
+              <span className="ef-mono text-[11.5px] text-[var(--text-2)] min-w-0 break-words">
+                {searchNote}
+              </span>
+            )}
+            {searchStats.length > 0 && (
+              <button
+                type="button"
+                aria-expanded={showDiag}
+                onClick={() => setShowDiag(prev => !prev)}
+                className="ef-pressable ef-mono text-[11px] font-bold px-2 py-0.5 bg-[var(--surface-2)] border border-[var(--border-strong)] text-[var(--text-2)] hover:text-[var(--text)] hover:border-[var(--text-2)] cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                {showDiag ? '收起 ▴' : `索引诊断 (${okSearchCount}/${searchStats.length}) ▾`}
+              </button>
+            )}
+          </div>
+        )}
+
+        {showDiag && searchStats.length > 0 && (
+          <div className="border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-2 flex flex-col gap-2">
+            <div className="ef-mono text-[11px] text-[var(--text-3)] break-words leading-relaxed">
+              <span className="font-bold text-[var(--accent-tag-fg)]">QUERIES:</span>{' '}
+              <span className="text-[var(--text-2)]">
+                {searchQueries.length > 0 ? searchQueries.join('  |  ') : '—'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+              {searchStats.map((stat, idx) => (
+                <div
+                  key={`${stat.indexer_id}-${stat.indexer_name}-${idx}`}
+                  className="min-w-0 border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 flex flex-col gap-1"
+                >
+                  <div className="flex items-center flex-wrap gap-x-2 gap-y-1 min-w-0">
+                    <span
+                      className={`ef-mono text-[10px] font-extrabold px-1.5 py-0.5 border whitespace-nowrap shrink-0 ${
+                        stat.ok
+                          ? 'bg-[var(--ok-bg)] text-[var(--ok)] border-[var(--ok)]/40'
+                          : 'bg-[var(--danger-bg)] text-[var(--danger)] border-[var(--danger)]/40'
+                      }`}
+                    >
+                      {stat.ok ? 'OK' : 'ERR'}
+                    </span>
+                    <span
+                      className="text-[11.5px] font-bold text-[var(--text)] truncate min-w-0 flex-1"
+                      title={stat.indexer_name}
+                    >
+                      {stat.indexer_name}
+                    </span>
+                    <span className="ef-mono text-[10.5px] font-bold text-[var(--text-2)] whitespace-nowrap shrink-0">
+                      {stat.count} 条
+                    </span>
+                    <span className="ef-mono text-[10.5px] font-bold text-[var(--text-3)] whitespace-nowrap shrink-0">
+                      {stat.latency_ms} MS
+                    </span>
+                  </div>
+                  {!stat.ok && (
+                    <div
+                      className="ef-mono text-[10.5px] text-[var(--danger)] truncate"
+                      title={stat.error || '未知错误'}
+                    >
+                      {stat.error || '未知错误'}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
         )}
 
         {/* Quick Resolution & Subtitle/Format Filter Chips */}

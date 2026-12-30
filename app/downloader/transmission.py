@@ -157,3 +157,8 @@ class TransmissionClient(BaseDownloader):
         ids = [h.strip().lower() for h in hashes.split("|") if h.strip()]
         if ids:
             self._rpc("torrent-remove", {"ids": ids, "delete-local-data": bool(delete_files)})
+
+    def pause_torrents(self, hashes: str) -> None:
+        ids = [h.strip().lower() for h in hashes.split("|") if h.strip()]
+        if ids:
+            self._rpc("torrent-stop", {"ids": ids})

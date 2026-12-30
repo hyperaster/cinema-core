@@ -181,6 +181,10 @@ export const cinemaApi = {
       season_episode_offset?: number;
       english_title?: string;
       tmdb_id?: string;
+      imdb_id?: string;
+      aliases?: string[];
+      custom_query?: string;
+      bgm_id?: string;
     },
     signal?: AbortSignal,
   ) =>

@@ -45,6 +45,10 @@ def handle_indexers(
             season_episode_offset=int(body.get("season_episode_offset") or 0),
             english_title=str(body.get("english_title") or ""),
             tmdb_id=str(body.get("tmdb_id") or ""),
+            imdb_id=str(body.get("imdb_id") or ""),
+            aliases=body.get("aliases") if isinstance(body.get("aliases"), list) else None,
+            custom_query=str(body.get("custom_query") or ""),
+            bgm_id=str(body.get("bgm_id") or ""),
         )
         return 200, res
 

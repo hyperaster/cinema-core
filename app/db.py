@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -201,6 +202,9 @@ CREATE TABLE IF NOT EXISTS organize_logs (
     mode TEXT NOT NULL,
     status TEXT NOT NULL,
     message TEXT NOT NULL DEFAULT '',
+    subscription_id INTEGER NOT NULL DEFAULT 0,
+    season INTEGER NOT NULL DEFAULT 0,
+    episode INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
 
@@ -219,6 +223,148 @@ CREATE INDEX IF NOT EXISTS idx_logs_created ON organize_logs(created_at DESC);
 
 def _now() -> int:
     return int(time.time())
+
+
+def _line_indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def _migrate_eztv_yaml_params(yaml_text: str) -> str:
+    """Inject imdb_id/limit into EZTV YAML search.params while preserving existing structure."""
+    text = str(yaml_text or "")
+    if not text.strip() or "{imdb_num}" in text or "{imdb_id}" in text:
+        return text
+    trailing_nl = text.endswith("\n")
+    lines = text.splitlines()
+
+    search_idx = -1
+    search_indent = 0
+    for i, line in enumerate(lines):
+        m = re.match(r"^([ \t]*)search\s*:\s*(?:#.*)?$", line)
+        if m:
+            search_idx = i
+            search_indent = len(m.group(1))
+            break
+    if search_idx < 0:
+        return text
+
+    def _is_ignorable(line: str) -> bool:
+        stripped = line.strip()
+        return not stripped or stripped.startswith("#")
+
+    search_end = len(lines)
+    for i in range(search_idx + 1, len(lines)):
+        if _is_ignorable(lines[i]):
+            continue
+        if _line_indent(lines[i]) <= search_indent:
+            search_end = i
+            break
+
+    params_idx = -1
+    params_indent = 0
+    params_rest = ""
+    for i in range(search_idx + 1, search_end):
+        m = re.match(r"^([ \t]*)params\s*:\s*(.*)$", lines[i])
+        if m and len(m.group(1)) > search_indent:
+            params_idx = i
+            params_indent = len(m.group(1))
+            params_rest = m.group(2).strip()
+            break
+
+    def _finish(new_lines: list[str]) -> str:
+        out = "\n".join(new_lines)
+        return out + "\n" if trailing_nl else out
+
+    if params_idx < 0:
+        child_indent = search_indent + 2
+        for i in range(search_idx + 1, search_end):
+            if _is_ignorable(lines[i]):
+                continue
+            child_indent = _line_indent(lines[i])
+            break
+        prefix = " " * child_indent
+        entry_prefix = " " * (child_indent + 2)
+        insert_lines = [
+            f"{prefix}params:",
+            f'{entry_prefix}imdb_id: "{{imdb_num}}"',
+            f'{entry_prefix}limit: "100"',
+        ]
+        return _finish(lines[: search_idx + 1] + insert_lines + lines[search_idx + 1 :])
+
+    params_prefix = lines[params_idx][:params_indent]
+
+    # Inline flow mapping: params: { q: "{query}" } or params: {}
+    m_flow = re.match(r"^(\{.*\})(\s*#.*)?$", params_rest)
+    if m_flow:
+        flow_part = m_flow.group(1)
+        comment = m_flow.group(2) or ""
+        inner = flow_part[1:-1].strip()
+        if not inner:
+            entry_prefix = " " * (params_indent + 2)
+            replacement = [
+                f"{params_prefix}params:{comment}",
+                f'{entry_prefix}imdb_id: "{{imdb_num}}"',
+                f'{entry_prefix}limit: "100"',
+            ]
+            return _finish(lines[:params_idx] + replacement + lines[params_idx + 1 :])
+        additions: list[str] = []
+        for key, val in (("imdb_id", '"{imdb_num}"'), ("limit", '"100"')):
+            key_re = re.compile(rf"((?:^|,)\s*{key}\s*:\s*)(?:\"[^\"]*\"|'[^']*'|[^,}}]+)")
+            if key_re.search(inner):
+                inner = key_re.sub(lambda m, v=val: m.group(1) + v, inner)
+            else:
+                additions.append(f"{key}: {val}")
+        if additions:
+            inner = (inner.rstrip() + ", " + ", ".join(additions)) if inner.rstrip() else ", ".join(additions)
+        lines[params_idx] = f"{params_prefix}params: {{{inner}}}{comment}"
+        return _finish(lines)
+
+    # Block mapping under params:
+    params_end = search_end
+    for i in range(params_idx + 1, search_end):
+        if _is_ignorable(lines[i]):
+            continue
+        if _line_indent(lines[i]) <= params_indent:
+            params_end = i
+            break
+
+    child_indent = params_indent + 2
+    last_data_idx = params_idx
+    for i in range(params_idx + 1, params_end):
+        if _is_ignorable(lines[i]):
+            continue
+        child_indent = _line_indent(lines[i])
+        last_data_idx = i
+        break
+    for i in range(params_idx + 1, params_end):
+        if not _is_ignorable(lines[i]):
+            last_data_idx = i
+
+    entry_prefix = " " * child_indent
+    imdb_idx = -1
+    limit_idx = -1
+    for i in range(params_idx + 1, params_end):
+        if re.match(r"^\s+imdb_id\s*:", lines[i]):
+            imdb_idx = i
+        elif re.match(r"^\s+limit\s*:", lines[i]):
+            limit_idx = i
+
+    insert_lines: list[str] = []
+    if imdb_idx >= 0:
+        pre = lines[imdb_idx][: _line_indent(lines[imdb_idx])]
+        lines[imdb_idx] = f'{pre}imdb_id: "{{imdb_num}}"'
+    else:
+        insert_lines.append(f'{entry_prefix}imdb_id: "{{imdb_num}}"')
+    if limit_idx >= 0:
+        pre = lines[limit_idx][: _line_indent(lines[limit_idx])]
+        lines[limit_idx] = f'{pre}limit: "100"'
+    else:
+        insert_lines.append(f'{entry_prefix}limit: "100"')
+
+    if insert_lines:
+        insert_at = last_data_idx + 1
+        lines[insert_at:insert_at] = insert_lines
+    return _finish(lines)
 
 
 class DataStore:
@@ -262,6 +408,66 @@ class DataStore:
                     "INSERT INTO meta(key, value) VALUES ('jwt_secret', ?)",
                     (secrets.token_hex(32),),
                 )
+
+            # Idempotent organize_logs schema migration (V1 DBs lack dispatch metadata).
+            log_columns = {
+                str(r["name"]) for r in con.execute("PRAGMA table_info(organize_logs)").fetchall()
+            }
+            for col_name, col_def in (
+                ("subscription_id", "INTEGER NOT NULL DEFAULT 0"),
+                ("season", "INTEGER NOT NULL DEFAULT 0"),
+                ("episode", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in log_columns:
+                    con.execute(f"ALTER TABLE organize_logs ADD COLUMN {col_name} {col_def}")
+            con.execute(
+                "CREATE INDEX IF NOT EXISTS idx_logs_sub_ep "
+                "ON organize_logs(subscription_id, status, season, episode, created_at DESC)"
+            )
+
+            # One-time built-in indexer migration (Decision #7).
+            self._migrate_builtin_indexers_v2(con)
+
+    @staticmethod
+    def _migrate_builtin_indexers_v2(con: sqlite3.Connection) -> None:
+        migrated = con.execute(
+            "SELECT value FROM meta WHERE key='indexer_migration_v2'"
+        ).fetchone()
+        if migrated:
+            return
+
+        eztv_rows = con.execute(
+            "SELECT id, yaml_content FROM indexers "
+            "WHERE adapter_type = 'yaml' "
+            "AND (lower(name) LIKE '%eztv%' OR lower(base_url) LIKE '%eztv%')"
+        ).fetchall()
+        for idx_row in eztv_rows:
+            yaml_text = str(idx_row["yaml_content"] or "")
+            if "{imdb_num}" in yaml_text or "{imdb_id}" in yaml_text:
+                continue
+            updated = _migrate_eztv_yaml_params(yaml_text)
+            if updated and updated != yaml_text:
+                con.execute(
+                    "UPDATE indexers SET yaml_content = ? WHERE id = ?",
+                    (updated, int(idx_row["id"])),
+                )
+
+        con.execute(
+            "UPDATE indexers SET enabled = 0, last_status = 'error', last_error = ?, updated_at = ? "
+            "WHERE enabled = 1 AND ("
+            "lower(base_url) LIKE '%solidtorrents%' OR "
+            "lower(base_url) LIKE '%bitsearch%' OR "
+            "lower(name) LIKE '%solidtorrents%'"
+            ")",
+            (
+                "全镜像长期超时已自动停用，如需尝试可手动重新启用",
+                _now(),
+            ),
+        )
+
+        con.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('indexer_migration_v2', '1')"
+        )
 
     # ---- Auth / User (Single-admin model) ----
 
@@ -826,12 +1032,30 @@ class DataStore:
         mode: str,
         status: str,
         message: str = "",
+        *,
+        subscription_id: int = 0,
+        season: int = 0,
+        episode: int = 0,
     ) -> None:
         with self._conn() as con:
             con.execute(
-                "INSERT INTO organize_logs(task_id, media_type, anime_kind, src_path, dst_path, mode, status, message, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
-                (int(task_id), media_type, anime_kind, src_path, dst_path, mode, status, message[:500], _now()),
+                "INSERT INTO organize_logs(task_id, media_type, anime_kind, src_path, dst_path, mode, status, message, "
+                "subscription_id, season, episode, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    int(task_id),
+                    media_type,
+                    anime_kind,
+                    src_path,
+                    dst_path,
+                    mode,
+                    status,
+                    message[:500],
+                    int(subscription_id or 0),
+                    int(season or 0),
+                    int(episode or 0),
+                    _now(),
+                ),
             )
 
     def list_organize_logs(self, media_type: str = "", limit: int = 80) -> list[dict[str, Any]]:
@@ -1057,12 +1281,18 @@ class DataStore:
             return cur.rowcount > 0
 
     def list_dispatched_episodes(self, sub_id: int) -> set[tuple[int, int]]:
-        cutoff = _now() - 600
+        now = _now()
+        cutoff = now - 600
+        log_cutoff = now - 180 * 86400
+        sid = int(sub_id)
         with self._conn() as con:
             rows = con.execute(
                 "SELECT season, episode FROM download_tasks WHERE subscription_id = ? "
-                "AND NOT (torrent_hash = '' AND status = 'downloading' AND created_at < ?)",
-                (int(sub_id), cutoff),
+                "AND NOT (torrent_hash = '' AND status = 'downloading' AND created_at < ?) "
+                "UNION "
+                "SELECT season, episode FROM organize_logs WHERE subscription_id = ? "
+                "AND status = 'ok' AND episode > 0 AND created_at >= ?",
+                (sid, cutoff, sid, log_cutoff),
             ).fetchall()
             return {(int(r["season"]), int(r["episode"])) for r in rows}
 

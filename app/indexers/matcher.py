@@ -80,21 +80,32 @@ def _compile_exclude_patterns(exclude_keywords: list[str] | None) -> list[re.Pat
     return pats
 
 
+def _unescape_html_entities(text: str, rounds: int = 3) -> str:
+    """Decode one or more layers of HTML entities left behind by RSS feeds/trackers."""
+    s = text or ""
+    for _ in range(max(1, rounds)):
+        decoded = _html.unescape(s)
+        if decoded == s:
+            break
+        s = decoded
+    return s
+
+
 def _repair_mojibake(text: str) -> str:
     """Repair common UTF-8-decoded-as-Latin1 mojibake in tracker RSS titles (e.g. 'Ã§Â»Â ...' -> '绝命毒师')."""
-    s = _html.unescape(text or "")
+    s = _unescape_html_entities(text or "")
     if any(ch in s for ch in ("Ã", "å", "æ", "ç", "é", "è")):
         try:
             fixed = s.encode("latin1").decode("utf-8")
             if fixed and fixed != s:
-                return fixed
+                return _unescape_html_entities(fixed)
         except Exception:
             pass
     return s
 
 
 def extract_subgroup_name(title: str) -> str:
-    t = _repair_mojibake(title).strip()
+    t = _unescape_html_entities(_repair_mojibake(title)).strip()
     m = _SUBGROUP_RE.match(t)
     if m:
         cand = (m.group(1) or m.group(2) or "").strip()

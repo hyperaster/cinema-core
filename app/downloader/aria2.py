@@ -197,3 +197,9 @@ class Aria2Client(BaseDownloader):
                 self._rpc("aria2.removeDownloadResult", [gid])
             except Exception:
                 pass
+
+    def pause_torrents(self, hashes: str) -> None:
+        for raw in hashes.replace(",", "|").split("|"):
+            gid = raw.strip()
+            if gid:
+                self._rpc("aria2.pause", [gid])

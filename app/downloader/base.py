@@ -48,6 +48,12 @@ class BaseDownloader(ABC):
     def delete_torrents(self, hashes: str, delete_files: bool = False) -> None:
         raise NotImplementedError
 
+    def pause_torrents(self, hashes: str) -> None:
+        return
+
+    def get_files(self, torrent_hash: str) -> list[dict[str, Any]]:
+        return []
+
 
 def map_remote_path_to_local(remote_path: str, remote_root: str, local_root: str) -> str:
     """Translate downloader-reported path into local container filesystem path."""

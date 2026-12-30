@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 import urllib.parse
 from typing import Any
 
@@ -61,6 +63,104 @@ _RES_TOKEN_RE = re.compile(
     re.I,
 )
 _YTS_BRACKET_RE = re.compile(r"\s*\[(?:yts(?:\.mx|\.lt|\.ag)?|yify)\]", re.I)
+
+_HOST_CIRCUIT: dict[str, tuple[int, float]] = {}
+_HOST_CIRCUIT_LOCK = threading.Lock()
+_HOST_CIRCUIT_THRESHOLD = 2
+_HOST_CIRCUIT_OPEN_SECONDS = 900.0
+
+
+def _host_key(url: str) -> str:
+    return (urllib.parse.urlsplit(str(url or "")).netloc or str(url or "")).strip().lower()
+
+
+def _host_circuit_is_open(url: str) -> bool:
+    key = _host_key(url)
+    if not key:
+        return False
+    now = time.monotonic()
+    with _HOST_CIRCUIT_LOCK:
+        rec = _HOST_CIRCUIT.get(key)
+        if not rec:
+            return False
+        _, open_until = rec
+        if open_until > now:
+            return True
+        if open_until > 0:
+            _HOST_CIRCUIT.pop(key, None)
+        return False
+
+
+def _record_host_success(url: str) -> None:
+    key = _host_key(url)
+    if not key:
+        return
+    with _HOST_CIRCUIT_LOCK:
+        _HOST_CIRCUIT.pop(key, None)
+
+
+def _record_host_failure(url: str) -> None:
+    key = _host_key(url)
+    if not key:
+        return
+    now = time.monotonic()
+    with _HOST_CIRCUIT_LOCK:
+        prev = _HOST_CIRCUIT.get(key)
+        fails = (int(prev[0]) if prev else 0) + 1
+        open_until = now + _HOST_CIRCUIT_OPEN_SECONDS if fails >= _HOST_CIRCUIT_THRESHOLD else 0.0
+        _HOST_CIRCUIT[key] = (fails, open_until)
+
+
+def _is_circuit_breaker_error(exc: Exception) -> bool:
+    if isinstance(exc, HttpError):
+        return int(getattr(exc, "status", 0) or 0) not in (403, 404)
+    if isinstance(exc, IndexerError):
+        msg = str(exc).lower()
+        if any(k in msg for k in ("html", "cloudflare", "非标准 json", "http 403")):
+            return False
+        return True
+    return True
+
+
+def _allows_html_fallback(exc: Exception) -> bool:
+    if isinstance(exc, HttpError) and int(getattr(exc, "status", 0) or 0) == 403:
+        return True
+    msg = str(exc).lower()
+    return "html" in msg or "cloudflare" in msg or "403" in msg
+
+
+def _normalize_imdb_values(imdb_id: str) -> tuple[str, str]:
+    raw = str(imdb_id or "").strip()
+    digits = re.sub(r"\D", "", raw)
+    if not digits:
+        return "", ""
+    if re.fullmatch(r"tt\d+", raw, re.I):
+        imdb_value = "tt" + digits
+    else:
+        imdb_value = "tt" + digits
+    return imdb_value, digits.zfill(7)
+
+
+def _has_unresolved_imdb_placeholder(raw: Any, imdb_value: str, imdb_num: str) -> bool:
+    s = str(raw)
+    return ("{imdb_id}" in s and not imdb_value) or ("{imdb_num}" in s and not imdb_num)
+
+
+def _contains_imdb_placeholder(obj: Any) -> bool:
+    if isinstance(obj, str):
+        return "{imdb_id}" in obj or "{imdb_num}" in obj
+    if isinstance(obj, dict):
+        return any(_contains_imdb_placeholder(k) or _contains_imdb_placeholder(v) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_contains_imdb_placeholder(v) for v in obj)
+    return False
+
+
+def _template_needs_imdb(search_cfg: dict[str, Any]) -> bool:
+    for key in ("path", "params", "inputs", "body"):
+        if _contains_imdb_placeholder(search_cfg.get(key)):
+            return True
+    return False
 
 
 def _rule_path(rule: Any) -> str:
@@ -266,8 +366,10 @@ class YamlIndexer(BaseIndexer):
         mode: str,
         q: str,
         cat_val: str,
+        imdb_id: str = "",
     ) -> tuple[str, str, dict[str, str] | None, bytes | None, Any, dict[str, str]]:
         q_enc = urllib.parse.quote(q)
+        imdb_value, imdb_num = _normalize_imdb_values(imdb_id)
 
         def _subst(raw: Any) -> str:
             return (
@@ -275,13 +377,20 @@ class YamlIndexer(BaseIndexer):
                 .replace("{query_encoded}", q_enc)
                 .replace("{query}", q)
                 .replace("{category}", cat_val)
+                .replace("{imdb_id}", imdb_value)
+                .replace("{imdb_num}", imdb_num)
             )
 
         path = _subst(search_cfg.get("path") or "/")
         url = path if path.startswith(("http://", "https://")) else f"{base_url}/{path.lstrip('/')}"
         method = str(search_cfg.get("method") or "GET").upper()
         raw_params = search_cfg.get("params") or search_cfg.get("inputs") or {}
-        params = {k: _subst(v) for k, v in raw_params.items()} if isinstance(raw_params, dict) else {}
+        params: dict[str, str] = {}
+        if isinstance(raw_params, dict):
+            for k, v in raw_params.items():
+                if _has_unresolved_imdb_placeholder(v, imdb_value, imdb_num):
+                    continue
+                params[str(k)] = _subst(v)
         headers = dict(search_cfg.get("headers")) if isinstance(search_cfg.get("headers"), dict) else {}
 
         if mode == "json":
@@ -305,7 +414,11 @@ class YamlIndexer(BaseIndexer):
                     if isinstance(obj, list):
                         return [_subst_obj(x) for x in obj]
                     if isinstance(obj, dict):
-                        return {k: _subst_obj(v) for k, v in obj.items()}
+                        return {
+                            k: _subst_obj(v)
+                            for k, v in obj.items()
+                            if not _has_unresolved_imdb_placeholder(v, imdb_value, imdb_num)
+                        }
                     return obj
 
                 json_body = _subst_obj(raw_body if isinstance(raw_body, dict) else params)
@@ -318,7 +431,7 @@ class YamlIndexer(BaseIndexer):
         return url, method, req_params, data_bytes, json_body, headers
 
     def _parse_bitsearch_html_fallback(
-        self, base_url: str, q: str, media_type: str, limit: int
+        self, base_url: str, q: str, media_type: str, limit: int, timeout: int | None = None
     ) -> list[TorrentResult]:
         """Fallback HTML scraper for SolidTorrents/Bitsearch when the JSON API returns HTML or rate-limits."""
         if not q:
@@ -331,7 +444,7 @@ class YamlIndexer(BaseIndexer):
                 "Referer": f"{base_url}/",
             },
             proxy_url=self.proxy_url,
-            timeout=self.timeout,
+            timeout=timeout if timeout is not None else self.timeout,
         )
         text = resp.text()
         _, is_cf = _looks_like_html_or_cf(text)
@@ -405,7 +518,14 @@ class YamlIndexer(BaseIndexer):
             snippet = raw_text[:80].replace("\n", " ")
             raise IndexerError(f"站点返回非标准 JSON 内容 ({snippet or e})")
 
-    def search(self, query: str, media_type: str = "", limit: int = 50) -> list[TorrentResult]:
+    def search(
+        self,
+        query: str,
+        media_type: str = "",
+        limit: int = 50,
+        *,
+        imdb_id: str = "",
+    ) -> list[TorrentResult]:
         spec = self._load_spec()
         primary_base = str(self.config.get("base_url") or spec.get("base_url") or "").strip().rstrip("/")
         if not primary_base:
@@ -419,17 +539,25 @@ class YamlIndexer(BaseIndexer):
         mode = str(spec.get("mode") or "html").lower()
         encoding = str(spec.get("encoding") or "")
         q = (query or "").strip()
+        if _template_needs_imdb(search_cfg) and q and not _normalize_imdb_values(imdb_id)[0]:
+            return []
         cat_map = search_cfg.get("category_map") or {}
         cat_val = str(cat_map.get(media_type, "")) if isinstance(cat_map, dict) else ""
 
         rows_cfg = spec.get("rows") or {}
         fields_cfg = spec.get("fields") or {}
         candidates = _candidate_base_urls(primary_base, spec)
+        use_circuit = _is_bitsearch_family(primary_base)
+        attempt_timeout = min(self.timeout, 7) if len(candidates) > 1 else self.timeout
+        allow_html_fallback = False
         last_err: Exception | None = None
 
         for base_url in candidates:
+            if use_circuit and _host_circuit_is_open(base_url):
+                last_err = IndexerError(f"站点 {_host_key(base_url)} 连续失败，熔断跳过")
+                continue
             url, method, req_params, data_bytes, json_body, headers = self._build_request(
-                base_url, search_cfg, mode, q, cat_val
+                base_url, search_cfg, mode, q, cat_val, imdb_id=imdb_id
             )
             try:
                 resp = http_request(
@@ -440,8 +568,10 @@ class YamlIndexer(BaseIndexer):
                     json_body=json_body,
                     headers=headers,
                     proxy_url=self.proxy_url,
-                    timeout=self.timeout,
+                    timeout=attempt_timeout,
                 )
+                if use_circuit:
+                    _record_host_success(base_url)
                 if mode == "json":
                     data = self._decode_json_response(resp)
                     jpath = str(rows_cfg.get("json_path") or rows_cfg.get("selector") or "")
@@ -488,19 +618,38 @@ class YamlIndexer(BaseIndexer):
                 return results
             except (HttpError, IndexerError) as e:
                 last_err = e
+                if _allows_html_fallback(e):
+                    allow_html_fallback = True
+                if use_circuit:
+                    if _is_circuit_breaker_error(e):
+                        _record_host_failure(base_url)
+                    else:
+                        _record_host_success(base_url)
                 continue
             except Exception as e:
                 last_err = IndexerError(str(e))
+                if _allows_html_fallback(e):
+                    allow_html_fallback = True
+                if use_circuit and _is_circuit_breaker_error(e):
+                    _record_host_failure(base_url)
                 continue
 
         # HTML fallback for SolidTorrents/Bitsearch when JSON API mirrors all fail or return HTML
-        if mode == "json" and _is_bitsearch_family(primary_base) and q:
+        if mode == "json" and _is_bitsearch_family(primary_base) and q and allow_html_fallback:
             for base_url in candidates[:2]:
+                if use_circuit and _host_circuit_is_open(base_url):
+                    continue
                 try:
-                    fb_items = self._parse_bitsearch_html_fallback(base_url, q, media_type, limit)
+                    fb_items = self._parse_bitsearch_html_fallback(
+                        base_url, q, media_type, limit, timeout=attempt_timeout
+                    )
                     if fb_items:
+                        if use_circuit:
+                            _record_host_success(base_url)
                         return fb_items
-                except Exception:
+                except Exception as e:
+                    if use_circuit and _is_circuit_breaker_error(e):
+                        _record_host_failure(base_url)
                     continue
 
         if last_err is not None:
