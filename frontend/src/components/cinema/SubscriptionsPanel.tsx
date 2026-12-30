@@ -355,7 +355,7 @@ export function SubscriptionsPanel({
 
           <div className="flex items-center gap-1.5 flex-wrap pt-1">
             <Button size="sm" variant="accent" onClick={() => onQuickSearch(sub)}>
-              ▶ 搜资源
+              ▶ 检索资源
             </Button>
             <Button
               size="sm"
@@ -433,7 +433,7 @@ export function SubscriptionsPanel({
       <div className="text-[14px] font-extrabold text-[var(--danger)]">订阅列表加载失败</div>
       <p className="m-0 max-w-[500px] text-[12.5px] text-[var(--text-2)] break-all">{loadError}</p>
       <Button size="sm" variant="outline" onClick={() => void load()}>
-        重新加载
+        ↻ 重试
       </Button>
     </div>
   ) : allItems.length === 0 ? (
@@ -474,7 +474,7 @@ export function SubscriptionsPanel({
             <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[var(--warn-bg)] border border-[var(--warn)]/50 text-[12px] text-[var(--warn)]">
               <span className="min-w-0 break-all">{syncWarning}</span>
               <Button size="sm" variant="outline" onClick={() => void load()}>
-                重试同步
+                ↻ 重试
               </Button>
             </div>
           )}

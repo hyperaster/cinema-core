@@ -25,6 +25,7 @@ interface MediaChannelPageProps {
   cardDensity: CardDensity;
   pageSize: PosterPageSize;
   inventoryMonitorEnabled: boolean;
+  resetTick?: number;
   onGoSettings: () => void;
 }
 
@@ -221,6 +222,7 @@ export function MediaChannelPage({
   cardDensity,
   pageSize,
   inventoryMonitorEnabled,
+  resetTick,
   onGoSettings,
 }: MediaChannelPageProps) {
   const { toast } = useToast();
@@ -297,6 +299,14 @@ export function MediaChannelPage({
   const [selectedSeason, setSelectedSeason] = useState<number | undefined>(undefined);
   const [subsList, setSubsList] = useState<SubscriptionItem[]>([]);
   const [dlSummary, setDlSummary] = useState<{ open: number; warning: number } | null>(null);
+  const resetTickRef = useRef(resetTick);
+
+  useEffect(() => {
+    if (resetTickRef.current === resetTick) return;
+    resetTickRef.current = resetTick;
+    setSubTab('discover');
+    setSelectedItem(null);
+  }, [resetTick]);
 
   useEffect(() => {
     if (!inventoryMonitorEnabled && subTab === 'inventory') {
@@ -1131,7 +1141,7 @@ export function MediaChannelPage({
                       前往系统设置
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => void loadDiscover(true)}>
-                      ↻ 重试加载
+                      ↻ 重试
                     </Button>
                   </div>
                 </div>
@@ -1169,7 +1179,7 @@ export function MediaChannelPage({
                         <>
                           <div className="ef-telemetry err max-w-[520px]">{loadErr}</div>
                           <Button size="sm" variant="outline" onClick={() => void loadDiscover(true)}>
-                            ↻ 重试加载本批
+                            ↻ 重试
                           </Button>
                         </>
                       ) : page < totalPages ? (

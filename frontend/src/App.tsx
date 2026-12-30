@@ -86,6 +86,7 @@ function CinemaHubWorkspace({
 }) {
   const { confirm } = useDialog();
   const [activeTab, setActiveTab] = useState<TabId>(() => parseTabFromHash(window.location.hash));
+  const [channelResetTick, setChannelResetTick] = useState(0);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [displayPrefs, setDisplayPrefs] = useState(loadCachedDisplayPrefs);
   const [settingsDirty, setSettingsDirty] = useState(false);
@@ -149,7 +150,7 @@ function CinemaHubWorkspace({
   useEffect(() => {
     const fav = document.getElementById('ef-favicon') as HTMLLinkElement | null;
     if (fav) {
-      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.5.8' : '/icons/icon-dark-256.png?v=0.5.8';
+      fav.href = theme === 'light' ? '/icons/icon-light-256.png?v=0.5.9' : '/icons/icon-dark-256.png?v=0.5.9';
     }
   }, [theme]);
 
@@ -167,7 +168,13 @@ function CinemaHubWorkspace({
 
   const handleSelectTab = useCallback(
     async (nextTab: TabId) => {
-      if (nextTab === activeTab) return;
+      if (nextTab === activeTab) {
+        if (activeTab === 'movies' || activeTab === 'series' || activeTab === 'anime') {
+          setChannelResetTick(t => t + 1);
+          window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        }
+        return;
+      }
       if (!user.is_admin && (nextTab === 'indexers' || nextTab === 'settings')) return;
       if (activeTab === 'settings' && settingsDirty) {
         const ok = await confirm({
@@ -196,10 +203,10 @@ function CinemaHubWorkspace({
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.5.8'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.5.9'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
-      brandIconLight="/icons/icon-light-256.png?v=0.5.8"
-      brandIconDark="/icons/icon-dark-256.png?v=0.5.8"
+      brandIconLight="/icons/icon-light-256.png?v=0.5.9"
+      brandIconDark="/icons/icon-dark-256.png?v=0.5.9"
       navItems={visibleNavItems}
       activeTab={activeTab}
       onSelectTab={id => {
@@ -245,6 +252,7 @@ function CinemaHubWorkspace({
           cardDensity={displayPrefs.cardDensity}
           pageSize={displayPrefs.pageSize}
           inventoryMonitorEnabled={status?.inventory_monitor_enabled ?? true}
+          resetTick={channelResetTick}
           onGoSettings={() => void handleSelectTab('settings')}
         />
       )}
@@ -256,6 +264,7 @@ function CinemaHubWorkspace({
           cardDensity={displayPrefs.cardDensity}
           pageSize={displayPrefs.pageSize}
           inventoryMonitorEnabled={status?.inventory_monitor_enabled ?? true}
+          resetTick={channelResetTick}
           onGoSettings={() => void handleSelectTab('settings')}
         />
       )}
@@ -267,6 +276,7 @@ function CinemaHubWorkspace({
           cardDensity={displayPrefs.cardDensity}
           pageSize={displayPrefs.pageSize}
           inventoryMonitorEnabled={status?.inventory_monitor_enabled ?? true}
+          resetTick={channelResetTick}
           onGoSettings={() => void handleSelectTab('settings')}
         />
       )}

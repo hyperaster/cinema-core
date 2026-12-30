@@ -49,7 +49,7 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
         <div className="ef-prts-mask relative px-6 py-5 bg-[var(--panel-head-bg)] text-[var(--panel-head-fg)] border-b border-[var(--panel-head-border)] overflow-hidden">
           <div className="relative z-[1] flex items-center gap-3.5">
             <img
-              src={theme === 'light' ? '/icons/icon-light-256.png?v=0.5.8' : '/icons/icon-dark-256.png?v=0.5.8'}
+              src={theme === 'light' ? '/icons/icon-light-256.png?v=0.5.9' : '/icons/icon-dark-256.png?v=0.5.9'}
               alt="CINEMA HUB"
               width={48}
               height={48}
@@ -103,7 +103,7 @@ export function AuthGate({ mode, theme = 'dark', onAuthed }: AuthGateProps) {
           )}
           {err && <div className="ef-telemetry err">{err}</div>}
           <Button type="submit" variant="accent" disabled={busy} className="w-full">
-            {mode === 'setup' ? '完成初始化并进入 // INITIALIZE' : '授权接入 // LOGIN'}
+            {busy ? '提交中...' : mode === 'setup' ? 'INITIALIZE // 完成初始化' : 'LOGIN // 登录系统'}
           </Button>
         </form>
       </div>

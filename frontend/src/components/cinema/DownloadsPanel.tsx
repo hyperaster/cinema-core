@@ -260,7 +260,7 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
 
   const handleRemoveOrphan = async (item: ChannelDownloadItem) => {
     const ok = await confirm({
-      title: '移出下载器任务',
+      title: '移出任务',
       message: `确认将「${item.title}」从下载器中移出？仅移除种子任务，不删除已下载文件。`,
       confirmLabel: '确认移出',
       danger: true,
@@ -426,7 +426,7 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
                 disabled={busyBoost}
                 onClick={() => void handleBoostTrackers(item)}
               >
-                {busyBoost ? '注入中...' : '↻ 补 TRACKER'}
+                {busyBoost ? '注入中...' : '↻ 注入 TRACKER'}
               </Button>
             )}
             {canRetry && (
@@ -456,7 +456,7 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
                 disabled={busyDelete}
                 onClick={() => void handleRemoveOrphan(item)}
               >
-                {busyDelete ? '处理中...' : '移出下载器'}
+                {busyDelete ? '处理中...' : '移出任务'}
               </Button>
             ) : (
               <Button
@@ -541,12 +541,12 @@ export function DownloadsPanel({ mediaType, refreshSignal = 0, onChanged }: Down
           </span>
           {data && (
             <span className="ef-mono text-[10.5px] font-bold px-1.5 py-0.5 border whitespace-nowrap border-white/20 bg-white/8 text-white/85">
-              入库删下载任务：{data.auto_delete_completed ? '已开启' : '已关闭（做种模式）'}
+              入库清理任务：{data.auto_delete_completed ? '已开启' : '已关闭（做种模式）'}
             </span>
           )}
           {data && (
             <span className="ef-mono text-[10.5px] font-bold px-1.5 py-0.5 border whitespace-nowrap border-white/20 bg-white/8 text-white/85">
-              入库删下载记录：{data.auto_delete_organized_task ? '已开启' : '已关闭'}
+              入库清理记录：{data.auto_delete_organized_task ? '已开启' : '已关闭'}
             </span>
           )}
           {data && downloaderBadge && (

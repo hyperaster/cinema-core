@@ -294,7 +294,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
           <div className="mb-2.5 flex items-center justify-between gap-2 px-3 py-2 bg-[var(--warn-bg)] border border-[var(--warn)]/50 text-[12px] text-[var(--warn)]">
             <span className="min-w-0 break-all">索引器列表刷新失败：{loadError}</span>
             <Button size="sm" variant="outline" onClick={() => void load()}>
-              重试
+              ↻ 重试
             </Button>
           </div>
         )}
@@ -305,7 +305,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
             <div className="text-[14px] font-extrabold text-[var(--danger)]">索引器列表加载失败</div>
             <p className="m-0 max-w-[520px] text-[12.5px] text-[var(--text-2)] break-all">{loadError}</p>
             <Button size="sm" variant="outline" onClick={() => void load()}>
-              重新加载
+              ↻ 重试
             </Button>
           </div>
         ) : sortedItems.length === 0 ? (
@@ -412,7 +412,7 @@ export function IndexersPage({ onChanged }: { onChanged: () => void }) {
         footer={
           <div className="w-full flex items-center justify-between gap-2 flex-wrap">
             <Button size="md" variant="outline" disabled={testingDraft} onClick={() => void handleTestDraft()}>
-              {testingDraft ? '测试中...' : '▶ 测试连通性'}
+              {testingDraft ? '测试中...' : '▶ 测试连接'}
             </Button>
             <div className="flex items-center gap-2">
               <Button size="md" variant="outline" onClick={() => setModalOpen(false)}>

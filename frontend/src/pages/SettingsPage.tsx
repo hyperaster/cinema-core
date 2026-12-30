@@ -458,7 +458,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           <div className="text-[14px] font-extrabold text-[var(--danger)]">系统设置加载失败</div>
           <p className="m-0 max-w-[520px] text-[12.5px] text-[var(--text-2)] break-all">{loadError}</p>
           <Button size="sm" variant="outline" onClick={() => void load()}>
-            重新加载
+            ↻ 重试
           </Button>
         </section>
       );
@@ -646,7 +646,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                 label="下载服务地址"
                 value={form.qb_url}
                 onChange={e => patch('qb_url', e.target.value)}
-                hint="本容器可直连访问的下载器接口地址。"
+                hint="填写本容器可直接访问的下载器接口地址。"
               />
 
               {(dlType === 'qbittorrent' || dlType === 'transmission') && (
@@ -672,21 +672,21 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                 passwordToggle
                 value={form.qb_password}
                 onChange={e => patch('qb_password', e.target.value)}
-                hint="已保存凭据默认圆点遮蔽，点击显示可核对。"
+                hint="已保存凭据以圆点遮蔽，点击显示按钮可核对。"
               />
 
               <Field
                 label="本地下载目录"
                 value={form.qb_save_root}
                 onChange={e => patch('qb_save_root', e.target.value)}
-                hint="本容器读取已完成文件的根目录。"
+                hint="填写本容器读取已完成文件的根目录。"
               />
               <Field
                 label="远端映射目录"
                 optional
                 value={form.qb_remote_root}
                 onChange={e => patch('qb_remote_root', e.target.value)}
-                hint="下载器侧路径，与本容器挂载一致时保持相同。"
+                hint="下载器中的路径，与本容器挂载路径一致时填写相同值。"
               />
             </div>
 
@@ -695,24 +695,21 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                 label="电影频道标签"
                 value={form.qb_tag_movie ?? ''}
                 onChange={e => patch('qb_tag_movie', e.target.value)}
-                placeholder="cmhub-ch-movie"
               />
               <Field
                 label="剧集频道标签"
                 value={form.qb_tag_tv ?? ''}
                 onChange={e => patch('qb_tag_tv', e.target.value)}
-                placeholder="cmhub-ch-tv"
               />
               <Field
                 label="动画频道标签"
                 value={form.qb_tag_anime ?? ''}
                 onChange={e => patch('qb_tag_anime', e.target.value)}
-                placeholder="cmhub-ch-anime"
               />
             </div>
 
             <PrefRow
-              title="入库删下载任务"
+              title="入库清理任务"
               desc={
                 <>
                   <div>开启后入库完成自动移动文件并删除下载器任务；</div>
@@ -728,7 +725,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             />
 
             <PrefRow
-              title="入库删下载记录"
+              title="入库清理记录"
               desc={
                 <>
                   <div>开启后入库完成自动删除本页下载记录；</div>
@@ -879,7 +876,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               passwordToggle
               value={form.tmdb_api_key}
               onChange={e => patch('tmdb_api_key', e.target.value)}
-              hint="用于电影、剧集榜单及官方海报拉取，支持 V3 KEY 与 V4 TOKEN。"
+              hint="用于电影、剧集榜单与官方海报拉取，兼容 V3 KEY 与 V4 TOKEN。"
             />
             <Field
               label="番剧访问令牌"
@@ -887,7 +884,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               passwordToggle
               value={form.bgm_token}
               onChange={e => patch('bgm_token', e.target.value)}
-              hint="留空亦可匿名访问公开榜单与放送表。"
+              hint="留空时匿名访问公开榜单与放送表。"
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
@@ -949,7 +946,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               optional
               value={excludeText}
               onChange={e => setExcludeText(e.target.value)}
-              hint="以英文逗号分隔多个词条，命中项自动移出检索结果。"
+              hint="多个词条以英文逗号分隔，命中项自动移出检索结果。"
             />
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
@@ -997,7 +994,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               title="同步迁移字幕"
               desc={
                 <>
-                  <div>开启：自动匹配并重命名同集外挂字幕文件一并迁移。</div>
+                  <div>开启：自动匹配并重命名同集外挂字幕文件同步迁移。</div>
                   <div>关闭：仅迁移视频文件，不处理外挂字幕。</div>
                 </>
               }
@@ -1182,14 +1179,14 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               label="媒体库地址"
               value={form.media_server_url}
               onChange={e => patch('media_server_url', e.target.value)}
-              hint="填写 EMBY 或 JELLYFIN 内网地址以核查在库状态。"
+              hint="填写 EMBY 或 JELLYFIN 内网地址，用于核查在库状态。"
             />
             <Field
               label="接口访问密钥"
               passwordToggle
               value={form.media_server_api_key}
               onChange={e => patch('media_server_api_key', e.target.value)}
-              hint="于媒体服务器后台 API 密钥页面生成。"
+              hint="在媒体服务器后台的 API 密钥页面生成。"
             />
 
             <div className="flex flex-col gap-2.5 pt-2 border-t border-[var(--border)]">
