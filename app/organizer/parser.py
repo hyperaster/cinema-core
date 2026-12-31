@@ -23,7 +23,8 @@ _RANGE_PATTERNS = [
     re.compile(r"S\d{1,2}\s*E(?P<start>\d{1,3})\s*[-~～—–]\s*E?(?P<end>\d{1,3})(?![0-9])", re.I),
     re.compile(r"第\s*(?P<start>\d{1,3})\s*[-~～—–]\s*(?P<end>\d{1,3})\s*[话話集回]"),
     re.compile(r"(?<![A-Za-z0-9])EP?\.?\s*(?P<start>\d{1,3})\s*[-~～—–]\s*E?P?\.?(?P<end>\d{1,3})(?![A-Za-z0-9])", re.I),
-    re.compile(r"[\[\(【]\s*(?:BD\s*|WEB\s*|TV\s*)?(?P<start>\d{1,3})\s*[-~～—–]\s*(?P<end>\d{1,3})(?:\s*(?:END|Fin|完|合集|全集|\+.*))?\s*[\]\)】]", re.I),
+    re.compile(r"[\[\(【]\s*(?:BD\s*|WEB\s*|TV\s*)?(?P<start>\d{1,3})\s*[-~～—–]\s*(?P<end>\d{1,3})(?![0-9])[^\]\)】]{0,24}?[\]\)】]", re.I),
+    re.compile(r"(?<![0-9])(?P<start>\d{1,3})\s*[-~～—–]\s*(?P<end>\d{1,3})\s*(?:修正|修復|FIX(?:ED)?|v\d+)?\s*(?:合集|全集)", re.I),
     re.compile(r"(?:^|[\s_\.])(?P<start>0?\d{1,2})[-~～—–](?P<end>\d{1,3})(?:\s*(?:END|Fin|完))?(?=$|[\s_\[\(（【\.])", re.I),
 ]
 

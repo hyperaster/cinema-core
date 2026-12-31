@@ -866,12 +866,20 @@ class IndexerRegistry:
 
                 if r.is_pack:
                     pr = extract_pack_ep_range(r.title)
-                    if not from_mikan_verified and pr is not None:
+                    if pr is not None:
                         # Strict Season 1 boundary: never let S2 packs like [29-38] leak into 28-ep Season 1!
-                        if s_num == 1 and ep_cnt > 0 and pr[0] > ep_cnt:
+                        if not from_mikan_verified and s_num == 1 and ep_cnt > 0 and pr[0] > ep_cnt:
                             continue
+                        # Strict Season 2+ boundary: reject any pack that ends at/before the
+                        # previous-season absolute episode offset (e.g. [25-48] or [01-24] while
+                        # searching S3 with ep_off=48), regardless of indexer, unless the title
+                        # explicitly names the requested season.
                         if s_num > 1 and ep_off > 0 and pr[1] <= ep_off and exp_s != s_num:
                             continue
+                    elif not from_mikan_verified and s_num > 1 and ep_off > 0 and exp_s != s_num:
+                        # Unparseable-range packs cannot be proven to belong to this season; on S2+
+                        # alias searches (e.g. "药屋少女的呢喃 第三季" matching S2 packs) do not leak them.
+                        continue
                     r.season = s_num
                     if s_num > 1 and ep_off > 0 and pr is not None and pr[0] > ep_off:
                         r.episode_offset = -ep_off
