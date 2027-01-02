@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import os
 import re
 import socket
 import threading
@@ -14,7 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.core.http_client import http_request
-from app.core.notify import send_ntfy
+from app.core.notify import send_notification
 from app.core.trackers import enrich_magnet_with_trackers, get_public_trackers
 from app.db import DataStore
 from app.downloader.base import BaseDownloader, DownloaderError, map_remote_path_to_local
@@ -443,7 +444,7 @@ class TaskService:
                 st = self.store.get_settings()
                 if st.get("ntfy_enabled"):
                     dl_type = str(st.get("downloader_type") or "qbittorrent").upper()
-                    send_ntfy(
+                    send_notification(
                         st,
                         f"下载器失联告警 ({dl_type})",
                         f"连续 3 次心跳检测失败，请检查下载器服务与网络。\n错误: {err_clean or '连接超时'}",
@@ -1101,7 +1102,10 @@ class TaskService:
                     except Exception:
                         pass
                     time.sleep(0.5)
-                res = self.organizer.organize_task(task, src, mode=transfer_mode)
+                try:
+                    res = self.organizer.organize_task(task, src, mode=transfer_mode, cleanup_source=False)
+                except TypeError:
+                    res = self.organizer.organize_task(task, src, mode=transfer_mode)
                 new_status = "organized" if res["ok"] else ("manual" if res["partial"] else "failed")
                 err = f"有 {len(res['unmatched'])} 个文件未识别集号，需手动核对" if res["unmatched"] else ""
                 updated = self.store.update_task(
@@ -1125,26 +1129,94 @@ class TaskService:
                                 self.store.update_subscription(sub_id, {"current_episode": ep})
                     except Exception:
                         pass
-                # Automatically remove the finished torrent entry from downloader (keep moved library files intact)
-                # so qBittorrent / Transmission / Aria2 / Deluge do not retain broken red-X missing-file tasks.
+
+                # C1 6-guardrail download directory cleanup:
+                # 1) move + organized + >=1 file + 0 unmatched
+                can_cleanup = (
+                    transfer_mode == "move"
+                    and new_status == "organized"
+                    and len(res.get("files") or []) > 0
+                    and len(res.get("unmatched") or []) == 0
+                )
+                # 2) Verify all target files exist and size > 0 BEFORE removing torrent or cleaning source
+                dst_verified = False
+                if new_status == "organized" and len(res.get("files") or []) > 0:
+                    verify_fn = getattr(self.organizer, "verify_target_files", None)
+                    if callable(verify_fn):
+                        dst_verified, bad_dst = verify_fn(res["files"])
+                    else:
+                        bad_dst = ""
+                        dst_verified = all(
+                            bool(e.get("dst")) and os.path.exists(str(e["dst"])) and os.path.getsize(str(e["dst"])) > 0
+                            for e in res["files"]
+                        )
+                    if not dst_verified:
+                        can_cleanup = False
+                        res["cleaned_source"] = False
+                        try:
+                            self.store.add_organize_log(
+                                task_id,
+                                task["media_type"],
+                                task["anime_kind"],
+                                src,
+                                bad_dst or res.get("target_path") or "",
+                                "cleanup",
+                                "warn",
+                                f"落盘二次复核失败，放弃清理下载目录: {bad_dst or '目标文件缺失或为空'}",
+                            )
+                        except Exception:
+                            pass
+
+                # 3) Remove finished torrent entry from downloader first (keep files until cleanup runs)
+                #    so open file handles are released before disk cleanup.
                 if (
                     new_status == "organized"
+                    and dst_verified
                     and task.get("torrent_hash")
                     and str(st.get("qb_url") or "").strip()
                     and auto_delete_torrent
                 ):
                     try:
                         self._qb().delete_torrents(str(task["torrent_hash"]), delete_files=False)
+                        if can_cleanup:
+                            time.sleep(0.3)
                     except Exception:
                         pass
+
+                # 4-6) Sandbox, cross-task collision check, cleanup, and logging (never roll back organized status)
+                if can_cleanup:
+                    try:
+                        cleanup_fn = getattr(self.organizer, "cleanup_organized_source", None)
+                        if callable(cleanup_fn):
+                            cleanup_info = cleanup_fn(task, src, res, settings=st)
+                            res["cleaned_source"] = bool(cleanup_info.get("cleaned", False))
+                            res["cleanup"] = cleanup_info
+                    except Exception as clean_err:
+                        res["cleaned_source"] = False
+                        try:
+                            self.store.add_organize_log(
+                                task_id,
+                                task["media_type"],
+                                task["anime_kind"],
+                                src,
+                                res.get("target_path") or "",
+                                "cleanup",
+                                "error",
+                                f"清理下载目录失败（已保留入库结果）: {str(clean_err)[:300]}",
+                            )
+                        except Exception:
+                            pass
+                elif "cleaned_source" not in res:
+                    res["cleaned_source"] = False
+
                 if new_status == "organized" and st.get("ntfy_enabled"):
-                    send_ntfy(
+                    send_notification(
                         st,
                         f"整理入库: {task['title']}",
                         f"分类: {task['media_type'].upper()}\n文件数: {len(res['files'])}\n目标: {res['target_path']}",
                     )
                 elif new_status in ("failed", "manual") and st.get("ntfy_enabled"):
-                    send_ntfy(
+                    send_notification(
                         st,
                         f"整理异常: {task['title']}",
                         f"状态: {new_status.upper()}\n来源: {src}\n原因: {err or '未找到可迁移视频文件，请前往正在下载面板排查。'}",
@@ -1183,7 +1255,7 @@ class TaskService:
                 try:
                     st = self.store.get_settings()
                     if st.get("ntfy_enabled"):
-                        send_ntfy(
+                        send_notification(
                             st,
                             f"整理失败: {task['title']}",
                             f"来源: {src}\n错误: {str(e)[:220]}",

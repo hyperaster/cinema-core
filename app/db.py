@@ -606,6 +606,27 @@ class DataStore:
                 if kw and kw not in out:
                     out.append(kw)
             return out
+        if key == "bd_special_policy":
+            v = str(val or "").strip().lower()
+            return v if v in ("season00", "ignore") else "season00"
+        if key == "bd_extra_policy":
+            v = str(val or "").strip().lower()
+            return v if v in ("ignore", "extras") else "ignore"
+        if key == "bd_theme_music_policy":
+            v = str(val or "").strip().lower()
+            return v if v in ("ignore", "theme_music") else "ignore"
+        if key == "notify_channel":
+            v = str(val or "").strip().lower()
+            return v if v in ("ntfy", "email") else "ntfy"
+        if key == "mail_security":
+            v = str(val or "").strip().lower()
+            return v if v in ("none", "starttls", "ssl") else "none"
+        if key in ("mail_to", "mail_relay_host", "mail_from", "mail_username"):
+            return str(val or "").strip()
+        if key == "mail_subject_prefix":
+            return str(val or "").strip()[:64]
+        if key == "mail_password":
+            return "" if val is None else str(val)
         if key in ("emby_lib_movie", "emby_lib_tv", "emby_lib_anime"):
             return str(val or "").strip()[:128]
         if key in ("qb_tag_movie", "qb_tag_tv", "qb_tag_anime"):
@@ -648,11 +669,6 @@ class DataStore:
         gkw = out.get("global_exclude_keywords")
         if isinstance(gkw, list) and [str(x) for x in gkw] == ["720p", "720P", "CAM", "TS", "HC", "TC"]:
             out["global_exclude_keywords"] = ["720p", "720P", "CAM", "TS", "TC"]
-        # Seamless migration from legacy ntfy_url -> ntfy_host
-        if not str(out.get("ntfy_host") or "").strip() and not str(out.get("ntfy_base") or "").strip():
-            legacy_ntfy = str(out.get("ntfy_url") or "").strip()
-            if legacy_ntfy:
-                out["ntfy_host"] = legacy_ntfy
         # Seamless migration from legacy tpl_series -> tpl_tv & tpl_anime_tv
         legacy_series = str(out.get("tpl_series") or "").strip()
         if legacy_series:
@@ -667,17 +683,14 @@ class DataStore:
         with self._conn() as con:
             current = self.get_settings()
             effective_patch = dict(patch)
-            # Keep legacy ntfy_url in sync when ntfy_host / ntfy_base are updated
-            if "ntfy_host" in effective_patch or "ntfy_base" in effective_patch:
-                nh = str(effective_patch.get("ntfy_host", current.get("ntfy_host") or "")).strip()
-                nb = str(effective_patch.get("ntfy_base", current.get("ntfy_base") or "")).strip()
-                effective_patch["ntfy_url"] = nh or nb
             # Keep legacy tpl_series aligned if tpl_tv is updated without explicit tpl_series
             if "tpl_tv" in effective_patch and "tpl_series" not in effective_patch:
                 effective_patch["tpl_series"] = effective_patch["tpl_tv"]
 
             for key, val in effective_patch.items():
                 if key not in DEFAULT_SETTINGS:
+                    continue
+                if key in SECRET_SETTING_KEYS and (val is None or is_secret_placeholder(val)):
                     continue
                 val = self._sanitize_display_setting(key, val)
                 current[key] = val
@@ -948,6 +961,14 @@ class DataStore:
         with self._conn() as con:
             rows = con.execute(
                 "SELECT * FROM download_tasks WHERE status IN ('queued', 'downloading') ORDER BY id ASC"
+            ).fetchall()
+            return [self._row_to_task(r) for r in rows]
+
+    def list_non_final_tasks(self) -> list[dict[str, Any]]:
+        """Return all tasks whose status is not 'organized' or 'deleted' for directory collision checks."""
+        with self._conn() as con:
+            rows = con.execute(
+                "SELECT * FROM download_tasks WHERE status NOT IN ('organized', 'deleted') ORDER BY id ASC"
             ).fetchall()
             return [self._row_to_task(r) for r in rows]
 

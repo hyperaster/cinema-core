@@ -10,13 +10,83 @@ from dataclasses import dataclass
 
 VIDEO_EXTS = frozenset({".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".mov", ".webm", ".wmv", ".flv"})
 SUBTITLE_EXTS = frozenset({".ass", ".ssa", ".srt", ".vtt", ".sup", ".sub"})
+AUDIO_EXTS = frozenset({".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".alac", ".ape", ".wma"})
+SIDE_ASSET_EXTS = frozenset({".cue", ".log", ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".pdf", ".ttf", ".otf", ".ttc", ".nfo", ".txt", ".sfv", ".md5", ".mka"})
 INCOMPLETE_DOWNLOAD_EXTS = frozenset({".!qb", ".part", ".aria2", ".crdownload", ".ut", ".bc!", ".tmp"})
 _INCOMPLETE_DOWNLOAD_SUFFIXES = tuple(sorted(INCOMPLETE_DOWNLOAD_EXTS)) + (".cinemahub.part",)
 
+MEDIA_ROLE_MAIN = "main"
+MEDIA_ROLE_SPECIAL = "special"
+MEDIA_ROLE_EXTRA = "extra"
+MEDIA_ROLE_THEME_MUSIC = "theme_music"
+MEDIA_ROLE_SIDE_ASSET = "side_asset"
+
+_BOUNDARY_L = r"(?:^|[\s._\-\[\(【（])"
+_BOUNDARY_R = r"(?:[\s._\-\]\)】）]|$)"
+
 _JUNK_RE = re.compile(
-    r"(^|[\s._\-\[\(])(sample|trailer|preview|ncop\d*|nced\d*|cm\d*|pv\d*|menu\d*|creditless|teaser|extra|bonus)([\s._\-\]\)]|$)",
+    r"(^|[\s._\-\[\(【（])(sample|trailer|preview|ncop\d*|nced\d*|cm\d*|pv\d*|menu\d*|bdmenu\d*|creditless|textless|teaser|promo|recap|tokuten|extra\d*|bonus\d*)([\s._\-\]\)】）]|$)",
     re.I,
 )
+
+_EXTRA_FILENAME_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(rf"{_BOUNDARY_L}(?:ncop\d*|(?:clean|creditless|textless)\s*(?:op|opening)\d*){_BOUNDARY_R}", re.I), "ncop"),
+    (re.compile(rf"{_BOUNDARY_L}(?:nced\d*|(?:clean|creditless|textless)\s*(?:ed|ending)\d*){_BOUNDARY_R}", re.I), "nced"),
+    (re.compile(rf"{_BOUNDARY_L}(?:creditless|textless){_BOUNDARY_R}", re.I), "tokuten"),
+    (re.compile(rf"{_BOUNDARY_L}(?:op\d{{0,2}}(?:v\d)?|opening\d*){_BOUNDARY_R}", re.I), "op"),
+    (re.compile(rf"{_BOUNDARY_L}(?:ed\d{{0,2}}(?:v\d)?|ending\d*){_BOUNDARY_R}", re.I), "ed"),
+    (re.compile(rf"{_BOUNDARY_L}(?:bd\s*menu\d*|menu\d*){_BOUNDARY_R}", re.I), "menu"),
+    (re.compile(rf"{_BOUNDARY_L}(?:pv\d*|web\s*preview\d*|preview\d*|trailer\d*|teaser\d*|promo\d*|spot\d*){_BOUNDARY_R}", re.I), "pv"),
+    (re.compile(r"(?:番宣|预告|預告)"), "pv"),
+    (re.compile(rf"{_BOUNDARY_L}cm\d*{_BOUNDARY_R}", re.I), "cm"),
+    (re.compile(rf"{_BOUNDARY_L}(?:recap|iv\d*|tokuten|sample|extra\d*|bonus\d*){_BOUNDARY_R}", re.I), "tokuten"),
+    (re.compile(r"(?:映像特典|音声特典|特典|小剧场|小劇場|访谈|訪談|总集篇|總集篇)"), "tokuten"),
+)
+
+_SPECIAL_FILENAME_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(rf"{_BOUNDARY_L}(?:ova\d*|oad\d*|sp\d*){_BOUNDARY_R}", re.I),
+    re.compile(r"[\[\(【（]\s*specials?\s*(?:\d{1,3})?\s*[\]\)】）]", re.I),
+    re.compile(rf"{_BOUNDARY_L}specials?\s*\d{{1,3}}{_BOUNDARY_R}", re.I),
+    re.compile(r"(?:特别篇|特別篇)\d*"),
+)
+
+_EXTRA_DIR_MAP: dict[str, str] = {
+    "menu": "menu",
+    "menus": "menu",
+    "bdmenu": "menu",
+    "bd menu": "menu",
+    "pv": "pv",
+    "pvs": "pv",
+    "trailer": "pv",
+    "trailers": "pv",
+    "teaser": "pv",
+    "teasers": "pv",
+    "preview": "pv",
+    "previews": "pv",
+    "番宣": "pv",
+    "预告": "pv",
+    "預告": "pv",
+    "cm": "cm",
+    "cms": "cm",
+    "ncop": "ncop",
+    "nced": "nced",
+    "op": "op",
+    "ed": "ed",
+    "extra": "tokuten",
+    "extras": "tokuten",
+    "bonus": "tokuten",
+    "featurettes": "tokuten",
+    "tokuten": "tokuten",
+    "特典": "tokuten",
+    "映像特典": "tokuten",
+    "音声特典": "tokuten",
+}
+_SPECIAL_DIRS = frozenset({"sp", "sps", "special", "specials", "ova", "oad"})
+_THEME_MUSIC_DIRS = frozenset({"cd", "cds", "ost", "music", "theme", "soundtrack", "vocal"})
+_SIDE_ASSET_DIRS = frozenset({"scans", "scan", "bk", "booklet", "fonts", "font"})
+
+_THEME_OP_RE = re.compile(rf"{_BOUNDARY_L}(?:op\d{{0,2}}|opening(?:\s*theme)?){_BOUNDARY_R}", re.I)
+_THEME_ED_RE = re.compile(rf"{_BOUNDARY_L}(?:ed\d{{0,2}}|ending(?:\s*theme)?){_BOUNDARY_R}", re.I)
 
 # Multi-episode range patterns (must be detected BEFORE single-episode patterns so packs are never labeled E04/E12)
 _RANGE_PATTERNS = [
@@ -129,14 +199,19 @@ _NOISE_PATTERNS = [
 @dataclass
 class ParsedMediaFile:
     abs_path: str
-    rel_path: str
-    ext: str
-    size_bytes: int
+    rel_path: str = ""
+    ext: str = ""
+    size_bytes: int = 0
     is_subtitle: bool = False
     lang_tag: str = ""
     season: int | None = None
     episode: int | None = None
     is_ova: bool = False
+    role: str = MEDIA_ROLE_MAIN
+    extra_kind: str = ""
+
+
+MediaFile = ParsedMediaFile
 
 
 def _strip_noise(text: str) -> str:
@@ -325,6 +400,65 @@ def extract_subtitle_lang(filename: str) -> str:
     return ""
 
 
+def _match_extra_filename(stem: str) -> str:
+    for pat, kind in _EXTRA_FILENAME_RULES:
+        if pat.search(stem):
+            return kind
+    return ""
+
+
+def _match_special_filename(stem: str) -> bool:
+    return any(pat.search(stem) for pat in _SPECIAL_FILENAME_PATTERNS)
+
+
+def classify_media_file(rel_path: str, abs_path: str = "") -> tuple[str, str]:
+    """Classify a media or sidecar file by relative path and filename into (role, extra_kind)."""
+    target = (rel_path or abs_path or "").replace("\\", "/").strip()
+    parts = [p for p in target.split("/") if p and p != "."]
+    filename = parts[-1] if parts else os.path.basename(abs_path)
+    dir_parts = parts[:-1]
+    stem, ext = os.path.splitext(filename)
+    ext_lower = ext.lower()
+
+    if ext_lower in AUDIO_EXTS:
+        if _THEME_OP_RE.search(stem):
+            return MEDIA_ROLE_THEME_MUSIC, "op"
+        if _THEME_ED_RE.search(stem):
+            return MEDIA_ROLE_THEME_MUSIC, "ed"
+        return MEDIA_ROLE_THEME_MUSIC, "theme_music"
+
+    if ext_lower in SIDE_ASSET_EXTS:
+        return MEDIA_ROLE_SIDE_ASSET, ""
+
+    norm_dirs = [seg.strip().strip("[]()【】（）").strip().lower() for seg in dir_parts]
+
+    if ext_lower not in VIDEO_EXTS and ext_lower not in SUBTITLE_EXTS and ext_lower != "":
+        if any(d in _SIDE_ASSET_DIRS or d in _THEME_MUSIC_DIRS for d in norm_dirs):
+            return MEDIA_ROLE_SIDE_ASSET, ""
+
+    extra_kind = _match_extra_filename(stem)
+    if extra_kind:
+        return MEDIA_ROLE_EXTRA, extra_kind
+
+    for seg, seg_clean in zip(dir_parts, norm_dirs):
+        if seg_clean in _EXTRA_DIR_MAP:
+            return MEDIA_ROLE_EXTRA, _EXTRA_DIR_MAP[seg_clean]
+        dir_extra_kind = _match_extra_filename(seg)
+        if dir_extra_kind:
+            return MEDIA_ROLE_EXTRA, dir_extra_kind
+
+    if any(d in _SPECIAL_DIRS for d in norm_dirs):
+        return MEDIA_ROLE_SPECIAL, "special"
+
+    if _match_special_filename(stem):
+        return MEDIA_ROLE_SPECIAL, "special"
+
+    if ext_lower in VIDEO_EXTS or ext_lower in SUBTITLE_EXTS or ext_lower == "":
+        return MEDIA_ROLE_MAIN, ""
+
+    return MEDIA_ROLE_SIDE_ASSET, ""
+
+
 def scan_media_source(
     source_path: str,
     *,
@@ -345,12 +479,24 @@ def scan_media_source(
         except OSError:
             return
         if ext in VIDEO_EXTS:
-            if not allow_ova_names and _JUNK_RE.search(base):
+            role, extra_kind = classify_media_file(rel, fpath)
+            if not allow_ova_names and (role == MEDIA_ROLE_EXTRA or _JUNK_RE.search(base)):
                 return
             if sz < min_bytes:
                 return
-            videos.append(ParsedMediaFile(abs_path=fpath, rel_path=rel, ext=ext.lstrip("."), size_bytes=sz))
+            videos.append(
+                ParsedMediaFile(
+                    abs_path=fpath,
+                    rel_path=rel,
+                    ext=ext.lstrip("."),
+                    size_bytes=sz,
+                    is_ova=(role == MEDIA_ROLE_SPECIAL),
+                    role=role,
+                    extra_kind=extra_kind,
+                )
+            )
         elif keep_subtitles and ext in SUBTITLE_EXTS:
+            role, extra_kind = classify_media_file(rel, fpath)
             subtitles.append(
                 ParsedMediaFile(
                     abs_path=fpath,
@@ -359,6 +505,9 @@ def scan_media_source(
                     size_bytes=sz,
                     is_subtitle=True,
                     lang_tag=extract_subtitle_lang(base),
+                    is_ova=(role == MEDIA_ROLE_SPECIAL),
+                    role=role,
+                    extra_kind=extra_kind,
                 )
             )
 
@@ -374,6 +523,110 @@ def scan_media_source(
     videos.sort(key=lambda x: x.rel_path)
     subtitles.sort(key=lambda x: x.rel_path)
     return videos, subtitles
+
+
+def scan_bd_source(
+    source_path: str,
+    *,
+    min_video_mb: int = 0,
+    keep_subtitles: bool = True,
+) -> dict[str, list[MediaFile]]:
+    """Scan a BD/release file or directory and classify all assets into main/special/extra/subtitles/theme_music/side_assets."""
+    buckets: dict[str, list[MediaFile]] = {
+        "main": [],
+        "special": [],
+        "extra": [],
+        "subtitles": [],
+        "theme_music": [],
+        "side_assets": [],
+    }
+    min_bytes = max(0, int(min_video_mb)) * 1024 * 1024
+
+    def _inspect(fpath: str, rel: str) -> None:
+        ext = os.path.splitext(fpath)[1].lower()
+        base = os.path.basename(fpath)
+        if _has_incomplete_suffix(base):
+            return
+        try:
+            sz = os.path.getsize(fpath)
+        except OSError:
+            return
+
+        role, extra_kind = classify_media_file(rel, fpath)
+
+        if ext in VIDEO_EXTS:
+            if sz < min_bytes:
+                return
+            item = ParsedMediaFile(
+                abs_path=fpath,
+                rel_path=rel,
+                ext=ext.lstrip("."),
+                size_bytes=sz,
+                is_ova=(role == MEDIA_ROLE_SPECIAL),
+                role=role,
+                extra_kind=extra_kind,
+            )
+            if role == MEDIA_ROLE_EXTRA:
+                buckets["extra"].append(item)
+            elif role == MEDIA_ROLE_SPECIAL:
+                buckets["special"].append(item)
+            else:
+                buckets["main"].append(item)
+        elif keep_subtitles and ext in SUBTITLE_EXTS:
+            buckets["subtitles"].append(
+                ParsedMediaFile(
+                    abs_path=fpath,
+                    rel_path=rel,
+                    ext=ext.lstrip("."),
+                    size_bytes=sz,
+                    is_subtitle=True,
+                    lang_tag=extract_subtitle_lang(base),
+                    is_ova=(role == MEDIA_ROLE_SPECIAL),
+                    role=role,
+                    extra_kind=extra_kind,
+                )
+            )
+        elif ext in AUDIO_EXTS or role == MEDIA_ROLE_THEME_MUSIC:
+            buckets["theme_music"].append(
+                ParsedMediaFile(
+                    abs_path=fpath,
+                    rel_path=rel,
+                    ext=ext.lstrip("."),
+                    size_bytes=sz,
+                    role=MEDIA_ROLE_THEME_MUSIC,
+                    extra_kind=extra_kind,
+                )
+            )
+        elif ext in SIDE_ASSET_EXTS or role == MEDIA_ROLE_SIDE_ASSET:
+            buckets["side_assets"].append(
+                ParsedMediaFile(
+                    abs_path=fpath,
+                    rel_path=rel,
+                    ext=ext.lstrip("."),
+                    size_bytes=sz,
+                    role=MEDIA_ROLE_SIDE_ASSET,
+                    extra_kind="",
+                )
+            )
+
+    if os.path.isfile(source_path):
+        _inspect(source_path, os.path.basename(source_path))
+    elif os.path.isdir(source_path):
+        for root, _dirs, files in os.walk(source_path):
+            for fn in sorted(files):
+                fp = os.path.join(root, fn)
+                rel = os.path.relpath(fp, source_path)
+                _inspect(fp, rel)
+
+    for key in ("main", "special", "extra", "subtitles", "side_assets"):
+        buckets[key].sort(key=lambda x: x.rel_path)
+    buckets["theme_music"].sort(
+        key=lambda x: (
+            0 if x.extra_kind in {"op", "ed"} else (1 if "theme" in os.path.basename(x.rel_path).lower() else 2),
+            x.rel_path,
+        )
+    )
+    return buckets
 
 
 def _has_incomplete_suffix(filename: str) -> bool:

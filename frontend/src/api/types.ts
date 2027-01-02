@@ -371,6 +371,9 @@ export interface SettingsData {
   organize_overwrite: boolean;
   organize_keep_subtitles: boolean;
   organize_min_video_mb: number;
+  bd_special_policy?: 'season00' | 'ignore';
+  bd_extra_policy?: 'ignore' | 'extras';
+  bd_theme_music_policy?: 'ignore' | 'theme_music';
   dir_movie: string;
   dir_tv: string;
   dir_anime: string;
@@ -393,12 +396,22 @@ export interface SettingsData {
   emby_lib_tv: string;
   emby_lib_anime: string;
   ntfy_enabled: boolean;
+  notify_channel?: 'ntfy' | 'email';
   ntfy_host: string;
   ntfy_base: string;
-  ntfy_url: string;
   ntfy_topic: string;
   ntfy_token: string;
   ntfy_token_set?: boolean;
+  mail_to?: string;
+  mail_relay_host?: string;
+  mail_from?: string;
+  mail_security?: 'none' | 'starttls' | 'ssl';
+  mail_username?: string;
+  mail_password?: string;
+  mail_subject_prefix?: string;
+  mail_relay_env_configured?: boolean;
+  mail_from_env_configured?: boolean;
+  mail_has_password?: boolean;
 }
 
 export interface SystemStatus {

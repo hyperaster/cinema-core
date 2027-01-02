@@ -44,6 +44,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "organize_overwrite": False,
     "organize_keep_subtitles": True,
     "organize_min_video_mb": 40,
+    # Anime BD Extra Policy Matrix (Q6.C)
+    "bd_special_policy": "season00",       # season00 | ignore
+    "bd_extra_policy": "ignore",           # ignore | extras
+    "bd_theme_music_policy": "ignore",     # ignore | theme_music
     # 3 library roots + unified / split naming templates
     "dir_movie": f"{LIBRARY_DIR}/Movies",
     "dir_tv": f"{LIBRARY_DIR}/TV",
@@ -67,13 +71,20 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "emby_lib_movie": "",
     "emby_lib_tv": "",
     "emby_lib_anime": "",
-    # Notification (NTFY: ntfy_host primary -> ntfy_base fallback)
+    # Notification (NTFY: ntfy_host primary -> ntfy_base fallback | Email SMTP)
     "ntfy_enabled": False,
+    "notify_channel": "ntfy",              # ntfy | email
     "ntfy_host": "",
     "ntfy_base": "",
-    "ntfy_url": "",
     "ntfy_topic": "",
     "ntfy_token": "",
+    "mail_to": "",
+    "mail_relay_host": "",
+    "mail_from": "",
+    "mail_security": "none",               # none | starttls | ssl
+    "mail_username": "",
+    "mail_password": "",
+    "mail_subject_prefix": "[CINEMA HUB]",
 }
 
 SECRET_SETTING_KEYS = frozenset({
@@ -82,22 +93,30 @@ SECRET_SETTING_KEYS = frozenset({
     "qb_password",
     "media_server_api_key",
     "ntfy_token",
+    "mail_password",
 })
 
 SECRET_KEEP_SENTINEL = "__KEEP__"
+SECRET_PLACEHOLDERS = frozenset({SECRET_KEEP_SENTINEL, "********"})
 
 
 def is_secret_placeholder(value: Any) -> bool:
     """Return True for explicit keep/redaction markers that must never overwrite a stored secret."""
-    return isinstance(value, str) and value.strip() == SECRET_KEEP_SENTINEL
+    return isinstance(value, str) and value.strip() in SECRET_PLACEHOLDERS
 
 
 def sanitize_settings_for_client(settings: dict[str, Any], *, include_secrets: bool = False) -> dict[str, Any]:
-    """Return settings for client; admin callers receive saved secret values for revealable Field inputs."""
+    """Return settings for client; admin callers receive saved secret values except mail_password (always masked)."""
     out = dict(settings)
     for key in SECRET_SETTING_KEYS:
         val = str(out.get(key) or "")
         out[f"{key}_set"] = bool(val)
-        if not include_secrets:
+        if key == "mail_password":
+            # Always mask mail_password in API responses regardless of role
             out[key] = ""
+        elif not include_secrets:
+            out[key] = ""
+    out["mail_has_password"] = bool(str(settings.get("mail_password") or ""))
+    out["mail_relay_env_configured"] = bool(os.environ.get("MAIL_RELAY_HOST", "").strip())
+    out["mail_from_env_configured"] = bool(os.environ.get("MAIL_FROM", "").strip())
     return out

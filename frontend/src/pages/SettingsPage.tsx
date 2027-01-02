@@ -46,6 +46,58 @@ const MEDIA_SERVER_OPTIONS: Array<{ value: MediaServerType; label: string }> = [
   { value: 'jellyfin', label: 'JELLYFIN' },
 ];
 
+const NOTIFY_CHANNEL_OPTIONS: Array<{ value: 'ntfy' | 'email'; label: string }> = [
+  { value: 'ntfy', label: 'NTFY 推送' },
+  { value: 'email', label: '邮件转发' },
+];
+
+const MAIL_SECURITY_OPTIONS: Array<{ value: 'none' | 'starttls' | 'ssl'; label: string }> = [
+  { value: 'none', label: '无加密（内网中继）' },
+  { value: 'starttls', label: 'STARTTLS' },
+  { value: 'ssl', label: 'SSL/TLS' },
+];
+
+const BD_SPECIAL_OPTIONS: Array<{ value: 'season00' | 'ignore'; label: string }> = [
+  { value: 'season00', label: '归入 Season 00' },
+  { value: 'ignore', label: '忽略并清理' },
+];
+
+const BD_EXTRA_OPTIONS: Array<{ value: 'ignore' | 'extras'; label: string }> = [
+  { value: 'ignore', label: '忽略并清理' },
+  { value: 'extras', label: '归入 extras/ 目录' },
+];
+
+const BD_THEME_MUSIC_OPTIONS: Array<{ value: 'ignore' | 'theme_music'; label: string }> = [
+  { value: 'ignore', label: '忽略并清理' },
+  { value: 'theme_music', label: '提取至 theme-music/' },
+];
+
+const SECRET_KEEP_SENTINEL = '__KEEP__';
+
+function normalizeSettings(raw: SettingsData): SettingsData {
+  return {
+    ...raw,
+    auto_delete_organized_task: raw.auto_delete_organized_task ?? false,
+    qb_tag_movie: raw.qb_tag_movie ?? 'cmhub-ch-movie',
+    qb_tag_tv: raw.qb_tag_tv ?? 'cmhub-ch-tv',
+    qb_tag_anime: raw.qb_tag_anime ?? 'cmhub-ch-anime',
+    bd_special_policy: raw.bd_special_policy ?? 'season00',
+    bd_extra_policy: raw.bd_extra_policy ?? 'ignore',
+    bd_theme_music_policy: raw.bd_theme_music_policy ?? 'ignore',
+    notify_channel: raw.notify_channel ?? 'ntfy',
+    mail_to: raw.mail_to ?? '',
+    mail_relay_host: raw.mail_relay_host ?? '',
+    mail_from: raw.mail_from ?? '',
+    mail_security: raw.mail_security ?? 'none',
+    mail_username: raw.mail_username ?? '',
+    mail_password: raw.mail_password || (raw.mail_has_password ? SECRET_KEEP_SENTINEL : ''),
+    mail_subject_prefix: raw.mail_subject_prefix ?? '',
+    mail_relay_env_configured: Boolean(raw.mail_relay_env_configured),
+    mail_from_env_configured: Boolean(raw.mail_from_env_configured),
+    mail_has_password: Boolean(raw.mail_has_password),
+  };
+}
+
 const ALL_TPL_SCOPES: TemplateKey[] = ['tpl_unified', 'tpl_movie', 'tpl_tv', 'tpl_anime_tv', 'tpl_ova'];
 const EP_TPL_SCOPES: TemplateKey[] = ['tpl_unified', 'tpl_tv', 'tpl_anime_tv', 'tpl_ova'];
 
@@ -96,6 +148,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
   const autoFetchedLibsRef = useRef(false);
 
   const [varPickerTarget, setVarPickerTarget] = useState<TemplateKey | null>(null);
+  const [showAdvancedSmtp, setShowAdvancedSmtp] = useState(false);
   const [isXl, setIsXl] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1280px)').matches : true,
   );
@@ -111,13 +164,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     try {
       const res = await cinemaApi.getSettings();
       const kwStr = (res.settings.global_exclude_keywords || []).join(', ');
-      const settings = {
-        ...res.settings,
-        auto_delete_organized_task: res.settings.auto_delete_organized_task ?? false,
-        qb_tag_movie: res.settings.qb_tag_movie ?? 'cmhub-ch-movie',
-        qb_tag_tv: res.settings.qb_tag_tv ?? 'cmhub-ch-tv',
-        qb_tag_anime: res.settings.qb_tag_anime ?? 'cmhub-ch-anime',
-      };
+      const settings = normalizeSettings(res.settings);
       setForm(settings);
       setSaved(settings);
       setPreviews(res.previews);
@@ -181,6 +228,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
       form.organize_keep_subtitles !== saved.organize_keep_subtitles ||
       form.organize_overwrite !== saved.organize_overwrite ||
       form.split_naming_templates !== saved.split_naming_templates ||
+      (form.bd_special_policy || 'season00') !== (saved.bd_special_policy || 'season00') ||
+      (form.bd_extra_policy || 'ignore') !== (saved.bd_extra_policy || 'ignore') ||
+      (form.bd_theme_music_policy || 'ignore') !== (saved.bd_theme_music_policy || 'ignore') ||
       form.dir_movie !== saved.dir_movie ||
       form.dir_tv !== saved.dir_tv ||
       form.dir_anime !== saved.dir_anime ||
@@ -209,10 +259,18 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     if (!form || !saved) return false;
     return (
       form.ntfy_enabled !== saved.ntfy_enabled ||
+      (form.notify_channel || 'ntfy') !== (saved.notify_channel || 'ntfy') ||
       form.ntfy_host !== saved.ntfy_host ||
       form.ntfy_base !== saved.ntfy_base ||
       form.ntfy_topic !== saved.ntfy_topic ||
-      form.ntfy_token !== saved.ntfy_token
+      form.ntfy_token !== saved.ntfy_token ||
+      (form.mail_to || '') !== (saved.mail_to || '') ||
+      (form.mail_relay_host || '') !== (saved.mail_relay_host || '') ||
+      (form.mail_from || '') !== (saved.mail_from || '') ||
+      (form.mail_security || 'none') !== (saved.mail_security || 'none') ||
+      (form.mail_username || '') !== (saved.mail_username || '') ||
+      (form.mail_password || '') !== (saved.mail_password || '') ||
+      (form.mail_subject_prefix || '') !== (saved.mail_subject_prefix || '')
     );
   }, [form, saved]);
 
@@ -388,7 +446,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
     setSavingSection(section);
     try {
       const res = await cinemaApi.saveSettings(payload);
-      const nextSaved = res.settings;
+      const nextSaved = normalizeSettings(res.settings);
       const nextKwStr = (nextSaved.global_exclude_keywords || []).join(', ');
       setSaved(nextSaved);
       setPreviews(res.previews);
@@ -406,6 +464,12 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
         merged.bgm_token_set = nextSaved.bgm_token_set;
         merged.media_server_api_key_set = nextSaved.media_server_api_key_set;
         merged.ntfy_token_set = nextSaved.ntfy_token_set;
+        merged.mail_has_password = nextSaved.mail_has_password;
+        merged.mail_relay_env_configured = nextSaved.mail_relay_env_configured;
+        merged.mail_from_env_configured = nextSaved.mail_from_env_configured;
+        if ('mail_password' in payload || 'clear_mail_password' in payload) {
+          merged.mail_password = nextSaved.mail_password;
+        }
         return merged;
       });
       if (section === 'policy') {
@@ -435,12 +499,30 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                 ? await cinemaApi.testMediaServer(buildMediaServerDraft())
                 : await cinemaApi.testNtfy(
                     form
-                      ? {
-                          ntfy_host: form.ntfy_host.trim(),
-                          ntfy_base: form.ntfy_base.trim(),
-                          ntfy_topic: form.ntfy_topic.trim(),
-                          ...secretSavePatch('ntfy_token', true),
-                        }
+                      ? (form.notify_channel || 'ntfy') === 'email'
+                        ? {
+                            notify_channel: 'email',
+                            mail_to: (form.mail_to || '').trim(),
+                            mail_relay_host: (form.mail_relay_host || '').trim(),
+                            mail_from: (form.mail_from || '').trim(),
+                            mail_security: form.mail_security || 'none',
+                            mail_username: (form.mail_username || '').trim(),
+                            mail_subject_prefix: (form.mail_subject_prefix || '').trim(),
+                            ...(form.mail_password === SECRET_KEEP_SENTINEL
+                              ? { mail_password: SECRET_KEEP_SENTINEL }
+                              : form.mail_password
+                                ? { mail_password: form.mail_password }
+                                : saved?.mail_has_password
+                                  ? { mail_password: '', clear_mail_password: true }
+                                  : {}),
+                          }
+                        : {
+                            notify_channel: 'ntfy',
+                            ntfy_host: form.ntfy_host.trim(),
+                            ntfy_base: form.ntfy_base.trim(),
+                            ntfy_topic: form.ntfy_topic.trim(),
+                            ...secretSavePatch('ntfy_token', true),
+                          }
                       : undefined,
                   );
       toast(res.message);
@@ -560,7 +642,12 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           tone={form.media_server_url && form.media_server_api_key_set ? 'ok' : 'default'}
         />
         <KpiCard label="PROXY // 网络代理" value={form.proxy_enabled ? 'ENABLED' : 'DIRECT'} sub="外网索引与元数据路由" tone={form.proxy_enabled ? 'ok' : 'default'} />
-        <KpiCard label="NOTIFY // 推送通知" value={form.ntfy_enabled ? 'ENABLED' : 'OFF'} sub="NTFY 内网优先自动回退" tone={form.ntfy_enabled ? 'ok' : 'default'} />
+        <KpiCard
+          label="NOTIFY // 推送通知"
+          value={form.ntfy_enabled ? 'ENABLED' : 'OFF'}
+          sub={(form.notify_channel || 'ntfy') === 'email' ? 'EMAIL 邮件转发' : 'NTFY 内网优先自动回退'}
+          tone={form.ntfy_enabled ? 'ok' : 'default'}
+        />
       </div>
 
       {/* True left-to-right shortest-column 2-col layout on fullscreen, sequential 01..08 on half-screen */}
@@ -1029,6 +1116,43 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               }
             />
 
+            <div className="flex flex-col gap-3 pt-2 border-t border-[var(--border)]">
+              <span className="text-[12.5px] font-bold text-[var(--text)]">BD 原盘特典策略矩阵</span>
+              <PrefRow
+                title="动画特别篇（OVA / OAD / SP）"
+                desc="控制蓝光原盘或合集内附带特别篇视频的入库归档方式。"
+                control={
+                  <OptionGroup
+                    options={BD_SPECIAL_OPTIONS}
+                    value={form.bd_special_policy || 'season00'}
+                    onChange={v => patch('bd_special_policy', v)}
+                  />
+                }
+              />
+              <PrefRow
+                title="映像特典（OP / ED / PV / Menu）"
+                desc="控制无正片编号的特典短片与菜单映像的处理策略。"
+                control={
+                  <OptionGroup
+                    options={BD_EXTRA_OPTIONS}
+                    value={form.bd_extra_policy || 'ignore'}
+                    onChange={v => patch('bd_extra_policy', v)}
+                  />
+                }
+              />
+              <PrefRow
+                title="附带主题曲音频（CDs / OST）"
+                desc="控制原盘附带音轨与 OST 音频文件的整理方式。"
+                control={
+                  <OptionGroup
+                    options={BD_THEME_MUSIC_OPTIONS}
+                    value={form.bd_theme_music_policy || 'ignore'}
+                    onChange={v => patch('bd_theme_music_policy', v)}
+                  />
+                }
+              />
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[var(--border)]">
               <Field
                 label="电影归档目录"
@@ -1120,6 +1244,9 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                         organize_keep_subtitles: form.organize_keep_subtitles,
                         organize_overwrite: form.organize_overwrite,
                         split_naming_templates: form.split_naming_templates,
+                        bd_special_policy: form.bd_special_policy || 'season00',
+                        bd_extra_policy: form.bd_extra_policy || 'ignore',
+                        bd_theme_music_policy: form.bd_theme_music_policy || 'ignore',
                         dir_movie: form.dir_movie,
                         dir_tv: form.dir_tv,
                         dir_anime: form.dir_anime,
@@ -1261,11 +1388,26 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
         </Panel>
         );
 
+        const notifyChannel = form.notify_channel || 'ntfy';
+        const mailPasswordPayload = (): Record<string, unknown> => {
+          const current = form.mail_password || '';
+          const previous = saved.mail_password || '';
+          if (current === previous) {
+            return current === SECRET_KEEP_SENTINEL || saved.mail_has_password
+              ? { mail_password: SECRET_KEEP_SENTINEL }
+              : {};
+          }
+          if (!current && (previous || saved.mail_has_password)) {
+            return { mail_password: '', clear_mail_password: true };
+          }
+          return { mail_password: current };
+        };
+
         const panelNtfy = (
         <Panel
           className="cm-panel"
           idx="08"
-          title="NTFY // 通知推送设置"
+          title="NOTIFY // 通知推送设置"
           tag={dirtyNtfy ? 'UNSAVED' : form.ntfy_enabled ? 'ENABLED' : 'OFF'}
           tagTone={dirtyNtfy ? 'warn' : form.ntfy_enabled ? 'ok' : ''}
         >
@@ -1274,41 +1416,144 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               title="启用通知推送"
               desc={
                 <>
-                  <div>开启：触发出源、命中或入库事件时自动向目标话题推送通知卡片。</div>
+                  <div>开启：触发出源、命中或入库事件时自动向目标渠道推送通知卡片。</div>
                   <div>关闭：停用推送服务，仅在界面记录状态。</div>
                 </>
               }
               control={<Switch checked={form.ntfy_enabled} onCheckedChange={v => patch('ntfy_enabled', v)} />}
             />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field
-                label="内网直连地址"
-                value={form.ntfy_host}
-                onChange={e => patch('ntfy_host', e.target.value)}
-                hint="同网络环境下优先使用的推送服务地址。"
-              />
-              <Field
-                label="公网备用地址"
-                optional
-                value={form.ntfy_base}
-                onChange={e => patch('ntfy_base', e.target.value)}
-                hint="内网不可达时自动回退的外部推送地址。"
-              />
-              <Field
-                label="推送目标话题"
-                value={form.ntfy_topic}
-                onChange={e => patch('ntfy_topic', e.target.value)}
-                hint="不含空格的订阅主题名称。"
-              />
-              <Field
-                label="访问鉴权令牌"
-                optional
-                passwordToggle
-                value={form.ntfy_token}
-                onChange={e => patch('ntfy_token', e.target.value)}
-                hint="服务端启用访问控制时填写。"
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[12.5px] font-bold text-[var(--text)]">通知渠道</span>
+              <OptionGroup
+                options={NOTIFY_CHANNEL_OPTIONS}
+                value={notifyChannel}
+                onChange={v => patch('notify_channel', v)}
               />
             </div>
+
+            {notifyChannel === 'ntfy' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field
+                  label="内网直连地址"
+                  value={form.ntfy_host}
+                  onChange={e => patch('ntfy_host', e.target.value)}
+                  hint="同网络环境下优先使用的推送服务地址。"
+                />
+                <Field
+                  label="公网备用地址"
+                  optional
+                  value={form.ntfy_base}
+                  onChange={e => patch('ntfy_base', e.target.value)}
+                  hint="内网不可达时自动回退的外部推送地址。"
+                />
+                <Field
+                  label="推送目标话题"
+                  value={form.ntfy_topic}
+                  onChange={e => patch('ntfy_topic', e.target.value)}
+                  hint="不含空格的订阅主题名称。"
+                />
+                <Field
+                  label="访问鉴权令牌"
+                  optional
+                  passwordToggle
+                  value={form.ntfy_token}
+                  onChange={e => patch('ntfy_token', e.target.value)}
+                  hint="服务端启用访问控制时填写。"
+                />
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {form.mail_relay_env_configured && (
+                  <div className="px-2.5 py-1.5 border border-[var(--ok)] bg-[var(--surface-2)] ef-mono text-[11px] font-bold text-[var(--ok)] inline-flex items-center gap-2 self-start">
+                    <span>RELAY READY // 已接入内网邮件中继</span>
+                  </div>
+                )}
+
+                <div className={`grid grid-cols-1 ${form.mail_relay_env_configured ? '' : 'sm:grid-cols-2'} gap-3`}>
+                  <Field
+                    label="通知接收邮箱"
+                    value={form.mail_to || ''}
+                    onChange={e => patch('mail_to', e.target.value)}
+                    placeholder="notify@example.com"
+                    hint="接收媒体入库与异常告警通知的目标邮箱地址。"
+                  />
+                  {!form.mail_relay_env_configured && (
+                    <Field
+                      label="中继 / SMTP 地址"
+                      value={form.mail_relay_host || ''}
+                      onChange={e => patch('mail_relay_host', e.target.value)}
+                      placeholder="postfix-host:587"
+                      hint="填写邮件中继或 SMTP 服务器地址与端口。"
+                    />
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-[var(--border)] flex flex-col gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedSmtp(v => !v)}
+                    className="ef-pressable self-start inline-flex items-center gap-1.5 ef-mono text-[11.5px] font-bold text-[var(--text-2)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    <span>{showAdvancedSmtp ? '▾' : '▸'}</span>
+                    <span>高级 SMTP 选项</span>
+                  </button>
+
+                  {showAdvancedSmtp && (
+                    <div className="flex flex-col gap-3 p-3 bg-[var(--surface-2)] border border-[var(--border)]">
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-[12.5px] font-bold text-[var(--text)]">加密模式</span>
+                        <OptionGroup
+                          options={MAIL_SECURITY_OPTIONS}
+                          value={form.mail_security || 'none'}
+                          onChange={v => patch('mail_security', v)}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <Field
+                          label="中继地址覆盖"
+                          optional
+                          value={form.mail_relay_host || ''}
+                          onChange={e => patch('mail_relay_host', e.target.value)}
+                          placeholder="postfix-host:587"
+                          hint="留空时沿用环境变量或默认中继配置。"
+                        />
+                        <Field
+                          label="自定义发件人"
+                          optional
+                          value={form.mail_from || ''}
+                          onChange={e => patch('mail_from', e.target.value)}
+                          placeholder="cinema-hub@example.com"
+                          hint={form.mail_from_env_configured ? '已配置环境变量发件人，留空即沿用。' : '留空时使用默认发件人地址。'}
+                        />
+                        <Field
+                          label="SMTP 账号"
+                          optional
+                          value={form.mail_username || ''}
+                          onChange={e => patch('mail_username', e.target.value)}
+                        />
+                        <Field
+                          label="SMTP 密码"
+                          optional
+                          passwordToggle
+                          value={form.mail_password || ''}
+                          onChange={e => patch('mail_password', e.target.value)}
+                          hint="未修改时保持原密码不变；清空并保存可清除已存密码。"
+                        />
+                        <Field
+                          label="主题前缀"
+                          optional
+                          value={form.mail_subject_prefix || ''}
+                          onChange={e => patch('mail_subject_prefix', e.target.value)}
+                          placeholder="[CinemaHub]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2 flex-wrap">
               {dirtyNtfy ? (
@@ -1318,7 +1563,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               )}
               <div className="flex items-center gap-2 flex-wrap">
                 <Button size="md" variant="outline" disabled={testing === 'ntfy'} onClick={() => void runTest('ntfy')}>
-                  {testing === 'ntfy' ? '发送中...' : '发送测试通知'}
+                  {testing === 'ntfy' ? '发送中...' : '测试发送'}
                 </Button>
                 <Button
                   size="md"
@@ -1329,12 +1574,20 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                       'ntfy',
                       {
                         ntfy_enabled: form.ntfy_enabled,
+                        notify_channel: notifyChannel,
                         ntfy_host: form.ntfy_host.trim(),
                         ntfy_base: form.ntfy_base.trim(),
                         ntfy_topic: form.ntfy_topic.trim(),
                         ...secretSavePatch('ntfy_token', true),
+                        mail_to: (form.mail_to || '').trim(),
+                        mail_relay_host: (form.mail_relay_host || '').trim(),
+                        mail_from: (form.mail_from || '').trim(),
+                        mail_security: form.mail_security || 'none',
+                        mail_username: (form.mail_username || '').trim(),
+                        ...mailPasswordPayload(),
+                        mail_subject_prefix: (form.mail_subject_prefix || '').trim(),
                       },
-                      'NTFY 通知推送配置已保存',
+                      notifyChannel === 'email' ? '邮件通知推送配置已保存' : 'NTFY 通知推送配置已保存',
                     )
                   }
                 >

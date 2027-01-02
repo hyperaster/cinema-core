@@ -2,6 +2,7 @@
 """System settings, template preview, connectivity tests, and overview endpoints."""
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from app import APP_NAME, APP_VERSION
@@ -11,7 +12,7 @@ from app.config import (
     is_secret_placeholder,
     sanitize_settings_for_client,
 )
-from app.core.notify import resolve_ntfy_endpoints, send_ntfy
+from app.core.notify import resolve_ntfy_endpoints, send_notification
 from app.db import DataStore
 from app.mediaserver.emby import MediaServerClient
 from app.organizer import templates as organizer_templates
@@ -185,22 +186,37 @@ def handle_system(
         except Exception as e:
             return 200, {"ok": False, "message": str(e)}
 
-    if method == "POST" and path == "/api/settings/test-ntfy":
+    if method == "POST" and path in ("/api/settings/test-ntfy", "/api/ntfy/test"):
         st = store.get_settings()
-        # Allow testing with unsaved NTFY form values if supplied in request body
+        # Allow testing with unsaved NTFY / Email form values if supplied in request body
         if isinstance(body, dict):
-            for k in ("ntfy_host", "ntfy_base", "ntfy_url", "ntfy_topic", "ntfy_token"):
+            if "notify_channel" in body and body["notify_channel"] is not None:
+                ch = str(body["notify_channel"]).strip().lower()
+                st["notify_channel"] = ch if ch in ("ntfy", "email") else "ntfy"
+            for k in (
+                "ntfy_host",
+                "ntfy_base",
+                "ntfy_topic",
+                "ntfy_token",
+                "mail_to",
+                "mail_relay_host",
+                "mail_from",
+                "mail_security",
+                "mail_username",
+                "mail_password",
+                "mail_subject_prefix",
+            ):
                 if k in body and body[k] is not None:
-                    if k == "ntfy_token":
-                        raw_tok = str(body[k]).strip()
-                        # Blank or redacted secret echoes must keep using the saved token unless cleared.
-                        if body.get("clear_ntfy_token"):
-                            st["ntfy_token"] = ""
-                        elif raw_tok and not is_secret_placeholder(raw_tok):
-                            st["ntfy_token"] = raw_tok
+                    if k in ("ntfy_token", "mail_password"):
+                        raw_secret = str(body[k])
+                        # Blank or redacted secret echoes must keep using the saved secret unless cleared.
+                        if body.get(f"clear_{k}"):
+                            st[k] = ""
+                        elif raw_secret.strip() and not is_secret_placeholder(raw_secret):
+                            st[k] = raw_secret if k == "mail_password" else raw_secret.strip()
                         continue
                     st[k] = str(body[k])
-        ok, msg = send_ntfy(st, "测试通知", "CINEMA HUB 通知通道工作正常。", force=True)
+        ok, msg = send_notification(st, "测试通知", "CINEMA HUB 通知通道工作正常。", force=True)
         return 200, {"ok": ok, "message": msg}
 
     if method == "GET" and path == "/api/system/status":
@@ -208,7 +224,12 @@ def handle_system(
         indexers = store.list_indexers()
         enabled_idx = [i for i in indexers if i["enabled"]]
         dl_health = tasks.get_downloader_health()
-        ntfy_ready = bool(st.get("ntfy_enabled") and resolve_ntfy_endpoints(st) and str(st.get("ntfy_topic") or "").strip())
+        notify_channel = str(st.get("notify_channel") or "ntfy").strip().lower()
+        if notify_channel == "email":
+            relay = str(st.get("mail_relay_host") or "").strip() or os.environ.get("MAIL_RELAY_HOST", "").strip()
+            ntfy_ready = bool(st.get("ntfy_enabled") and str(st.get("mail_to") or "").strip() and relay)
+        else:
+            ntfy_ready = bool(st.get("ntfy_enabled") and resolve_ntfy_endpoints(st) and str(st.get("ntfy_topic") or "").strip())
         return 200, {
             "app": APP_NAME,
             "version": APP_VERSION,
@@ -219,6 +240,7 @@ def handle_system(
             "tmdb_configured": bool(str(st.get("tmdb_api_key") or "").strip()),
             "proxy_enabled": bool(st.get("proxy_enabled") and str(st.get("proxy_url") or "").strip()),
             "ntfy_enabled": ntfy_ready,
+            "notify_channel": notify_channel,
             "media_server_configured": bool(
                 str(st.get("media_server_url") or "").strip() and str(st.get("media_server_api_key") or "").strip()
             ),
