@@ -424,6 +424,7 @@ export interface SystemStatus {
   tmdb_configured: boolean;
   proxy_enabled: boolean;
   ntfy_enabled: boolean;
+  notify_channel?: 'ntfy' | 'email';
   media_server_configured?: boolean;
   inventory_monitor_enabled?: boolean;
   qb_auto_delete_completed?: boolean;

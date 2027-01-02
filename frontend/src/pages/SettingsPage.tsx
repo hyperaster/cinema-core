@@ -1408,7 +1408,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
           className="cm-panel"
           idx="08"
           title="NOTIFY // 通知推送设置"
-          tag={dirtyNtfy ? 'UNSAVED' : form.ntfy_enabled ? 'ENABLED' : 'OFF'}
+          tag={dirtyNtfy ? 'UNSAVED' : form.ntfy_enabled ? (notifyChannel === 'email' ? 'EMAIL' : 'NTFY') : 'OFF'}
           tagTone={dirtyNtfy ? 'warn' : form.ntfy_enabled ? 'ok' : ''}
         >
           <div className="flex flex-col gap-3">
@@ -1423,14 +1423,17 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               control={<Switch checked={form.ntfy_enabled} onCheckedChange={v => patch('ntfy_enabled', v)} />}
             />
 
-            <div className="flex flex-col gap-1.5">
-              <span className="text-[12.5px] font-bold text-[var(--text)]">通知渠道</span>
-              <OptionGroup
-                options={NOTIFY_CHANNEL_OPTIONS}
-                value={notifyChannel}
-                onChange={v => patch('notify_channel', v)}
-              />
-            </div>
+            <PrefRow
+              title="通知渠道"
+              desc="单选使用 NTFY 推送或邮件转发通知。"
+              control={
+                <OptionGroup
+                  options={NOTIFY_CHANNEL_OPTIONS}
+                  value={notifyChannel}
+                  onChange={v => patch('notify_channel', v)}
+                />
+              }
+            />
 
             {notifyChannel === 'ntfy' ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1465,73 +1468,83 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
             ) : (
               <div className="flex flex-col gap-3">
                 {form.mail_relay_env_configured && (
-                  <div className="px-2.5 py-1.5 border border-[var(--ok)] bg-[var(--surface-2)] ef-mono text-[11px] font-bold text-[var(--ok)] inline-flex items-center gap-2 self-start">
-                    <span>RELAY READY // 已接入内网邮件中继</span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="ef-tag ok">RELAY READY // 已接入内网邮件中继</span>
                   </div>
                 )}
 
                 <div className={`grid grid-cols-1 ${form.mail_relay_env_configured ? '' : 'sm:grid-cols-2'} gap-3`}>
                   <Field
                     label="通知接收邮箱"
+                    type="email"
                     value={form.mail_to || ''}
                     onChange={e => patch('mail_to', e.target.value)}
-                    placeholder="notify@example.com"
-                    hint="接收媒体入库与异常告警通知的目标邮箱地址。"
+                    hint="接收通知的目标邮箱地址，多个地址用英文逗号分隔。"
                   />
                   {!form.mail_relay_env_configured && (
                     <Field
-                      label="中继 / SMTP 地址"
+                      label="中继服务地址"
                       value={form.mail_relay_host || ''}
                       onChange={e => patch('mail_relay_host', e.target.value)}
-                      placeholder="postfix-host:587"
-                      hint="填写邮件中继或 SMTP 服务器地址与端口。"
+                      hint="填写内网邮件中继或外部 SMTP 服务器地址与端口。"
                     />
                   )}
                 </div>
 
-                <div className="pt-2 border-t border-[var(--border)] flex flex-col gap-2.5">
+                <div className="border border-[var(--border)] bg-[var(--surface-2)]">
                   <button
                     type="button"
                     onClick={() => setShowAdvancedSmtp(v => !v)}
-                    className="ef-pressable self-start inline-flex items-center gap-1.5 ef-mono text-[11.5px] font-bold text-[var(--text-2)] hover:text-[var(--text)] cursor-pointer"
+                    className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--surface-3)] transition-colors"
                   >
-                    <span>{showAdvancedSmtp ? '▾' : '▸'}</span>
-                    <span>高级 SMTP 选项</span>
+                    <span className="text-[12px] font-bold text-[var(--text-2)]">高级 SMTP 选项</span>
+                    <span className="ef-mono text-[11px] text-[var(--text-3)]">
+                      {showAdvancedSmtp ? '▲ 收起' : '▼ 展开'}
+                    </span>
                   </button>
-
                   {showAdvancedSmtp && (
-                    <div className="flex flex-col gap-3 p-3 bg-[var(--surface-2)] border border-[var(--border)]">
-                      <div className="flex flex-col gap-1.5">
-                        <span className="text-[12.5px] font-bold text-[var(--text)]">加密模式</span>
-                        <OptionGroup
-                          options={MAIL_SECURITY_OPTIONS}
-                          value={form.mail_security || 'none'}
-                          onChange={v => patch('mail_security', v)}
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Field
-                          label="中继地址覆盖"
-                          optional
-                          value={form.mail_relay_host || ''}
-                          onChange={e => patch('mail_relay_host', e.target.value)}
-                          placeholder="postfix-host:587"
-                          hint="留空时沿用环境变量或默认中继配置。"
-                        />
+                    <div className="p-3 border-t border-[var(--border)] flex flex-col gap-3">
+                      <PrefRow
+                        title="加密模式"
+                        desc="内网邮件中继通常选择无加密，外部 SMTP 按服务商要求选择。"
+                        control={
+                          <OptionGroup
+                            options={MAIL_SECURITY_OPTIONS}
+                            value={form.mail_security || 'none'}
+                            onChange={v => patch('mail_security', v)}
+                          />
+                        }
+                      />
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {form.mail_relay_env_configured && (
+                          <Field
+                            label="中继地址覆盖"
+                            optional
+                            value={form.mail_relay_host || ''}
+                            onChange={e => patch('mail_relay_host', e.target.value)}
+                            hint="留空沿用环境变量配置的内网邮件中继。"
+                          />
+                        )}
                         <Field
                           label="自定义发件人"
                           optional
                           value={form.mail_from || ''}
                           onChange={e => patch('mail_from', e.target.value)}
-                          placeholder="cinema-hub@example.com"
-                          hint={form.mail_from_env_configured ? '已配置环境变量发件人，留空即沿用。' : '留空时使用默认发件人地址。'}
+                          hint={form.mail_from_env_configured ? '已配置环境变量发件人，留空即沿用。' : '留空默认复用首个收件邮箱地址。'}
+                        />
+                        <Field
+                          label="主题前缀"
+                          optional
+                          value={form.mail_subject_prefix || ''}
+                          onChange={e => patch('mail_subject_prefix', e.target.value)}
+                          hint="附加在通知邮件标题最前方的标识前缀。"
                         />
                         <Field
                           label="SMTP 账号"
                           optional
                           value={form.mail_username || ''}
                           onChange={e => patch('mail_username', e.target.value)}
+                          hint="仅外部 SMTP 服务器需要鉴权时填写。"
                         />
                         <Field
                           label="SMTP 密码"
@@ -1540,13 +1553,6 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
                           value={form.mail_password || ''}
                           onChange={e => patch('mail_password', e.target.value)}
                           hint="未修改时保持原密码不变；清空并保存可清除已存密码。"
-                        />
-                        <Field
-                          label="主题前缀"
-                          optional
-                          value={form.mail_subject_prefix || ''}
-                          onChange={e => patch('mail_subject_prefix', e.target.value)}
-                          placeholder="[CinemaHub]"
                         />
                       </div>
                     </div>
@@ -1563,7 +1569,7 @@ export function SettingsPage({ onSaved, onDisplayChanged, onDirtyChange }: Setti
               )}
               <div className="flex items-center gap-2 flex-wrap">
                 <Button size="md" variant="outline" disabled={testing === 'ntfy'} onClick={() => void runTest('ntfy')}>
-                  {testing === 'ntfy' ? '发送中...' : '测试发送'}
+                  {testing === 'ntfy' ? '发送中...' : '发送测试通知'}
                 </Button>
                 <Button
                   size="md"

@@ -195,7 +195,7 @@ function CinemaHubWorkspace({
   const sysMeta = [
     { label: 'ENGINE', value: 'PYTHON 3.12' },
     { label: 'UI', value: 'REACT 19' },
-    { label: 'STREAM', value: status?.ntfy_enabled ? 'NTFY' : 'NONE' },
+    { label: 'STREAM', value: status?.ntfy_enabled ? (status.notify_channel === 'email' ? 'EMAIL' : 'NTFY') : 'NONE' },
   ];
 
   const dlOffline = Boolean(status?.qb_configured && status?.downloader_healthy === false);
@@ -203,7 +203,7 @@ function CinemaHubWorkspace({
   return (
     <AppShell
       brandTitle="CINEMA HUB"
-      brandVersion={status?.version ? `V${status.version}` : 'V0.6.2'}
+      brandVersion={status?.version ? `V${status.version}` : 'V0.6.3'}
       brandSub="ENDFIELD // MEDIA INDEX & ORGANIZER"
       brandIconLight="/icons/icon-light-256.png?v=0.6.1"
       brandIconDark="/icons/icon-dark-256.png?v=0.6.1"
